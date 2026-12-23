@@ -42,9 +42,20 @@ pub fn live_plugins(s: &BinaryState) -> Option<(String, Kept)> {
     let version = v.get("version")?.as_str()?.to_string();
     let path = v.get("path")?.as_str()?.to_string();
     let sha256 = v.get("sha256")?.as_str()?.to_string();
-    let plain = path.starts_with('.') && path != "." && path != ".." && !path.contains(['/', '\\', '\0']);
+    let plain =
+        path.starts_with('.') && path != "." && path != ".." && !path.contains(['/', '\\', '\0']);
     let hex = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
-    (plain && hex).then(|| (version, Kept { name: PLUGINS.into(), path, sha256, ..Kept::default() }))
+    (plain && hex).then(|| {
+        (
+            version,
+            Kept {
+                name: PLUGINS.into(),
+                path,
+                sha256,
+                ..Kept::default()
+            },
+        )
+    })
 }
 
 /// The names a plugin bundle archive is staged under (`stage`), which it
@@ -63,7 +74,10 @@ pub fn is_bundle(path: &str) -> bool {
 /// both say which bundle is in place.
 pub fn set_live_plugins(s: &mut BinaryState, live: Option<(&str, &Kept)>) {
     match live {
-        Some((version, k)) => s.rest.insert(LIVE_PLUGINS.into(), serde_json::json!({ "version": version, "path": k.path, "sha256": k.sha256 })),
+        Some((version, k)) => s.rest.insert(
+            LIVE_PLUGINS.into(),
+            serde_json::json!({ "version": version, "path": k.path, "sha256": k.sha256 }),
+        ),
         None => s.rest.remove(LIVE_PLUGINS),
     };
 }
@@ -87,20 +101,30 @@ pub type PlacePlugins<'a> = &'a dyn Fn(&Path, &Kept, &str) -> Result<Box<dyn Pla
 /// `data`'s SHA-256, lower-case hex.
 pub fn sha256(data: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The SHA-256 of the file at `path`, which must be a regular file owned by
 /// this user: opened without following a symlink, and checked as opened.
 pub fn sha256_of(path: &Path) -> Result<String, String> {
     use sha2::Digest;
-    let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
-    let meta = f.metadata().map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
     ours(path, &meta)?;
     let mut hash = sha2::Sha256::new();
     let mut r = std::io::BufReader::with_capacity(1 << 20, f);
     loop {
-        let buf = std::io::BufRead::fill_buf(&mut r).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+        let buf = std::io::BufRead::fill_buf(&mut r)
+            .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
         if buf.is_empty() {
             break;
         }
@@ -135,8 +159,14 @@ fn sync_dir(dir: &Path) {
 fn fresh_names(dir: &Path, prefix: &str) -> impl Iterator<Item = PathBuf> {
     let (dir, prefix) = (dir.to_path_buf(), prefix.to_string());
     (0..10_000u32).map(move |attempt| {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        dir.join(format!("{prefix}{:x}{:x}", nanos.wrapping_add(attempt.wrapping_mul(7919)) ^ std::process::id(), attempt))
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        dir.join(format!(
+            "{prefix}{:x}{:x}",
+            nanos.wrapping_add(attempt.wrapping_mul(7919)) ^ std::process::id(),
+            attempt
+        ))
     })
 }
 
@@ -156,8 +186,12 @@ fn link_fresh(from: &Path, names: &mut dyn Iterator<Item = PathBuf>) -> std::io:
 
 /// Removes the kept files of `old` that `new` does not name.
 fn remove_unnamed(dir: &Path, old: Option<&Binaries>, new: Option<&Binaries>) {
-    let named = |p: &str| new.is_some_and(|n| n.files.iter().chain(&n.plugins).any(|k| k.path == p));
-    for k in old.into_iter().flat_map(|b| b.files.iter().chain(&b.plugins)) {
+    let named =
+        |p: &str| new.is_some_and(|n| n.files.iter().chain(&n.plugins).any(|k| k.path == p));
+    for k in old
+        .into_iter()
+        .flat_map(|b| b.files.iter().chain(&b.plugins))
+    {
         if !named(&k.path) {
             let _ = std::fs::remove_file(dir.join(&k.path));
         }
@@ -171,7 +205,12 @@ fn remove_unnamed(dir: &Path, old: Option<&Binaries>, new: Option<&Binaries>) {
 /// archive, when it carries one (R-AUP-16), is staged with them. A failure
 /// removes what this wrote and leaves the live binaries and any earlier
 /// staging as they were; once recorded, the staging it replaces is removed.
-pub fn stage(dir: &Path, version: &str, files: &[(String, Vec<u8>)], plugins: Option<&[u8]>) -> Result<(), String> {
+pub fn stage(
+    dir: &Path,
+    version: &str,
+    files: &[(String, Vec<u8>)],
+    plugins: Option<&[u8]>,
+) -> Result<(), String> {
     if !is_release(version) {
         return Err(format!("{version:?} is not a release version"));
     }
@@ -187,29 +226,60 @@ pub fn stage(dir: &Path, version: &str, files: &[(String, Vec<u8>)], plugins: Op
         }
     };
     for name in BINARIES {
-        let data = &files.iter().find(|(n, _)| n == name).expect("checked above").1;
+        let data = &files
+            .iter()
+            .find(|(n, _)| n == name)
+            .expect("checked above")
+            .1;
         match write_fresh(dir, &format!(".{name}.staged-"), data) {
-            Ok(path) => written.push(Kept { name: name.into(), path, sha256: sha256(data), ..Kept::default() }),
+            Ok(path) => written.push(Kept {
+                name: name.into(),
+                path,
+                sha256: sha256(data),
+                ..Kept::default()
+            }),
             Err(e) => {
                 undo(&written);
-                return Err(format!("{name} of release v{version} could not be staged in {}: {e}", dir.display()));
+                return Err(format!(
+                    "{name} of release v{version} could not be staged in {}: {e}",
+                    dir.display()
+                ));
             }
         }
     }
     let mut bundles = None;
     if let Some(data) = plugins {
         match write_fresh(dir, BUNDLE_PREFIX, data) {
-            Ok(path) => bundles = Some(Kept { name: PLUGINS.into(), path, sha256: sha256(data), ..Kept::default() }),
+            Ok(path) => {
+                bundles = Some(Kept {
+                    name: PLUGINS.into(),
+                    path,
+                    sha256: sha256(data),
+                    ..Kept::default()
+                })
+            }
             Err(e) => {
                 undo(&written);
-                return Err(format!("the plugins of release v{version} could not be staged in {}: {e}", dir.display()));
+                return Err(format!(
+                    "the plugins of release v{version} could not be staged in {}: {e}",
+                    dir.display()
+                ));
             }
         }
     }
     written.extend(bundles.clone());
     sync_dir(dir);
-    let files = written.iter().filter(|k| k.name != PLUGINS).cloned().collect();
-    let new = Binaries { version: version.into(), files, plugins: bundles, ..Binaries::default() };
+    let files = written
+        .iter()
+        .filter(|k| k.name != PLUGINS)
+        .cloned()
+        .collect();
+    let new = Binaries {
+        version: version.into(),
+        files,
+        plugins: bundles,
+        ..Binaries::default()
+    };
     let recorded = state::modify(dir, |s| (s.staged.replace(new.clone()), true));
     match recorded {
         Ok(old) => {
@@ -227,12 +297,18 @@ pub fn stage(dir: &Path, version: &str, files: &[(String, Vec<u8>)], plugins: Op
 /// `prefix` and a random part, synced; answers its file name.
 fn write_fresh(dir: &Path, prefix: &str, data: &[u8]) -> std::io::Result<String> {
     let (mut f, path) = crate::tempfile::create_file(dir, prefix, "", 0o755)?;
-    let written = f.write_all(data).and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(0o755))).and_then(|()| f.sync_all());
+    let written = f
+        .write_all(data)
+        .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(0o755)))
+        .and_then(|()| f.sync_all());
     if let Err(e) = written {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    Ok(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    Ok(path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default())
 }
 
 /// A live binary set aside before a swap: a hard link to it at a fresh
@@ -259,10 +335,19 @@ fn set_aside(dir: &Path) -> Result<Vec<Aside>, String> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("{} could not be read: {e}", live.display())),
             };
-            let at = link_fresh(&live, &mut fresh_names(dir, &format!(".{name}.confirmed-"))).map_err(|e| format!("{} could not be set aside: {e}", live.display()))?;
-            let path = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            aside.push(Aside { name, path, meta: meta.clone() });
-            let linked = std::fs::symlink_metadata(&at).map_err(|e| format!("{} could not be read: {e}", at.display()))?;
+            let at = link_fresh(&live, &mut fresh_names(dir, &format!(".{name}.confirmed-")))
+                .map_err(|e| format!("{} could not be set aside: {e}", live.display()))?;
+            let path = at
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            aside.push(Aside {
+                name,
+                path,
+                meta: meta.clone(),
+            });
+            let linked = std::fs::symlink_metadata(&at)
+                .map_err(|e| format!("{} could not be read: {e}", at.display()))?;
             if (linked.dev(), linked.ino()) != (meta.dev(), meta.ino()) {
                 return Err(format!("{} changed while it was set aside", live.display()));
             }
@@ -292,14 +377,27 @@ fn remove_aside(dir: &Path, aside: &[Aside]) {
 /// was no live `gruntas`, or one is no file a rollback may run (a symlink,
 /// someone else's): the swap goes ahead, the last confirmed left as it is.
 fn keep(dir: &Path, aside: &[Aside], version: &str) -> Result<Option<Binaries>, String> {
-    if !aside.iter().any(|a| a.name == BINARIES[0]) || aside.iter().any(|a| ours(&dir.join(a.name), &a.meta).is_err()) {
+    if !aside.iter().any(|a| a.name == BINARIES[0])
+        || aside
+            .iter()
+            .any(|a| ours(&dir.join(a.name), &a.meta).is_err())
+    {
         return Ok(None);
     }
     let mut files = Vec::new();
     for a in aside {
-        files.push(Kept { name: a.name.into(), path: a.path.clone(), sha256: sha256_of(&dir.join(&a.path))?, ..Kept::default() });
+        files.push(Kept {
+            name: a.name.into(),
+            path: a.path.clone(),
+            sha256: sha256_of(&dir.join(&a.path))?,
+            ..Kept::default()
+        });
     }
-    Ok(Some(Binaries { version: version.into(), files, ..Binaries::default() }))
+    Ok(Some(Binaries {
+        version: version.into(),
+        files,
+        ..Binaries::default()
+    }))
 }
 
 /// How a swap runs: which version the live binaries are, and who, if
@@ -356,15 +454,30 @@ pub fn swap(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>) -> Result<Swa
 
 /// `swap`, renaming each staged binary into place with `rename`: a test's
 /// way to make one fail.
-pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<Swapped, String> {
+pub fn swap_with(
+    dir: &Path,
+    how: &Swap,
+    plugins: Option<PlacePlugins>,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Swapped, String> {
     let held = state::lock(dir)?;
     let mut s = held.read()?;
-    let staged = s.staged.clone().ok_or_else(|| format!("nothing is staged in {}", dir.display()))?;
+    let staged = s
+        .staged
+        .clone()
+        .ok_or_else(|| format!("nothing is staged in {}", dir.display()))?;
     for name in BINARIES {
-        let k = staged.files.iter().find(|k| k.name == name).ok_or_else(|| format!("the staged v{} has no {name}", staged.version))?;
+        let k = staged
+            .files
+            .iter()
+            .find(|k| k.name == name)
+            .ok_or_else(|| format!("the staged v{} has no {name}", staged.version))?;
         let got = sha256_of(&dir.join(&k.path))?;
         if got != k.sha256 {
-            return Err(format!("the staged {name} ({}) does not match its SHA-256 in the record", k.path));
+            return Err(format!(
+                "the staged {name} ({}) does not match its SHA-256 in the record",
+                k.path
+            ));
         }
     }
     // Every live binary set aside first, whatever its version, so a failed
@@ -379,16 +492,31 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
     // that is not the running one's file is one another swap put there:
     // either way the live binaries are not `live`'s version.
     let ino = |m: &std::fs::Metadata| (m.dev(), m.ino());
-    let staged_inos: Vec<(u64, u64)> = staged.files.iter().filter_map(|k| std::fs::symlink_metadata(dir.join(&k.path)).ok()).map(|m| ino(&m)).collect();
+    let staged_inos: Vec<(u64, u64)> = staged
+        .files
+        .iter()
+        .filter_map(|k| std::fs::symlink_metadata(dir.join(&k.path)).ok())
+        .map(|m| ino(&m))
+        .collect();
     let cut_short = aside.iter().any(|a| staged_inos.contains(&ino(&a.meta)));
-    let replaced = how.running.is_some_and(|r| aside.iter().any(|a| a.name == BINARIES[0] && ino(&a.meta) != r));
-    let mut kept = match how.live.as_deref().filter(|v| is_release(v) && (how.keep_on_trial || !on_trial(v)) && !cut_short && !replaced) {
-        Some(v) => keep(dir, &aside, v).inspect_err(|_| remove_aside(dir, &aside))?,
-        None => None,
-    };
+    let replaced = how.running.is_some_and(|r| {
+        aside
+            .iter()
+            .any(|a| a.name == BINARIES[0] && ino(&a.meta) != r)
+    });
+    let mut kept =
+        match how.live.as_deref().filter(|v| {
+            is_release(v) && (how.keep_on_trial || !on_trial(v)) && !cut_short && !replaced
+        }) {
+            Some(v) => keep(dir, &aside, v).inspect_err(|_| remove_aside(dir, &aside))?,
+            None => None,
+        };
     // The live version's plugins go with its binaries.
     if let Some(k) = kept.as_mut() {
-        k.plugins = live_bundles.as_ref().filter(|(v, _)| *v == k.version).map(|(_, p)| p.clone());
+        k.plugins = live_bundles
+            .as_ref()
+            .filter(|(v, _)| *v == k.version)
+            .map(|(_, p)| p.clone());
     }
 
     // Each live name swapped so far, for the undo.
@@ -398,7 +526,13 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
         for name in done.iter().rev() {
             let live = dir.join(name);
             let back = match aside.iter().find(|a| a.name == *name) {
-                Some(a) => link_fresh(&dir.join(&a.path), &mut fresh_names(dir, &format!(".{name}.undo-"))).and_then(|tmp| std::fs::rename(&tmp, &live).inspect_err(|_| drop(std::fs::remove_file(&tmp)))),
+                Some(a) => link_fresh(
+                    &dir.join(&a.path),
+                    &mut fresh_names(dir, &format!(".{name}.undo-")),
+                )
+                .and_then(|tmp| {
+                    std::fs::rename(&tmp, &live).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+                }),
                 // Nothing was there before.
                 None => std::fs::remove_file(&live),
             };
@@ -415,19 +549,37 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
         if failed.is_empty() {
             format!("{why}. The live binaries are as they were")
         } else {
-            format!("{why}, and putting back what was swapped failed too ({}). Reinstall gruntas", failed.join(", "))
+            format!(
+                "{why}, and putting back what was swapped failed too ({}). Reinstall gruntas",
+                failed.join(", ")
+            )
         }
     };
     for name in BINARIES {
-        let k = staged.files.iter().find(|k| k.name == name).expect("checked above");
+        let k = staged
+            .files
+            .iter()
+            .find(|k| k.name == name)
+            .expect("checked above");
         let live = dir.join(name);
-        let tmp = match link_fresh(&dir.join(&k.path), &mut fresh_names(dir, &format!(".{name}.swap-"))) {
+        let tmp = match link_fresh(
+            &dir.join(&k.path),
+            &mut fresh_names(dir, &format!(".{name}.swap-")),
+        ) {
             Ok(t) => t,
-            Err(e) => return Err(undone(format!("{} could not be swapped in: {e}", live.display()), &done)),
+            Err(e) => {
+                return Err(undone(
+                    format!("{} could not be swapped in: {e}", live.display()),
+                    &done,
+                ));
+            }
         };
         if let Err(e) = rename(&tmp, &live) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(undone(format!("{} could not be swapped in: {e}", live.display()), &done));
+            return Err(undone(
+                format!("{} could not be swapped in: {e}", live.display()),
+                &done,
+            ));
         }
         done.push(name);
     }
@@ -436,7 +588,12 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
     let placed = match (plugins, &staged.plugins) {
         (Some(place), Some(k)) => match place(dir, k, &staged.version) {
             Ok(p) => Some(p),
-            Err(e) => return Err(undone(format!("the plugins could not be swapped in: {e}"), &done)),
+            Err(e) => {
+                return Err(undone(
+                    format!("the plugins could not be swapped in: {e}"),
+                    &done,
+                ));
+            }
         },
         _ => None,
     };
@@ -448,16 +605,31 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
     }
     s.staged = None;
     if let Some(by) = &how.by {
-        s.receipt = Some(Receipt { by: by.clone(), version: staged.version.clone(), at: how.now.to_string(), ..Receipt::default() });
+        s.receipt = Some(Receipt {
+            by: by.clone(),
+            version: staged.version.clone(),
+            at: how.now.to_string(),
+            ..Receipt::default()
+        });
         // A block was this binary's failing to verify a release (R-AUP-7):
         // binaries a person put here are another binary.
-        if s.halt.as_ref().is_some_and(|h| h.kind == state::HaltKind::Blocked) {
+        if s.halt
+            .as_ref()
+            .is_some_and(|h| h.kind == state::HaltKind::Blocked)
+        {
             s.halt = None;
         }
     }
     // The staged bundles are the live ones now, kept for the next swap;
     // ones that were never put in place are not.
-    set_live_plugins(&mut s, staged.plugins.as_ref().filter(|_| placed.is_some()).map(|k| (staged.version.as_str(), k)));
+    set_live_plugins(
+        &mut s,
+        staged
+            .plugins
+            .as_ref()
+            .filter(|_| placed.is_some())
+            .map(|k| (staged.version.as_str(), k)),
+    );
     if let Err(e) = held.write(&s) {
         let undone_plugins = placed.map(|p| p.undo());
         let why = match undone_plugins {
@@ -472,8 +644,25 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
     // What no part of the record names any more goes: the staged binaries
     // and their bundles unless they were put in place, the confirmed ones
     // replaced, and the earlier live bundles not kept as confirmed.
-    let named = |p: &str| [&s.confirmed, &s.staged].into_iter().flatten().flat_map(|b| b.files.iter().chain(&b.plugins)).any(|k| k.path == p) || live_plugins(&s).is_some_and(|(_, k)| k.path == p);
-    let gone: Vec<&Kept> = staged.files.iter().chain(&staged.plugins).chain(old_confirmed.iter().flat_map(|b| b.files.iter().chain(&b.plugins))).chain(live_bundles.iter().map(|(_, k)| k)).collect();
+    let named = |p: &str| {
+        [&s.confirmed, &s.staged]
+            .into_iter()
+            .flatten()
+            .flat_map(|b| b.files.iter().chain(&b.plugins))
+            .any(|k| k.path == p)
+            || live_plugins(&s).is_some_and(|(_, k)| k.path == p)
+    };
+    let gone: Vec<&Kept> = staged
+        .files
+        .iter()
+        .chain(&staged.plugins)
+        .chain(
+            old_confirmed
+                .iter()
+                .flat_map(|b| b.files.iter().chain(&b.plugins)),
+        )
+        .chain(live_bundles.iter().map(|(_, k)| k))
+        .collect();
     for k in gone {
         if !named(&k.path) {
             let _ = std::fs::remove_file(dir.join(&k.path));
@@ -483,7 +672,10 @@ pub fn swap_with(dir: &Path, how: &Swap, plugins: Option<PlacePlugins>, rename: 
         remove_aside(dir, &aside);
     }
     sync_dir(dir);
-    Ok(Swapped { version: staged.version, kept: kept.map(|k| k.version) })
+    Ok(Swapped {
+        version: staged.version,
+        kept: kept.map(|k| k.version),
+    })
 }
 
 /// What adoption (R-AUP-2) is judged on: the binary as found, and who asks.
@@ -508,7 +700,10 @@ pub fn adoption(exe: &Path, home: &Path, found: Found) -> Result<(), String> {
     let dir = exe.parent().unwrap_or(Path::new(""));
     let homes = [home.join(".local/bin"), home.join("bin")];
     if !homes.iter().any(|h| h == dir) {
-        return Err(format!("{} is not ~/.local/bin or ~/bin, where gruntas installs itself, so another installer may own it", dir.display()));
+        return Err(format!(
+            "{} is not ~/.local/bin or ~/bin, where gruntas installs itself, so another installer may own it",
+            dir.display()
+        ));
     }
     if !found.regular {
         return Err(format!("{} is not a regular file", exe.display()));
@@ -536,14 +731,25 @@ pub fn adoptable(exe: &Path, home: &Path) -> Result<(), String> {
         Some(name) => dir.join(name),
         None => exe.to_path_buf(),
     };
-    let meta = std::fs::symlink_metadata(exe).map_err(|e| format!("{} could not be read: {e}", exe.display()))?;
+    let meta = std::fs::symlink_metadata(exe)
+        .map_err(|e| format!("{} could not be read: {e}", exe.display()))?;
     let dir = dir.as_path();
-    let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).map_err(|_| format!("{} is no path", dir.display()))?;
+    let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes())
+        .map_err(|_| format!("{} is no path", dir.display()))?;
     // SAFETY: `c` is a NUL-terminated path; access reads it and nothing else.
     let dir_writable = unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let user = unsafe { libc::geteuid() };
-    adoption(exe, &home, Found { regular: meta.file_type().is_file(), owner: meta.uid(), user, dir_writable })
+    adoption(
+        exe,
+        &home,
+        Found {
+            regular: meta.file_type().is_file(),
+            owner: meta.uid(),
+            user,
+            dir_writable,
+        },
+    )
 }
 
 /// What `adopt` found.
@@ -558,11 +764,18 @@ pub enum Adopted {
 /// The release binary `exe`, version `version`, adopted once (R-AUP-2): a
 /// receipt written beside it, by `adopted`, when it has none and
 /// `adoptable` allows. A receipt already there is left as it is.
-pub fn adopt(exe: &Path, home: &Path, version: &str, now: jiff::Timestamp) -> Result<Adopted, String> {
+pub fn adopt(
+    exe: &Path,
+    home: &Path,
+    version: &str,
+    now: jiff::Timestamp,
+) -> Result<Adopted, String> {
     if !is_release(version) {
         return Err(format!("{version} is not a release build"));
     }
-    let dir = exe.parent().ok_or_else(|| format!("{} has no directory", exe.display()))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| format!("{} has no directory", exe.display()))?;
     // Judged before any lock is made: a directory gruntas does not own gets
     // no file of gruntas's.
     if !BinaryState::path(dir).exists() {
@@ -574,7 +787,12 @@ pub fn adopt(exe: &Path, home: &Path, version: &str, now: jiff::Timestamp) -> Re
         return Ok(Adopted::Already(r.by.clone()));
     }
     adoptable(exe, home)?;
-    s.receipt = Some(Receipt { by: Installer::Adopted, version: version.into(), at: now.to_string(), ..Receipt::default() });
+    s.receipt = Some(Receipt {
+        by: Installer::Adopted,
+        version: version.into(),
+        at: now.to_string(),
+        ..Receipt::default()
+    });
     held.write(&s)?;
     Ok(Adopted::Now)
 }
@@ -587,7 +805,10 @@ pub fn resume(dir: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     state::modify(dir, |s: &mut BinaryState| {
-        let paused = s.halt.as_ref().is_some_and(|h| h.kind == state::HaltKind::Paused);
+        let paused = s
+            .halt
+            .as_ref()
+            .is_some_and(|h| h.kind == state::HaltKind::Paused);
         let changed = paused || !s.skipped.is_empty() || s.failures != 0;
         if paused {
             s.halt = None;
@@ -604,14 +825,25 @@ mod tests {
     use crate::autoupgrade::state::{Halt, HaltKind, Trial};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("gruntas-upgrade-place-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "gruntas-upgrade-place-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     fn release(version: &str) -> Vec<(String, Vec<u8>)> {
-        BINARIES.iter().map(|n| (n.to_string(), format!("#!/bin/sh\necho {n} {version}\n").into_bytes())).collect()
+        BINARIES
+            .iter()
+            .map(|n| {
+                (
+                    n.to_string(),
+                    format!("#!/bin/sh\necho {n} {version}\n").into_bytes(),
+                )
+            })
+            .collect()
     }
 
     /// The live binaries as `release(version)` would have put them.
@@ -622,16 +854,29 @@ mod tests {
     }
 
     fn read_live(dir: &Path) -> Vec<Vec<u8>> {
-        BINARIES.iter().map(|n| std::fs::read(dir.join(n)).unwrap()).collect()
+        BINARIES
+            .iter()
+            .map(|n| std::fs::read(dir.join(n)).unwrap())
+            .collect()
     }
 
     fn how(live: &str, by: Option<Installer>) -> Swap {
-        Swap { live: Some(live.into()), by, now: "2026-12-12T03:10:00Z".parse().unwrap(), running: None, keep_on_trial: false }
+        Swap {
+            live: Some(live.into()),
+            by,
+            now: "2026-12-12T03:10:00Z".parse().unwrap(),
+            running: None,
+            keep_on_trial: false,
+        }
     }
 
     /// The dot-prefixed files in `dir` other than the record and its lock.
     fn kept_names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.') && n != state::FILE && n != state::LOCK).collect();
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.') && n != state::FILE && n != state::LOCK)
+            .collect();
         names.sort();
         names
     }
@@ -642,13 +887,30 @@ mod tests {
         live(&dir, "2026.12.11");
         let before = read_live(&dir);
         stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
-        assert_eq!(read_live(&dir), before, "the live binaries are byte for byte as they were");
+        assert_eq!(
+            read_live(&dir),
+            before,
+            "the live binaries are byte for byte as they were"
+        );
         let staged = state::read(&dir).unwrap().staged.unwrap();
         assert_eq!(staged.version, "2026.12.12");
         for (k, (name, data)) in staged.files.iter().zip(release("2026.12.12")) {
-            assert!(k.name == name && k.path.starts_with(&format!(".{name}.staged-")), "{k:?}");
+            assert!(
+                k.name == name && k.path.starts_with(&format!(".{name}.staged-")),
+                "{k:?}"
+            );
             assert_eq!(std::fs::read(dir.join(&k.path)).unwrap(), data);
-            assert_eq!((k.sha256.as_str(), std::fs::metadata(dir.join(&k.path)).unwrap().permissions().mode() & 0o777), (sha256(&data).as_str(), 0o755));
+            assert_eq!(
+                (
+                    k.sha256.as_str(),
+                    std::fs::metadata(dir.join(&k.path))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777
+                ),
+                (sha256(&data).as_str(), 0o755)
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -660,13 +922,29 @@ mod tests {
         stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         let first = state::read(&dir).unwrap().staged.unwrap();
         let only_one = vec![release("2026.12.13").remove(0)];
-        assert!(stage(&dir, "2026.12.13", &only_one, None).unwrap_err().contains("holds no gruntas-mcp"));
-        assert_eq!(state::read(&dir).unwrap().staged.unwrap(), first, "the earlier staging stands");
-        assert_eq!(kept_names(&dir).len(), 2, "nothing of the failed one is left: {:?}", kept_names(&dir));
+        assert!(
+            stage(&dir, "2026.12.13", &only_one, None)
+                .unwrap_err()
+                .contains("holds no gruntas-mcp")
+        );
+        assert_eq!(
+            state::read(&dir).unwrap().staged.unwrap(),
+            first,
+            "the earlier staging stands"
+        );
+        assert_eq!(
+            kept_names(&dir).len(),
+            2,
+            "nothing of the failed one is left: {:?}",
+            kept_names(&dir)
+        );
         stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
         let second = state::read(&dir).unwrap().staged.unwrap();
         assert_eq!(second.version, "2026.12.13");
-        assert!(first.files.iter().all(|k| !dir.join(&k.path).exists()), "the older staging is gone");
+        assert!(
+            first.files.iter().all(|k| !dir.join(&k.path).exists()),
+            "the older staging is gone"
+        );
         assert_eq!(kept_names(&dir).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -678,26 +956,63 @@ mod tests {
         let before = read_live(&dir);
         let inode = std::fs::metadata(dir.join("gruntas")).unwrap().ino();
         stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
-        assert_eq!(swap(&dir, &how("2026.12.11", Some(Installer::Upgrade)), None).unwrap(), Swapped { version: "2026.12.12".into(), kept: Some("2026.12.11".into()) });
-        assert_eq!(read_live(&dir), release("2026.12.12").into_iter().map(|(_, d)| d).collect::<Vec<_>>());
+        assert_eq!(
+            swap(&dir, &how("2026.12.11", Some(Installer::Upgrade)), None).unwrap(),
+            Swapped {
+                version: "2026.12.12".into(),
+                kept: Some("2026.12.11".into())
+            }
+        );
+        assert_eq!(
+            read_live(&dir),
+            release("2026.12.12")
+                .into_iter()
+                .map(|(_, d)| d)
+                .collect::<Vec<_>>()
+        );
         let s = state::read(&dir).unwrap();
         assert!(s.staged.is_none());
         let r = s.receipt.unwrap();
-        assert_eq!((r.by, r.version.as_str(), r.at.as_str()), (Installer::Upgrade, "2026.12.12", "2026-12-12T03:10:00Z"));
+        assert_eq!(
+            (r.by, r.version.as_str(), r.at.as_str()),
+            (Installer::Upgrade, "2026.12.12", "2026-12-12T03:10:00Z")
+        );
         let confirmed = s.confirmed.unwrap();
         assert_eq!(confirmed.version, "2026.12.11");
         for (k, data) in confirmed.files.iter().zip(&before) {
-            assert_eq!(k.sha256, sha256(data), "the last confirmed copy matches its recorded SHA-256");
+            assert_eq!(
+                k.sha256,
+                sha256(data),
+                "the last confirmed copy matches its recorded SHA-256"
+            );
             assert_eq!(&std::fs::read(dir.join(&k.path)).unwrap(), data);
         }
-        assert_eq!(std::fs::metadata(dir.join(&confirmed.files[0].path)).unwrap().ino(), inode, "kept by hard link: the very file, not a copy");
-        assert_eq!(kept_names(&dir).len(), 2, "only the kept copies are left: {:?}", kept_names(&dir));
+        assert_eq!(
+            std::fs::metadata(dir.join(&confirmed.files[0].path))
+                .unwrap()
+                .ino(),
+            inode,
+            "kept by hard link: the very file, not a copy"
+        );
+        assert_eq!(
+            kept_names(&dir).len(),
+            2,
+            "only the kept copies are left: {:?}",
+            kept_names(&dir)
+        );
 
         // The next swap keeps the next version and lets the older copies go.
         stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
         swap(&dir, &how("2026.12.12", None), None).unwrap();
         let s = state::read(&dir).unwrap();
-        assert_eq!((s.confirmed.unwrap().version.as_str(), s.receipt.unwrap().version.as_str()), ("2026.12.12", "2026.12.12"), "the daemon's swap leaves the receipt");
+        assert_eq!(
+            (
+                s.confirmed.unwrap().version.as_str(),
+                s.receipt.unwrap().version.as_str()
+            ),
+            ("2026.12.12", "2026.12.12"),
+            "the daemon's swap leaves the receipt"
+        );
         assert_eq!(kept_names(&dir).len(), 2, "{:?}", kept_names(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -710,16 +1025,45 @@ mod tests {
         stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         let staged = state::read(&dir).unwrap();
         let mut calls = 0;
-        let e = swap_with(&dir, &how("2026.12.11", Some(Installer::Upgrade)), None, &mut |from, to| {
-            calls += 1;
-            if calls == 2 { Err(std::io::Error::other("disk on fire")) } else { std::fs::rename(from, to) }
-        })
+        let e = swap_with(
+            &dir,
+            &how("2026.12.11", Some(Installer::Upgrade)),
+            None,
+            &mut |from, to| {
+                calls += 1;
+                if calls == 2 {
+                    Err(std::io::Error::other("disk on fire"))
+                } else {
+                    std::fs::rename(from, to)
+                }
+            },
+        )
         .unwrap_err();
-        assert!(e.contains("disk on fire") && e.contains("as they were"), "{e}");
-        assert_eq!(read_live(&dir), before, "both live binaries are byte for byte as before");
-        assert_eq!(state::read(&dir).unwrap(), staged, "the record is untouched, the staging there for the next try");
-        assert_eq!(kept_names(&dir).len(), 2, "only the staged files are left: {:?}", kept_names(&dir));
-        assert_eq!(swap(&dir, &how("2026.12.11", None), None).unwrap().version, "2026.12.12", "and the next try swaps");
+        assert!(
+            e.contains("disk on fire") && e.contains("as they were"),
+            "{e}"
+        );
+        assert_eq!(
+            read_live(&dir),
+            before,
+            "both live binaries are byte for byte as before"
+        );
+        assert_eq!(
+            state::read(&dir).unwrap(),
+            staged,
+            "the record is untouched, the staging there for the next try"
+        );
+        assert_eq!(
+            kept_names(&dir).len(),
+            2,
+            "only the staged files are left: {:?}",
+            kept_names(&dir)
+        );
+        assert_eq!(
+            swap(&dir, &how("2026.12.11", None), None).unwrap().version,
+            "2026.12.12",
+            "and the next try swaps"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -730,20 +1074,43 @@ mod tests {
         let before = read_live(&dir);
         stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         // The live version unknown (`None`), as an installer may find it.
-        let unknown = Swap { live: None, ..how("2026.12.11", Some(Installer::Installer)) };
+        let unknown = Swap {
+            live: None,
+            ..how("2026.12.11", Some(Installer::Installer))
+        };
         let mut calls = 0;
         let e = swap_with(&dir, &unknown, None, &mut |from, to| {
             calls += 1;
-            if calls == 2 { Err(std::io::Error::other("disk on fire")) } else { std::fs::rename(from, to) }
+            if calls == 2 {
+                Err(std::io::Error::other("disk on fire"))
+            } else {
+                std::fs::rename(from, to)
+            }
         })
         .unwrap_err();
         assert!(e.contains("as they were"), "{e}");
-        assert_eq!(read_live(&dir), before, "the first is put back, not removed");
-        assert_eq!(kept_names(&dir).len(), 2, "only the staged files are left: {:?}", kept_names(&dir));
+        assert_eq!(
+            read_live(&dir),
+            before,
+            "the first is put back, not removed"
+        );
+        assert_eq!(
+            kept_names(&dir).len(),
+            2,
+            "only the staged files are left: {:?}",
+            kept_names(&dir)
+        );
         swap(&dir, &unknown, None).unwrap();
         let s = state::read(&dir).unwrap();
-        assert!(s.confirmed.is_none(), "an unknown version is not kept as confirmed");
-        assert_eq!(kept_names(&dir), Vec::<String>::new(), "and what was set aside is let go");
+        assert!(
+            s.confirmed.is_none(),
+            "an unknown version is not kept as confirmed"
+        );
+        assert_eq!(
+            kept_names(&dir),
+            Vec::<String>::new(),
+            "and what was set aside is let go"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -766,7 +1133,15 @@ mod tests {
     #[test]
     fn r_aup_16_only_a_bundles_name_is_a_bundle() {
         assert!(is_bundle(".gruntas-plugins.staged-x1y2"));
-        for p in [".gruntas.confirmed", ".gruntas-mcp.confirmed", "gruntas", state::FILE, state::LOCK, ".gruntas-plugins.staged-a/../b", "x.gruntas-plugins.staged-a"] {
+        for p in [
+            ".gruntas.confirmed",
+            ".gruntas-mcp.confirmed",
+            "gruntas",
+            state::FILE,
+            state::LOCK,
+            ".gruntas-plugins.staged-a/../b",
+            "x.gruntas-plugins.staged-a",
+        ] {
             assert!(!is_bundle(p), "{p}");
         }
     }
@@ -778,41 +1153,96 @@ mod tests {
         let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let step = |log: std::rc::Rc<std::cell::RefCell<Vec<String>>>, fail: bool| {
             move |d: &Path, k: &Kept, v: &str| -> Result<Box<dyn Placement>, String> {
-                assert_eq!(std::fs::read(d.join(&k.path)).unwrap(), format!("bundles {v}").into_bytes());
+                assert_eq!(
+                    std::fs::read(d.join(&k.path)).unwrap(),
+                    format!("bundles {v}").into_bytes()
+                );
                 log.borrow_mut().push(format!("place {v}"));
-                if fail { Err("the harness directory is gone".into()) } else { Ok(Box::new(Logged(log.clone()))) }
+                if fail {
+                    Err("the harness directory is gone".into())
+                } else {
+                    Ok(Box::new(Logged(log.clone())))
+                }
             }
         };
-        stage(&dir, "2026.12.12", &release("2026.12.12"), Some(b"bundles 2026.12.12")).unwrap();
+        stage(
+            &dir,
+            "2026.12.12",
+            &release("2026.12.12"),
+            Some(b"bundles 2026.12.12"),
+        )
+        .unwrap();
         let staged = state::read(&dir).unwrap().staged.unwrap().plugins.unwrap();
-        assert!(staged.path.starts_with(".gruntas-plugins.staged-") && staged.sha256 == sha256(b"bundles 2026.12.12"));
+        assert!(
+            staged.path.starts_with(".gruntas-plugins.staged-")
+                && staged.sha256 == sha256(b"bundles 2026.12.12")
+        );
 
         // The plugins failing undoes the binaries.
         let before = read_live(&dir);
         let failing = step(log.clone(), true);
-        assert!(swap(&dir, &how("2026.12.11", None), Some(&failing)).unwrap_err().contains("the harness directory is gone"));
+        assert!(
+            swap(&dir, &how("2026.12.11", None), Some(&failing))
+                .unwrap_err()
+                .contains("the harness directory is gone")
+        );
         assert_eq!(read_live(&dir), before);
         assert!(state::read(&dir).unwrap().staged.is_some());
 
         let placing = step(log.clone(), false);
         swap(&dir, &how("2026.12.11", None), Some(&placing)).unwrap();
-        assert_eq!(*log.borrow(), ["place 2026.12.12", "place 2026.12.12", "keep"]);
-        assert!(dir.join(&staged.path).exists(), "the swapped-in bundles stay, the live version's now");
+        assert_eq!(
+            *log.borrow(),
+            ["place 2026.12.12", "place 2026.12.12", "keep"]
+        );
+        assert!(
+            dir.join(&staged.path).exists(),
+            "the swapped-in bundles stay, the live version's now"
+        );
 
         // The next swap keeps them as the last confirmed, with their binaries.
-        stage(&dir, "2026.12.13", &release("2026.12.13"), Some(b"bundles 2026.12.13")).unwrap();
+        stage(
+            &dir,
+            "2026.12.13",
+            &release("2026.12.13"),
+            Some(b"bundles 2026.12.13"),
+        )
+        .unwrap();
         swap(&dir, &how("2026.12.12", None), Some(&placing)).unwrap();
         let s = state::read(&dir).unwrap();
         let confirmed = s.confirmed.unwrap();
-        assert_eq!((confirmed.version.as_str(), confirmed.plugins.map(|k| k.path)), ("2026.12.12", Some(staged.path.clone())));
-        assert_eq!(live_plugins(&state::read(&dir).unwrap()).unwrap().0, "2026.12.13");
-        assert_eq!(kept_names(&dir).len(), 4, "the confirmed binaries and bundles, and the live bundles: {:?}", kept_names(&dir));
+        assert_eq!(
+            (
+                confirmed.version.as_str(),
+                confirmed.plugins.map(|k| k.path)
+            ),
+            ("2026.12.12", Some(staged.path.clone()))
+        );
+        assert_eq!(
+            live_plugins(&state::read(&dir).unwrap()).unwrap().0,
+            "2026.12.13"
+        );
+        assert_eq!(
+            kept_names(&dir).len(),
+            4,
+            "the confirmed binaries and bundles, and the live bundles: {:?}",
+            kept_names(&dir)
+        );
 
         // Bundles nothing places are not left behind.
-        stage(&dir, "2026.12.14", &release("2026.12.14"), Some(b"bundles 2026.12.14")).unwrap();
+        stage(
+            &dir,
+            "2026.12.14",
+            &release("2026.12.14"),
+            Some(b"bundles 2026.12.14"),
+        )
+        .unwrap();
         let unplaced = state::read(&dir).unwrap().staged.unwrap().plugins.unwrap();
         swap(&dir, &how("2026.12.13", None), None).unwrap();
-        assert!(!dir.join(&unplaced.path).exists(), "the unplaced bundles are let go");
+        assert!(
+            !dir.join(&unplaced.path).exists(),
+            "the unplaced bundles are let go"
+        );
         assert!(live_plugins(&state::read(&dir).unwrap()).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -828,13 +1258,30 @@ mod tests {
         std::fs::hard_link(dir.join(&k.path), dir.join(".gruntas.swap-crashed")).unwrap();
         std::fs::rename(dir.join(".gruntas.swap-crashed"), dir.join("gruntas")).unwrap();
         let done = swap(&dir, &how("2026.12.11", None), None).unwrap();
-        assert_eq!(done, Swapped { version: "2026.12.12".into(), kept: None }, "the half-new pair is not kept as the old version");
-        assert_eq!(read_live(&dir), release("2026.12.12").into_iter().map(|(_, d)| d).collect::<Vec<_>>(), "and the swap is finished");
+        assert_eq!(
+            done,
+            Swapped {
+                version: "2026.12.12".into(),
+                kept: None
+            },
+            "the half-new pair is not kept as the old version"
+        );
+        assert_eq!(
+            read_live(&dir),
+            release("2026.12.12")
+                .into_iter()
+                .map(|(_, d)| d)
+                .collect::<Vec<_>>(),
+            "and the swap is finished"
+        );
         assert!(state::read(&dir).unwrap().confirmed.is_none());
 
         // The running binary's file is not the live one any more.
         stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
-        let other = Swap { running: Some((0, 0)), ..how("2026.12.12", None) };
+        let other = Swap {
+            running: Some((0, 0)),
+            ..how("2026.12.12", None)
+        };
         assert_eq!(swap(&dir, &other, None).unwrap().kept, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -846,8 +1293,18 @@ mod tests {
         stage(&dir, "2026.12.12", &release("2026.12.12"), None).unwrap();
         let k = state::read(&dir).unwrap().staged.unwrap().files[1].clone();
         std::fs::write(dir.join(&k.path), "#!/bin/sh\necho planted\n").unwrap();
-        assert!(swap(&dir, &how("2026.12.11", None), None).unwrap_err().contains("does not match"));
-        assert_eq!(read_live(&dir), release("2026.12.11").into_iter().map(|(_, d)| d).collect::<Vec<_>>());
+        assert!(
+            swap(&dir, &how("2026.12.11", None), None)
+                .unwrap_err()
+                .contains("does not match")
+        );
+        assert_eq!(
+            read_live(&dir),
+            release("2026.12.11")
+                .into_iter()
+                .map(|(_, d)| d)
+                .collect::<Vec<_>>()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -855,17 +1312,34 @@ mod tests {
     fn r_aup_13_a_version_on_trial_is_not_kept_as_confirmed() {
         let dir = scratch("trial");
         live(&dir, "2026.12.12");
-        let earlier = Binaries { version: "2026.12.11".into(), files: vec![Kept { name: "gruntas".into(), path: ".gruntas.confirmed-old".into(), sha256: sha256(b"old"), ..Kept::default() }], ..Binaries::default() };
+        let earlier = Binaries {
+            version: "2026.12.11".into(),
+            files: vec![Kept {
+                name: "gruntas".into(),
+                path: ".gruntas.confirmed-old".into(),
+                sha256: sha256(b"old"),
+                ..Kept::default()
+            }],
+            ..Binaries::default()
+        };
         std::fs::write(dir.join(".gruntas.confirmed-old"), "old").unwrap();
         state::modify(&dir, |s| {
             s.confirmed = Some(earlier.clone());
-            s.trial = Some(Trial { version: "2026.12.12".into(), deliberate_exit: Some("2026-12-12T03:10:00Z".into()), ..Trial::default() });
+            s.trial = Some(Trial {
+                version: "2026.12.12".into(),
+                deliberate_exit: Some("2026-12-12T03:10:00Z".into()),
+                ..Trial::default()
+            });
             ((), true)
         })
         .unwrap();
         stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
         swap(&dir, &how("2026.12.12", None), None).unwrap();
-        assert_eq!(state::read(&dir).unwrap().confirmed, Some(earlier), "the last confirmed stays the one that passed its trial");
+        assert_eq!(
+            state::read(&dir).unwrap().confirmed,
+            Some(earlier),
+            "the last confirmed stays the one that passed its trial"
+        );
         assert!(dir.join(".gruntas.confirmed-old").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -879,17 +1353,39 @@ mod tests {
         let dir = scratch("keep-on-trial");
         live(&dir, "2026.12.12");
         state::modify(&dir, |s| {
-            s.trial = Some(Trial { version: "2026.12.12".into(), deliberate_exit: Some("2026-12-12T03:10:00Z".into()), ..Trial::default() });
+            s.trial = Some(Trial {
+                version: "2026.12.12".into(),
+                deliberate_exit: Some("2026-12-12T03:10:00Z".into()),
+                ..Trial::default()
+            });
             ((), true)
         })
         .unwrap();
         stage(&dir, "2026.12.13", &release("2026.12.13"), None).unwrap();
-        let swapped = swap(&dir, &Swap { keep_on_trial: true, ..how("2026.12.12", None) }, None).unwrap();
-        assert_eq!((swapped.version.as_str(), swapped.kept.as_deref()), ("2026.12.13", Some("2026.12.12")));
-        let confirmed = state::read(&dir).unwrap().confirmed.expect("the first version is kept");
+        let swapped = swap(
+            &dir,
+            &Swap {
+                keep_on_trial: true,
+                ..how("2026.12.12", None)
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (swapped.version.as_str(), swapped.kept.as_deref()),
+            ("2026.12.13", Some("2026.12.12"))
+        );
+        let confirmed = state::read(&dir)
+            .unwrap()
+            .confirmed
+            .expect("the first version is kept");
         assert_eq!(confirmed.version, "2026.12.12");
         for (name, data) in release("2026.12.12") {
-            let k = confirmed.files.iter().find(|k| k.name == name).unwrap_or_else(|| panic!("{name} is kept: {confirmed:?}"));
+            let k = confirmed
+                .files
+                .iter()
+                .find(|k| k.name == name)
+                .unwrap_or_else(|| panic!("{name} is kept: {confirmed:?}"));
             assert_eq!(k.sha256, sha256(&data));
             assert_eq!(std::fs::read(dir.join(&k.path)).unwrap(), data);
         }
@@ -906,11 +1402,26 @@ mod tests {
         let mut names = [planted.clone(), dir.join(".gruntas.confirmed-free")].into_iter();
         let at = link_fresh(&dir.join("gruntas"), &mut names).unwrap();
         assert_eq!(at, dir.join(".gruntas.confirmed-free"));
-        assert_eq!(std::fs::read_to_string(dir.join("victim")).unwrap(), "untouched");
-        assert!(std::fs::symlink_metadata(&planted).unwrap().file_type().is_symlink(), "the planted link is left alone");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("victim")).unwrap(),
+            "untouched"
+        );
+        assert!(
+            std::fs::symlink_metadata(&planted)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the planted link is left alone"
+        );
         let mut only_planted = [planted.clone()].into_iter();
-        assert!(link_fresh(&dir.join("gruntas"), &mut only_planted).is_err(), "with no other name, it is refused");
-        assert_eq!(std::fs::read_to_string(dir.join("victim")).unwrap(), "untouched");
+        assert!(
+            link_fresh(&dir.join("gruntas"), &mut only_planted).is_err(),
+            "with no other name, it is refused"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("victim")).unwrap(),
+            "untouched"
+        );
 
         // A live binary that is itself a symlink is not kept, and nothing
         // set aside for it is left.
@@ -925,16 +1436,60 @@ mod tests {
     #[test]
     fn r_aup_2_adoption_takes_the_home_bins_and_refuses_the_rest_with_the_reason() {
         let home = Path::new("/home/me");
-        let fine = Found { regular: true, owner: 1000, user: 1000, dir_writable: true };
-        assert_eq!(adoption(&home.join(".local/bin/gruntas"), home, fine), Ok(()));
+        let fine = Found {
+            regular: true,
+            owner: 1000,
+            user: 1000,
+            dir_writable: true,
+        };
+        assert_eq!(
+            adoption(&home.join(".local/bin/gruntas"), home, fine),
+            Ok(())
+        );
         assert_eq!(adoption(&home.join("bin/gruntas"), home, fine), Ok(()));
-        for elsewhere in ["/home/me/.cargo/bin/gruntas", "/nix/store/abc-gruntas/bin/gruntas", "/opt/homebrew/bin/gruntas", "/home/me/.local/bin/sub/gruntas"] {
-            assert!(adoption(Path::new(elsewhere), home, fine).unwrap_err().contains("not ~/.local/bin or ~/bin"), "{elsewhere}");
+        for elsewhere in [
+            "/home/me/.cargo/bin/gruntas",
+            "/nix/store/abc-gruntas/bin/gruntas",
+            "/opt/homebrew/bin/gruntas",
+            "/home/me/.local/bin/sub/gruntas",
+        ] {
+            assert!(
+                adoption(Path::new(elsewhere), home, fine)
+                    .unwrap_err()
+                    .contains("not ~/.local/bin or ~/bin"),
+                "{elsewhere}"
+            );
         }
         let at = home.join(".local/bin/gruntas");
-        assert!(adoption(&at, home, Found { owner: 0, ..fine }).unwrap_err().contains("owned by someone else"));
-        assert!(adoption(&at, home, Found { regular: false, ..fine }).unwrap_err().contains("not a regular file"));
-        assert!(adoption(&at, home, Found { dir_writable: false, ..fine }).unwrap_err().contains("not writable"));
+        assert!(
+            adoption(&at, home, Found { owner: 0, ..fine })
+                .unwrap_err()
+                .contains("owned by someone else")
+        );
+        assert!(
+            adoption(
+                &at,
+                home,
+                Found {
+                    regular: false,
+                    ..fine
+                }
+            )
+            .unwrap_err()
+            .contains("not a regular file")
+        );
+        assert!(
+            adoption(
+                &at,
+                home,
+                Found {
+                    dir_writable: false,
+                    ..fine
+                }
+            )
+            .unwrap_err()
+            .contains("not writable")
+        );
     }
 
     #[test]
@@ -944,16 +1499,38 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         live(&bin, "2026.12.11");
         let now: jiff::Timestamp = "2026-12-12T03:10:00Z".parse().unwrap();
-        assert_eq!(adopt(&bin.join("gruntas"), &home, "2026.12.11", now), Ok(Adopted::Now));
+        assert_eq!(
+            adopt(&bin.join("gruntas"), &home, "2026.12.11", now),
+            Ok(Adopted::Now)
+        );
         let r = state::read(&bin).unwrap().receipt.unwrap();
-        assert_eq!((r.by, r.version.as_str()), (Installer::Adopted, "2026.12.11"));
-        assert_eq!(adopt(&bin.join("gruntas"), &home, "2026.12.11", "2027-01-01T00:00:00Z".parse().unwrap()), Ok(Adopted::Already(Installer::Adopted)));
-        assert_eq!(state::read(&bin).unwrap().receipt.unwrap().at, "2026-12-12T03:10:00Z", "once");
+        assert_eq!(
+            (r.by, r.version.as_str()),
+            (Installer::Adopted, "2026.12.11")
+        );
+        assert_eq!(
+            adopt(
+                &bin.join("gruntas"),
+                &home,
+                "2026.12.11",
+                "2027-01-01T00:00:00Z".parse().unwrap()
+            ),
+            Ok(Adopted::Already(Installer::Adopted))
+        );
+        assert_eq!(
+            state::read(&bin).unwrap().receipt.unwrap().at,
+            "2026-12-12T03:10:00Z",
+            "once"
+        );
 
         let cargo = home.join(".cargo/bin");
         std::fs::create_dir_all(&cargo).unwrap();
         live(&cargo, "2026.12.11");
-        assert!(adopt(&cargo.join("gruntas"), &home, "2026.12.11", now).unwrap_err().contains("not ~/.local/bin or ~/bin"));
+        assert!(
+            adopt(&cargo.join("gruntas"), &home, "2026.12.11", now)
+                .unwrap_err()
+                .contains("not ~/.local/bin or ~/bin")
+        );
         assert_eq!(state::read(&cargo).unwrap().receipt, None);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -961,9 +1538,17 @@ mod tests {
     #[test]
     fn r_aup_14_resume_clears_a_pause_the_skipped_and_the_failures_but_not_a_block() {
         let dir = scratch("resume");
-        let halt = |kind| Some(Halt { kind, reason: "r".into(), at: "t".into(), ..Halt::default() });
+        let halt = |kind| {
+            Some(Halt {
+                kind,
+                reason: "r".into(),
+                at: "t".into(),
+                ..Halt::default()
+            })
+        };
         state::modify(&dir, |s| {
-            (s.halt, s.skipped, s.failures) = (halt(HaltKind::Paused), vec!["2026.12.10".into()], 2);
+            (s.halt, s.skipped, s.failures) =
+                (halt(HaltKind::Paused), vec!["2026.12.10".into()], 2);
             ((), true)
         })
         .unwrap();
@@ -977,7 +1562,11 @@ mod tests {
         })
         .unwrap();
         resume(&dir).unwrap();
-        assert_eq!(state::read(&dir).unwrap().halt.unwrap().kind, HaltKind::Blocked, "a block is the newer gruntas's to lift");
+        assert_eq!(
+            state::read(&dir).unwrap().halt.unwrap().kind,
+            HaltKind::Blocked,
+            "a block is the newer gruntas's to lift"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

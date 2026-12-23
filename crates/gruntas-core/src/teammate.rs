@@ -75,7 +75,11 @@ pub const STOP_AFTER: u64 = 10 * 60;
 
 /// What a teammate's device asks a shared machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Request {
     /// A task to run once, as a supervisor's `run` (R-ALLOC-3), on any
     /// shareable instance here serving its harness and model.
@@ -84,7 +88,11 @@ pub enum Request {
     /// `not_after_ms` is when the sender stops waiting: past it the
     /// machine refuses it, so a request the registry holds back and
     /// delivers again later is never acted on.
-    Message { session: String, text: String, not_after_ms: i64 },
+    Message {
+        session: String,
+        text: String,
+        not_after_ms: i64,
+    },
     /// The current turn of a session the teammate started here, stopped.
     Interrupt { session: String, not_after_ms: i64 },
 }
@@ -94,7 +102,9 @@ impl Request {
     pub fn not_after_ms(&self) -> i64 {
         match self {
             Request::Run(r) => r.not_after_ms,
-            Request::Message { not_after_ms, .. } | Request::Interrupt { not_after_ms, .. } => *not_after_ms,
+            Request::Message { not_after_ms, .. } | Request::Interrupt { not_after_ms, .. } => {
+                *not_after_ms
+            }
         }
     }
 }
@@ -141,7 +151,10 @@ pub struct SessionGrant {
 
 impl std::fmt::Debug for SessionGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SessionGrant").field("session", &self.session).field("key", &"<redacted>").finish_non_exhaustive()
+        f.debug_struct("SessionGrant")
+            .field("session", &self.session)
+            .field("key", &"<redacted>")
+            .finish_non_exhaustive()
     }
 }
 
@@ -166,16 +179,38 @@ enum Way {
 fn binding(way: Way, workspace: &str, id: &str, from: &DeviceId, to: &DeviceId) -> Vec<u8> {
     let ws = workspace.as_bytes();
     let len = u32::try_from(ws.len()).unwrap_or(u32::MAX);
-    [&[way as u8][..], &len.to_be_bytes(), ws, &host_command::binding(id, from, to)].concat()
+    [
+        &[way as u8][..],
+        &len.to_be_bytes(),
+        ws,
+        &host_command::binding(id, from, to),
+    ]
+    .concat()
 }
 
 /// `r` from `me`, signed by its key `signing`, sealed to the machine `to`
 /// under the command id `id` (a fresh UUID of the sender's).
-pub fn seal_request(r: &Request, workspace: &str, id: &str, me: &DeviceId, signing: &SigningKey, to: &DevicePublic) -> Result<Vec<u8>, String> {
+pub fn seal_request(
+    r: &Request,
+    workspace: &str,
+    id: &str,
+    me: &DeviceId,
+    signing: &SigningKey,
+    to: &DevicePublic,
+) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(r).map_err(|e| format!("the request does not encode: {e}"))?;
-    let sealed = e2e::seal_to_device(signing, to, &binding(Way::Request, workspace, id, me, &to.id()), &json).map_err(|e| e.0)?;
+    let sealed = e2e::seal_to_device(
+        signing,
+        to,
+        &binding(Way::Request, workspace, id, me, &to.id()),
+        &json,
+    )
+    .map_err(|e| e.0)?;
     if sealed.len() > MAX_REQUEST {
-        return Err(format!("the request seals to {} bytes, more than the registry carries ({MAX_REQUEST})", sealed.len()));
+        return Err(format!(
+            "the request seals to {} bytes, more than the registry carries ({MAX_REQUEST})",
+            sealed.len()
+        ));
     }
     Ok(sealed)
 }
@@ -186,22 +221,61 @@ pub fn seal_request(r: &Request, workspace: &str, id: &str, me: &DeviceId, signi
 /// them): the device must be a machine on it now, and its key must have
 /// signed the request. `Err` gets no answer: an answer would go to a
 /// device that proved nothing.
-pub fn open_request(sealed: &[u8], workspace: &str, id: &str, from: &DeviceId, me: &DeviceKey, sender: &Chain) -> Result<Request, String> {
-    let json = open(sealed, MAX_REQUEST, &binding(Way::Request, workspace, id, from, &me.id()), from, me, sender, "request")?;
-    serde_json::from_slice(&json).map_err(|e| format!("the request from {from} does not read: {}", e.to_string().escape_debug()))
+pub fn open_request(
+    sealed: &[u8],
+    workspace: &str,
+    id: &str,
+    from: &DeviceId,
+    me: &DeviceKey,
+    sender: &Chain,
+) -> Result<Request, String> {
+    let json = open(
+        sealed,
+        MAX_REQUEST,
+        &binding(Way::Request, workspace, id, from, &me.id()),
+        from,
+        me,
+        sender,
+        "request",
+    )?;
+    serde_json::from_slice(&json).map_err(|e| {
+        format!(
+            "the request from {from} does not read: {}",
+            e.to_string().escape_debug()
+        )
+    })
 }
 
 /// `a`, the machine `me`'s answer to the request `id` from `to`, signed
 /// and sealed to that device.
-pub fn seal_answer(a: &HostAnswer, workspace: &str, id: &str, me: &DeviceId, signing: &SigningKey, to: &DevicePublic) -> Result<Vec<u8>, String> {
+pub fn seal_answer(
+    a: &HostAnswer,
+    workspace: &str,
+    id: &str,
+    me: &DeviceId,
+    signing: &SigningKey,
+    to: &DevicePublic,
+) -> Result<Vec<u8>, String> {
     let a = match a {
-        HostAnswer::Refused { code, message } => HostAnswer::refused(&cut(code, host_command::MAX_CODE), cut(message, host_command::MAX_MESSAGE)),
+        HostAnswer::Refused { code, message } => HostAnswer::refused(
+            &cut(code, host_command::MAX_CODE),
+            cut(message, host_command::MAX_MESSAGE),
+        ),
         other => other.clone(),
     };
     let json = serde_json::to_vec(&a).map_err(|e| format!("the answer does not encode: {e}"))?;
-    let sealed = e2e::seal_to_device(signing, to, &binding(Way::Answer, workspace, id, me, &to.id()), &json).map_err(|e| e.0)?;
+    let sealed = e2e::seal_to_device(
+        signing,
+        to,
+        &binding(Way::Answer, workspace, id, me, &to.id()),
+        &json,
+    )
+    .map_err(|e| e.0)?;
     if sealed.len() > MAX_ANSWER {
-        return Err(format!("the answer seals to {} bytes, more than the registry carries ({MAX_ANSWER})", sealed.len()));
+        return Err(format!(
+            "the answer seals to {} bytes, more than the registry carries ({MAX_ANSWER})",
+            sealed.len()
+        ));
     }
     Ok(sealed)
 }
@@ -209,13 +283,41 @@ pub fn seal_answer(a: &HostAnswer, workspace: &str, id: &str, me: &DeviceId, sig
 /// The machine `from`'s answer to `me`'s request `id`, opened and checked
 /// against `host`, the machine owner's device list as this device verified
 /// it through the people list.
-pub fn open_answer(sealed: &[u8], workspace: &str, id: &str, from: &DeviceId, me: &DeviceKey, host: &Chain) -> Result<HostAnswer, String> {
-    let json = open(sealed, MAX_ANSWER, &binding(Way::Answer, workspace, id, from, &me.id()), from, me, host, "answer")?;
-    serde_json::from_slice(&json).map_err(|e| format!("the answer from {from} does not read: {}", e.to_string().escape_debug()))
+pub fn open_answer(
+    sealed: &[u8],
+    workspace: &str,
+    id: &str,
+    from: &DeviceId,
+    me: &DeviceKey,
+    host: &Chain,
+) -> Result<HostAnswer, String> {
+    let json = open(
+        sealed,
+        MAX_ANSWER,
+        &binding(Way::Answer, workspace, id, from, &me.id()),
+        from,
+        me,
+        host,
+        "answer",
+    )?;
+    serde_json::from_slice(&json).map_err(|e| {
+        format!(
+            "the answer from {from} does not read: {}",
+            e.to_string().escape_debug()
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open(sealed: &[u8], most: usize, binding: &[u8], from: &DeviceId, me: &DeviceKey, chain: &Chain, what: &str) -> Result<Vec<u8>, String> {
+fn open(
+    sealed: &[u8],
+    most: usize,
+    binding: &[u8],
+    from: &DeviceId,
+    me: &DeviceKey,
+    chain: &Chain,
+    what: &str,
+) -> Result<Vec<u8>, String> {
     // A machine signs: never a recovery kit, and never a browser, whose
     // key lives on a key origin and signs nothing of this.
     let device = chain.devices().iter().find(|d| d.id() == *from && d.kind == Kind::Device).ok_or_else(|| format!("the {what} is from device {from}, which is not a machine on that person's device list"))?;
@@ -264,7 +366,19 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub const ALL: [Refusal; 11] = [Refusal::BadRequest, Refusal::NoList, Refusal::ListStale, Refusal::NotOnList, Refusal::NotInCluster, Refusal::DeviceNotListed, Refusal::NotAccepting, Refusal::OnBattery, Refusal::NoShareable, Refusal::SlotsFull, Refusal::Revoked];
+    pub const ALL: [Refusal; 11] = [
+        Refusal::BadRequest,
+        Refusal::NoList,
+        Refusal::ListStale,
+        Refusal::NotOnList,
+        Refusal::NotInCluster,
+        Refusal::DeviceNotListed,
+        Refusal::NotAccepting,
+        Refusal::OnBattery,
+        Refusal::NoShareable,
+        Refusal::SlotsFull,
+        Refusal::Revoked,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -328,49 +442,130 @@ pub struct Admitted {
 /// `run` from `who` held to `m`, in R-CLU-12's order: the first condition
 /// that fails is the refusal and its line; else the person and the
 /// instance it runs on. `revoked` is `Revocations::revoked` for them.
-pub fn admit(m: &Machine<'_>, who: &Asker<'_>, run: &TeammateRun, revoked: bool) -> Result<Admitted, (Refusal, String)> {
+pub fn admit(
+    m: &Machine<'_>,
+    who: &Asker<'_>,
+    run: &TeammateRun,
+    revoked: bool,
+) -> Result<Admitted, (Refusal, String)> {
     let person = member(m, who)?;
     if revoked {
-        return Err((Refusal::Revoked, format!("{}'s access to {} ended, so it starts no new turn of theirs. An admin of {} can add them again: gruntas workspace invite {}", person.name, m.name, m.workspace, person.name)));
+        return Err((
+            Refusal::Revoked,
+            format!(
+                "{}'s access to {} ended, so it starts no new turn of theirs. An admin of {} can add them again: gruntas workspace invite {}",
+                person.name, m.name, m.workspace, person.name
+            ),
+        ));
     }
     if !m.accepting {
-        return Err((Refusal::NotAccepting, format!("{} isn't taking tasks now. {} can turn it on: gruntas server accept on", m.name, m.owner)));
+        return Err((
+            Refusal::NotAccepting,
+            format!(
+                "{} isn't taking tasks now. {} can turn it on: gruntas server accept on",
+                m.name, m.owner
+            ),
+        ));
     }
     if m.on_battery {
-        return Err((Refusal::OnBattery, format!("{} is on battery. It takes work again on mains power", m.name)));
+        return Err((
+            Refusal::OnBattery,
+            format!(
+                "{} is on battery. It takes work again on mains power",
+                m.name
+            ),
+        ));
     }
-    let Some(instance) = m.shareable.iter().find(|i| i.ready && i.kind == run.harness && i.models.contains(&run.model)) else {
-        return Err((Refusal::NoShareable, format!("{} has no account teammates can use for {} {}. {} can add one: gruntas cluster join default --account <api-key account>", m.name, run.harness, run.model, m.owner)));
+    let Some(instance) = m
+        .shareable
+        .iter()
+        .find(|i| i.ready && i.kind == run.harness && i.models.contains(&run.model))
+    else {
+        return Err((
+            Refusal::NoShareable,
+            format!(
+                "{} has no account teammates can use for {} {}. {} can add one: gruntas cluster join default --account <api-key account>",
+                m.name, run.harness, run.model, m.owner
+            ),
+        ));
     };
     if m.slots.in_use >= m.slots.total {
-        return Err((Refusal::SlotsFull, format!("{} has no room for teammates ({} of {} in use). It frees up when a task ends", m.name, m.slots.in_use, m.slots.total)));
+        return Err((
+            Refusal::SlotsFull,
+            format!(
+                "{} has no room for teammates ({} of {} in use). It frees up when a task ends",
+                m.name, m.slots.in_use, m.slots.total
+            ),
+        ));
     }
-    Ok(Admitted { root: person.root, name: person.name, instance: instance.name.clone() })
+    Ok(Admitted {
+        root: person.root,
+        name: person.name,
+        instance: instance.name.clone(),
+    })
 }
 
 /// The person `who` is on `m`'s list, fresh, sharing a cluster with it:
 /// R-CLU-12's first two conditions. Steering a session already running
 /// (`reaches`) is held to these too, so a person removed reaches nothing.
-pub fn member(m: &Machine<'_>, who: &Asker<'_>) -> Result<crate::people_list::Person, (Refusal, String)> {
+pub fn member(
+    m: &Machine<'_>,
+    who: &Asker<'_>,
+) -> Result<crate::people_list::Person, (Refusal, String)> {
     let Some(list) = m.list else {
-        return Err((Refusal::NoList, format!("{} has no people list for {}, so it takes only {}'s work. {} can join: gruntas workspace join", m.name, m.workspace, m.owner, m.owner)));
+        return Err((
+            Refusal::NoList,
+            format!(
+                "{} has no people list for {}, so it takes only {}'s work. {} can join: gruntas workspace join",
+                m.name, m.workspace, m.owner, m.owner
+            ),
+        ));
     };
     if list.stale(m.now) {
-        return Err((Refusal::ListStale, format!("{} hasn't heard from {}'s people list in 7 days. It's taking only {}'s work until an admin of {} starts any of their machines", m.name, m.workspace, m.owner, m.workspace)));
+        return Err((
+            Refusal::ListStale,
+            format!(
+                "{} hasn't heard from {}'s people list in 7 days. It's taking only {}'s work until an admin of {} starts any of their machines",
+                m.name, m.workspace, m.owner, m.workspace
+            ),
+        ));
     }
     // By the registry's user id first, only to find whom the request says
     // it is; the root the list pins for them decides.
-    let Some(person) = list.people().iter().find(|p| p.user == who.user).filter(|_| !m.ended.iter().any(|u| u == who.user)) else {
-        return Err((Refusal::NotOnList, format!("you aren't on {}'s people list as {} pins it. An admin of {} can add you: gruntas workspace invite <you>", m.workspace, m.name, m.workspace)));
+    let Some(person) = list
+        .people()
+        .iter()
+        .find(|p| p.user == who.user)
+        .filter(|_| !m.ended.iter().any(|u| u == who.user))
+    else {
+        return Err((
+            Refusal::NotOnList,
+            format!(
+                "you aren't on {}'s people list as {} pins it. An admin of {} can add you: gruntas workspace invite <you>",
+                m.workspace, m.name, m.workspace
+            ),
+        ));
     };
     // Never a list older than the one the admin verified when adding them:
     // a registry serving a cut of it would bring back a device removed
     // since (the people list's per-person floor).
     if person.root != who.chain.root() || who.chain.head().seq < person.device_seq {
-        return Err((Refusal::DeviceNotListed, format!("the request was signed on a machine list that isn't the one {}'s people list pins for {}. Start it from one of your machines, or join again: gruntas workspace join", m.workspace, person.name)));
+        return Err((
+            Refusal::DeviceNotListed,
+            format!(
+                "the request was signed on a machine list that isn't the one {}'s people list pins for {}. Start it from one of your machines, or join again: gruntas workspace join",
+                m.workspace, person.name
+            ),
+        ));
     }
     if !m.clusters.iter().any(|c| list.in_cluster(&person.root, c)) {
-        return Err((Refusal::NotInCluster, format!("{} isn't in a cluster you're in. See yours: gruntas cluster", m.name)));
+        return Err((
+            Refusal::NotInCluster,
+            format!(
+                "{} isn't in a cluster you're in. See yours: gruntas cluster",
+                m.name
+            ),
+        ));
     }
     Ok(person.clone())
 }
@@ -434,7 +629,10 @@ impl Revocations {
         };
         let fresh = !list.stale(m.now);
         for (root, user) in held {
-            let still = fresh && list.person(root).is_some_and(|p| p.user == *user) && !m.ended.iter().any(|u| u == user) && m.clusters.iter().any(|c| list.in_cluster(root, c));
+            let still = fresh
+                && list.person(root).is_some_and(|p| p.user == *user)
+                && !m.ended.iter().any(|u| u == user)
+                && m.clusters.iter().any(|c| list.in_cluster(root, c));
             if still {
                 self.0.remove(root);
             } else {
@@ -467,13 +665,19 @@ impl Revocations {
     /// `STOP_AFTER` or more ago.
     pub fn due<'a>(&self, running: &'a [Turn], now: u64) -> impl Iterator<Item = &'a Turn> + 'a {
         let lost = self.0.clone();
-        running.iter().filter(move |t| lost.get(&t.teammate).is_some_and(|at| now >= at.saturating_add(STOP_AFTER)))
+        running.iter().filter(move |t| {
+            lost.get(&t.teammate)
+                .is_some_and(|at| now >= at.saturating_add(STOP_AFTER))
+        })
     }
 }
 
 /// What the machine logs when it stops a turn (R-CLU-15).
 pub fn stop_line(t: &Turn, workspace: &str) -> String {
-    format!("stopped {}'s running turn in session {}: their access to {workspace} ended 10 minutes ago, and the turn had not finished", t.name, t.session)
+    format!(
+        "stopped {}'s running turn in session {}: their access to {workspace} ended 10 minutes ago, and the turn had not finished",
+        t.name, t.session
+    )
 }
 
 #[cfg(test)]
@@ -485,9 +689,15 @@ mod tests {
         let (a, b) = ([1; 32], [2; 32]);
         assert!(reaches(Reacher::Teammate(&a), Some(&a)));
         assert!(!reaches(Reacher::Teammate(&a), Some(&b)));
-        assert!(!reaches(Reacher::Teammate(&a), None), "never the owner's own");
+        assert!(
+            !reaches(Reacher::Teammate(&a), None),
+            "never the owner's own"
+        );
         assert!(reaches(Reacher::Owner, None));
-        assert!(!reaches(Reacher::Owner, Some(&a)), "the owner sees who and how much, never what");
+        assert!(
+            !reaches(Reacher::Owner, Some(&a)),
+            "the owner sees who and how much, never what"
+        );
     }
 
     #[test]
@@ -500,8 +710,18 @@ mod tests {
 
     fn person(name: &str) -> (Chain, DeviceKey, SigningKey) {
         let (d, k) = (DeviceKey::generate(), SigningKey::generate());
-        let subject = crate::device_chain::Subject { kind: Kind::Device, name: name.into(), os: "linux".into(), device: d.public(), signing: k.public() };
-        (Chain::start(subject, &k, None, 1_790_000_000).unwrap().0, d, k)
+        let subject = crate::device_chain::Subject {
+            kind: Kind::Device,
+            name: name.into(),
+            os: "linux".into(),
+            device: d.public(),
+            signing: k.public(),
+        };
+        (
+            Chain::start(subject, &k, None, 1_790_000_000).unwrap().0,
+            d,
+            k,
+        )
     }
 
     #[test]
@@ -510,20 +730,44 @@ mod tests {
         let (maya, desk, desk_key) = person("desk");
         let (_, other, _) = person("box");
         let id = "0b9e1e4a-8a51-4c3e-9f0d-2f3c1d1e7a10";
-        let r = Request::Interrupt { session: "s".into(), not_after_ms: 0 };
-        let sealed = seal_request(&r, "acme", id, &laptop.id(), &laptop_key, &desk.public()).unwrap();
-        assert_eq!(open_request(&sealed, "acme", id, &laptop.id(), &desk, &dana).unwrap(), r);
+        let r = Request::Interrupt {
+            session: "s".into(),
+            not_after_ms: 0,
+        };
+        let sealed =
+            seal_request(&r, "acme", id, &laptop.id(), &laptop_key, &desk.public()).unwrap();
+        assert_eq!(
+            open_request(&sealed, "acme", id, &laptop.id(), &desk, &dana).unwrap(),
+            r
+        );
         // Another device, another workspace, another id, another sender's
         // list: none opens.
         assert!(open_request(&sealed, "acme", id, &laptop.id(), &other, &dana).is_err());
         assert!(open_request(&sealed, "other", id, &laptop.id(), &desk, &dana).is_err());
-        assert!(open_request(&sealed, "acme", "0b9e1e4a-8a51-4c3e-9f0d-2f3c1d1e7a11", &laptop.id(), &desk, &dana).is_err());
-        assert!(open_request(&sealed, "acme", id, &laptop.id(), &desk, &maya).unwrap_err().contains("not a machine on that person's device list"));
+        assert!(
+            open_request(
+                &sealed,
+                "acme",
+                "0b9e1e4a-8a51-4c3e-9f0d-2f3c1d1e7a11",
+                &laptop.id(),
+                &desk,
+                &dana
+            )
+            .is_err()
+        );
+        assert!(
+            open_request(&sealed, "acme", id, &laptop.id(), &desk, &maya)
+                .unwrap_err()
+                .contains("not a machine on that person's device list")
+        );
         // A byte changed anywhere does not open.
         for i in [0, 1, 5, 40, sealed.len() - 1] {
             let mut bad = sealed.clone();
             bad[i] ^= 1;
-            assert!(open_request(&bad, "acme", id, &laptop.id(), &desk, &dana).is_err(), "byte {i}");
+            assert!(
+                open_request(&bad, "acme", id, &laptop.id(), &desk, &dana).is_err(),
+                "byte {i}"
+            );
         }
         // Sealed to the desk by a key that is not the laptop's: refused.
         let forged = seal_request(&r, "acme", id, &laptop.id(), &desk_key, &desk.public()).unwrap();
@@ -531,14 +775,24 @@ mod tests {
         // The answer comes back the other way, and is never a request.
         let a = HostAnswer::refused("not_accepting", "x".repeat(10_000));
         let answer = seal_answer(&a, "acme", id, &desk.id(), &desk_key, &laptop.public()).unwrap();
-        assert!(matches!(open_answer(&answer, "acme", id, &desk.id(), &laptop, &maya).unwrap(), HostAnswer::Refused { message, .. } if message.len() == host_command::MAX_MESSAGE));
+        assert!(
+            matches!(open_answer(&answer, "acme", id, &desk.id(), &laptop, &maya).unwrap(), HostAnswer::Refused { message, .. } if message.len() == host_command::MAX_MESSAGE)
+        );
         let back = seal_request(&r, "acme", id, &desk.id(), &desk_key, &laptop.public()).unwrap();
-        assert!(open_answer(&back, "acme", id, &desk.id(), &laptop, &maya).is_err(), "a request is never an answer");
+        assert!(
+            open_answer(&back, "acme", id, &desk.id(), &laptop, &maya).is_err(),
+            "a request is never an answer"
+        );
     }
 
     #[test]
     fn a_grant_is_never_printed_with_its_key() {
-        let g = SessionGrant { session: "s".into(), key: "ab".repeat(32), wrapped: String::new(), signature: String::new() };
+        let g = SessionGrant {
+            session: "s".into(),
+            key: "ab".repeat(32),
+            wrapped: String::new(),
+            signature: String::new(),
+        };
         assert!(!format!("{g:?}").contains("abab"));
     }
 }

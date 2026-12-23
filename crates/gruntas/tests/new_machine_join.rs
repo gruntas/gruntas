@@ -19,10 +19,10 @@ mod plugins;
 mod pty;
 
 use device_list::People;
-use gruntas_api::sync::{ListPost, Pairing, PairingStep};
 use gruntas_api::Client;
+use gruntas_api::sync::{ListPost, Pairing, PairingStep};
 use gruntas_client::add_link::{self, Fragment};
-use gruntas_client::device_chain::{Change, Chain, Kind, Subject};
+use gruntas_client::device_chain::{Chain, Change, Kind, Subject};
 use gruntas_client::e2e::{self, DeviceKey, DeviceSigner, SigningKey};
 use gruntas_client::keystore::Keystore;
 use gruntas_client::pairing::{Expected, PairA, PairingCode};
@@ -31,8 +31,8 @@ use gruntas_client::user_key::UserKeys;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "krowk_sk_b04#laptop";
@@ -41,7 +41,10 @@ const WAIT: Duration = Duration::from_secs(60);
 /// The stand-in, its clock `shift` ms ahead when a test moves it.
 fn registry() -> (gruntas_devregistry::Running, String, Arc<AtomicI64>) {
     let shift = Arc::new(AtomicI64::new(0));
-    let config = gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(shift.clone())), ..Default::default() };
+    let config = gruntas_devregistry::Config {
+        clock: Some(gruntas_devregistry::shifted_clock(shift.clone())),
+        ..Default::default()
+    };
     let r = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
     let api = format!("{}/v1", r.url());
     (r, api, shift)
@@ -66,9 +69,16 @@ fn person(root: &Path, api: &str, online: bool) -> Person {
     people.enlist_browser("Firefox", browser.0.public(), browser.1.public());
     people.publish(api, TOKEN);
     if online {
-        people.client(api, TOKEN, 0).put_presence(b"laptop", 120).unwrap();
+        people
+            .client(api, TOKEN, 0)
+            .put_presence(b"laptop", 120)
+            .unwrap();
     }
-    Person { people, laptop, browser }
+    Person {
+        people,
+        laptop,
+        browser,
+    }
 }
 
 impl Person {
@@ -79,10 +89,17 @@ impl Person {
     /// The browser's armed click: the request claimed for the person; its
     /// sign-in's code, which the adding machine approves.
     fn claims(&self, api: &str, route: &str) -> String {
-        let signer = DeviceSigner::new(self.browser.0.id(), SigningKey::from_secret(&*self.browser.1.secret_bytes()).unwrap()).shared();
+        let signer = DeviceSigner::new(
+            self.browser.0.id(),
+            SigningKey::from_secret(&*self.browser.1.secret_bytes()).unwrap(),
+        )
+        .shared();
         let browser = Client::new(api, &device_list::key(TOKEN, "browser")).signed_by(signer);
         let claimed = browser.claim_pairing_link(route).unwrap();
-        claimed["pairing_link"]["sign_in"].as_str().unwrap().to_owned()
+        claimed["pairing_link"]["sign_in"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     /// The adding machine's open, as B03's registry allows it: the machine
@@ -128,7 +145,8 @@ fn wait_for(a: &Client, id: &str, field: Field) -> Vec<u8> {
 /// A's side of an approved add: the claim, the pairing for the route with
 /// B's code, B signed on under its name, and B's sign-in approved.
 fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
-    let fragment = Fragment::parse(link.split_once('#').unwrap().1).expect("the link's fragment reads");
+    let fragment =
+        Fragment::parse(link.split_once('#').unwrap().1).expect("the link's fragment reads");
     let sign_in = p.claims(api, fragment.route.as_str());
     if how == A::NoPairing {
         return;
@@ -138,11 +156,21 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
     // B's keys, name and OS, as the approved act names them.
     let b = Keystore::new(&b_home.join(".gruntas"));
     let (b_device, b_signing) = (b.device().unwrap().unwrap(), b.signing_key().unwrap());
-    let expect = Expected { key_hash: add_link::key_hash(&b_device.public(), &b_signing.public()).as_str().to_owned(), name: "studio".into(), os: os_name().into() };
+    let expect = Expected {
+        key_hash: add_link::key_hash(&b_device.public(), &b_signing.public())
+            .as_str()
+            .to_owned(),
+        name: "studio".into(),
+        os: os_name().into(),
+    };
     let a_device = p.laptop.device().unwrap().unwrap();
     let a_signing = p.laptop.signing_key().unwrap();
     let user = a.verify_key().unwrap();
-    let code = if how == A::WrongCode { PairingCode::generate() } else { fragment.code };
+    let code = if how == A::WrongCode {
+        PairingCode::generate()
+    } else {
+        fragment.code
+    };
     let pair = PairA::with_code(user.user_id.clone(), a_device.id(), code, expect).unwrap();
     let hello = wait_for(&a, &opened.id, Field::JoinerMessage);
     let (await_confirm, spake) = pair.receive_hello(&hello).unwrap();
@@ -155,19 +183,52 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
         return;
     }
     if how == A::WrongCode {
-        assert!(await_confirm.receive_confirm(&confirmation).is_err(), "another code's MAC never checks");
+        assert!(
+            await_confirm.receive_confirm(&confirmation).is_err(),
+            "another code's MAC never checks"
+        );
         return;
     }
-    let confirmed = await_confirm.receive_confirm(&confirmation).expect("B's MAC covers the approved keys, name and OS");
+    let confirmed = await_confirm
+        .receive_confirm(&confirmation)
+        .expect("B's MAC covers the approved keys, name and OS");
     let new = confirmed.device().clone();
     let chain: &Chain = p.people.chain();
     let keys = UserKeys::new(p.people.user().clone(), []).unwrap();
-    let subject = Subject { kind: Kind::Device, name: new.name.clone(), os: new.os.clone(), device: new.device, signing: new.signing };
-    let (next, batch) = chain.batch(keys.newest(), vec![Change::Add(subject)], a_device.id(), &a_signing, jiff::Timestamp::now().as_second() as u64).unwrap();
-    let wrapped = batch.wraps.iter().find(|(d, _)| *d == new.id()).map(|(_, w)| w.clone()).unwrap();
+    let subject = Subject {
+        kind: Kind::Device,
+        name: new.name.clone(),
+        os: new.os.clone(),
+        device: new.device,
+        signing: new.signing,
+    };
+    let (next, batch) = chain
+        .batch(
+            keys.newest(),
+            vec![Change::Add(subject)],
+            a_device.id(),
+            &a_signing,
+            jiff::Timestamp::now().as_second() as u64,
+        )
+        .unwrap();
+    let wrapped = batch
+        .wraps
+        .iter()
+        .find(|(d, _)| *d == new.id())
+        .map(|(_, w)| w.clone())
+        .unwrap();
     let mut all = p.people.entries().to_vec();
     all.extend(batch.entries.iter().cloned());
-    let payload = gruntas_client::pairing_payload::seal(&all, &keys, next.generation(), &wrapped, &a_signing.public(), None, false, &[]);
+    let payload = gruntas_client::pairing_payload::seal(
+        &all,
+        &keys,
+        next.generation(),
+        &wrapped,
+        &a_signing.public(),
+        None,
+        false,
+        &[],
+    );
     let (await_ack, reply) = confirmed.approve(&payload).unwrap();
     a.pairing_step(PairingStep::Reply, &reply).unwrap();
     let ack = wait_for(&a, &opened.id, Field::JoinerAck);
@@ -176,19 +237,39 @@ fn adds(p: &Person, api: &str, link: &str, b_home: &Path, how: A) {
         return;
     }
     let post = ListPost {
-        entries: batch.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(),
+        entries: batch
+            .entries
+            .iter()
+            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+            .collect(),
         links: batch.links.iter().map(|l| e2e::hex(l)).collect(),
-        wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(),
+        wraps: batch
+            .wraps
+            .iter()
+            .map(|(d, w)| (d.to_string(), e2e::hex(w)))
+            .collect(),
         start_over: false,
     };
     a.append_device_list(&post).unwrap();
     let expires_at = jiff::Timestamp::now().as_second() as u64 + 300;
-    let signature = gruntas_client::enrol::sign_approval(&a_signing, &sign_in, new.id(), &user.workspace, expires_at).unwrap();
-    a.approve_cli_authorization(&sign_in, &new.id().to_string(), expires_at, &signature).unwrap();
+    let signature = gruntas_client::enrol::sign_approval(
+        &a_signing,
+        &sign_in,
+        new.id(),
+        &user.workspace,
+        expires_at,
+    )
+    .unwrap();
+    a.approve_cli_authorization(&sign_in, &new.id().to_string(), expires_at, &signature)
+        .unwrap();
 }
 
 fn os_name() -> &'static str {
-    if cfg!(target_os = "macos") { "macOS" } else { "Linux" }
+    if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    }
 }
 
 /// B's home: the fake `claude`, signed in, `codex` and `pi`, with the gruntas plugin current
@@ -201,27 +282,55 @@ struct Home {
 
 impl Home {
     fn new(name: &str) -> Home {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("b04-{name}-{}", std::process::id()));
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("b04-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["home/.gruntas", "bin", "laptop"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        std::fs::write(root.join("home/.gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
+        std::fs::write(
+            root.join("home/.gruntas/config.json"),
+            "{\"server\": {\"declined\": true}}\n",
+        )
+        .unwrap();
         // Every harness, so setup never runs this machine's own: a real
         // `codex` or `pi` goes to the network for the plugin.
-        for (fake, to) in [("../gruntas-harness/tests/fixtures/claude/fake-claude", "claude"), ("../gruntas-harness/tests/fixtures/codex/fake-codex", "codex"), ("tests/fixtures/setup/fake-pi", "pi")] {
-            std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join(fake), root.join("bin").join(to)).unwrap();
+        for (fake, to) in [
+            (
+                "../gruntas-harness/tests/fixtures/claude/fake-claude",
+                "claude",
+            ),
+            (
+                "../gruntas-harness/tests/fixtures/codex/fake-codex",
+                "codex",
+            ),
+            ("tests/fixtures/setup/fake-pi", "pi"),
+        ] {
+            std::os::unix::fs::symlink(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join(fake),
+                root.join("bin").join(to),
+            )
+            .unwrap();
         }
         std::fs::create_dir_all(root.join("home/.claude")).unwrap();
         std::fs::write(root.join("home/.claude/fake-login"), "").unwrap();
         plugins::install_current(&root.join("home"));
         for opener in ["open", "xdg-open"] {
             let stub = root.join("bin").join(opener);
-            std::fs::write(&stub, format!("#!/bin/sh\necho \"$1\" >> {}\n", root.join("opened.log").display())).unwrap();
+            std::fs::write(
+                &stub,
+                format!(
+                    "#!/bin/sh\necho \"$1\" >> {}\n",
+                    root.join("opened.log").display()
+                ),
+            )
+            .unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        Home { root: root.canonicalize().unwrap() }
+        Home {
+            root: root.canonicalize().unwrap(),
+        }
     }
 
     fn home(&self) -> PathBuf {
@@ -232,7 +341,10 @@ impl Home {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
         c.args(["setup"])
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
+            )
             .env("HOME", self.home())
             .env("TERM", "xterm-256color")
             .env("NO_COLOR", "1")
@@ -241,7 +353,10 @@ impl Home {
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
             .env("GRUNTAS_API_URL", api)
             .env("GRUNTAS_DEVICE_NAME", "studio")
-            .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
+            .env(
+                "GRUNTAS_TAILSCALE_SOCKET",
+                self.root.join("no-tailscale.sock"),
+            )
             .env("GRUNTAS_TEST_ADD_LINK_POLL_MS", "100")
             .env("GRUNTAS_TEST_ROOT", "0")
             .env("GRUNTAS_TEST_CONTAINER", "0")
@@ -260,7 +375,8 @@ impl Home {
     }
 
     fn signed_in(&self) -> bool {
-        std::fs::read_to_string(self.home().join(".gruntas/credentials.json")).is_ok_and(|c| c.contains("token"))
+        std::fs::read_to_string(self.home().join(".gruntas/credentials.json"))
+            .is_ok_and(|c| c.contains("token"))
     }
 }
 
@@ -272,7 +388,8 @@ impl Drop for Home {
 
 /// The link the screen shows.
 fn link_on(t: &pty::Pty) -> String {
-    t.wait_for("https://gruntas.com/add#", WAIT).expect("the link is printed");
+    t.wait_for("https://gruntas.com/add#", WAIT)
+        .expect("the link is printed");
     // Read once the line is whole.
     std::thread::sleep(Duration::from_millis(300));
     let text = t.text();
@@ -286,7 +403,10 @@ fn plain(text: &str) -> String {
     let mut out = String::new();
     for line in text.replace('\r', "").lines() {
         let line = match line.find("https://gruntas.com/add#") {
-            Some(at) => format!("{}https://gruntas.com/add#<route>-<code>-<key>", &line[..at]),
+            Some(at) => format!(
+                "{}https://gruntas.com/add#<route>-<code>-<key>",
+                &line[..at]
+            ),
             None => line.to_owned(),
         };
         out.push_str(line.trim_end());
@@ -298,14 +418,25 @@ fn plain(text: &str) -> String {
 /// Held to its golden screen, which `GRUNTAS_BLESS=1` rewrites; the screens
 /// lint (`cli_screens.rs`) reads every file there.
 fn golden(name: &str, typed: &str, said: &str) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens").join(format!("{name}.txt"));
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/screens")
+        .join(format!("{name}.txt"));
     let text = format!("$ {typed}\n{}", plain(said));
     if std::env::var_os("GRUNTAS_BLESS").is_some() {
         std::fs::write(&file, &text).unwrap();
     }
-    let want = std::fs::read_to_string(&file).unwrap_or_else(|_| panic!("no golden screen {}: run with GRUNTAS_BLESS=1", file.display()));
-    assert_eq!(text, want, "the {name} screen changed (GRUNTAS_BLESS=1 rewrites it)");
-    let lint = gruntas::output::screen::lint_kind(&text, gruntas::output::screen::Kind::of_file(name));
+    let want = std::fs::read_to_string(&file).unwrap_or_else(|_| {
+        panic!(
+            "no golden screen {}: run with GRUNTAS_BLESS=1",
+            file.display()
+        )
+    });
+    assert_eq!(
+        text, want,
+        "the {name} screen changed (GRUNTAS_BLESS=1 rewrites it)"
+    );
+    let lint =
+        gruntas::output::screen::lint_kind(&text, gruntas::output::screen::Kind::of_file(name));
     assert!(lint.is_empty(), "{name}: {lint:?}");
 }
 
@@ -317,7 +448,13 @@ fn qr_as_held(text: &str, link: &str) -> String {
     let (text, real) = (plain(text), gruntas::cli::qr(link) + "\n");
     assert!(text.contains(&real), "the QR is the link's:\n{text}");
     let (at, random) = link.split_once('#').unwrap();
-    let held = format!("{at}#{}", random.chars().map(|c| if c == '-' { c } else { 'x' }).collect::<String>());
+    let held = format!(
+        "{at}#{}",
+        random
+            .chars()
+            .map(|c| if c == '-' { c } else { 'x' })
+            .collect::<String>()
+    );
     text.replace(&real, &(gruntas::cli::qr(&held) + "\n"))
 }
 
@@ -336,26 +473,49 @@ fn b04_b_prints_the_link_joins_and_names_the_account() {
     let link = link_on(&t);
     // The opener is started, not waited on.
     let until = Instant::now() + WAIT;
-    while !std::fs::read_to_string(b.root.join("opened.log")).unwrap_or_default().contains(&link) {
+    while !std::fs::read_to_string(b.root.join("opened.log"))
+        .unwrap_or_default()
+        .contains(&link)
+    {
         assert!(Instant::now() < until, "the browser opens on the link");
         std::thread::sleep(Duration::from_millis(50));
     }
     adds(&p, &api, &link, &b.home(), A::Adds);
-    t.wait_for("joined", WAIT).unwrap_or_else(|| panic!("B never said it joined:\n{}", t.text()));
+    t.wait_for("joined", WAIT)
+        .unwrap_or_else(|| panic!("B never said it joined:\n{}", t.text()));
     let status = t.wait(WAIT).expect("setup ends once it joined");
     let text = t.text();
     assert_eq!(status.code(), Some(0), "{text}");
-    assert!(text.contains("Approve in the browser that just opened:"), "{text}");
-    assert!(text.contains("Waiting… works once, for 10 minutes."), "{text}");
-    assert!(text.contains("✓ Approved. 'laptop' is adding this machine…"), "{text}");
+    assert!(
+        text.contains("Approve in the browser that just opened:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Waiting… works once, for 10 minutes."),
+        "{text}"
+    );
+    assert!(
+        text.contains("✓ Approved. 'laptop' is adding this machine…"),
+        "{text}"
+    );
     let joined = text.lines().find(|l| l.contains("joined")).unwrap().trim();
-    assert!(joined.starts_with("✓ 'studio' joined ") && joined.ends_with("'s machines."), "{joined}");
+    assert!(
+        joined.starts_with("✓ 'studio' joined ") && joined.ends_with("'s machines."),
+        "{joined}"
+    );
     // Joined: the person's user key, a sign-in of its own, and the list
     // that adds exactly it.
-    assert!(b.keys().user_keys().unwrap().is_some(), "B holds the user key");
+    assert!(
+        b.keys().user_keys().unwrap().is_some(),
+        "B holds the user key"
+    );
     assert!(b.signed_in(), "B collected its key");
     let list = p.a(&api).device_list_all().unwrap();
-    assert_eq!(list.entries.len(), p.people.chain().head().seq as usize + 2, "one entry adds B");
+    assert_eq!(
+        list.entries.len(),
+        p.people.chain().head().seq as usize + 2,
+        "one entry adds B"
+    );
     golden("setup-link-laptop", "gruntas setup", &link_part(&text));
 }
 
@@ -371,11 +531,24 @@ fn b04_headless_nothing_online_and_expiry_screens() {
     let link = link_on(&t);
     t.wait_for("Waiting…", WAIT).unwrap();
     let text = t.text();
-    assert!(text.contains("Open on a phone or browser you use gruntas on:"), "{text}");
-    assert!(text.contains('▀') || text.contains('▄'), "a QR follows the link:\n{text}");
-    assert!(!b.root.join("opened.log").exists(), "no browser is opened headless");
+    assert!(
+        text.contains("Open on a phone or browser you use gruntas on:"),
+        "{text}"
+    );
+    assert!(
+        text.contains('▀') || text.contains('▄'),
+        "a QR follows the link:\n{text}"
+    );
+    assert!(
+        !b.root.join("opened.log").exists(),
+        "no browser is opened headless"
+    );
     // The QR is not counted toward the 12 lines (decision 01a28525).
-    golden("setup-link-headless-qr", "gruntas setup", &link_part(&qr_as_held(&text, &link)));
+    golden(
+        "setup-link-headless-qr",
+        "gruntas setup",
+        &link_part(&qr_as_held(&text, &link)),
+    );
     t.hang_up();
     drop(t);
     assert!(link.starts_with("https://gruntas.com/add#"));
@@ -400,10 +573,15 @@ fn b04_headless_nothing_online_and_expiry_screens() {
     let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
     let link = link_on(&t);
     adds(&p, &api, &link, &b.home(), A::NoPairing);
-    let status = t.wait(WAIT).expect("setup returns, the server holding the wait");
+    let status = t
+        .wait(WAIT)
+        .expect("setup returns, the server holding the wait");
     let text = t.text();
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(text.contains("Waiting for 'laptop' to come online."), "{text}");
+    assert!(
+        text.contains("Waiting for 'laptop' to come online."),
+        "{text}"
+    );
     assert!(text.contains("    gruntas status"), "{text}");
     golden("setup-link-offline", "gruntas setup", &link_part(&text));
 
@@ -419,9 +597,17 @@ fn b04_headless_nothing_online_and_expiry_screens() {
     shift.store(0, Ordering::SeqCst);
     let text = t.text();
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup") || plain(&text).contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
+    assert!(
+        text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup")
+            || plain(&text)
+                .contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"),
+        "{text}"
+    );
     golden("setup-link-expired", "gruntas setup", &link_part(&text));
-    assert!(!b.home().join(".gruntas/add-link.json").exists(), "the spent wait is gone");
+    assert!(
+        !b.home().join(".gruntas/add-link.json").exists(),
+        "the spent wait is gone"
+    );
 }
 
 #[test]
@@ -432,11 +618,26 @@ fn b04_closed_stdin_is_never_read() {
     // Closed: the link and the agent's line, and setup returns at once.
     let out = b.setup(&api).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(3), "{said}{}", String::from_utf8_lossy(&out.stderr));
-    assert!(said.contains("https://gruntas.com/add#") && said.contains("Agent: show the person the link as printed"), "{said}");
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        said.contains("https://gruntas.com/add#")
+            && said.contains("Agent: show the person the link as printed"),
+        "{said}"
+    );
     // Open and never written to: a read would block, and setup still
     // returns.
-    let mut child = b.setup(&api).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = b
+        .setup(&api)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let held = child.stdin.take();
     let until = Instant::now() + WAIT;
     let status = loop {
@@ -454,7 +655,12 @@ fn b04_closed_stdin_is_never_read() {
 /// nothing, and B says so at expiry.
 #[test]
 fn b11_hostile_withheld_request_order_or_chain() {
-    for how in [None, Some(A::NoPairing), Some(A::NoChain), Some(A::WrongCode)] {
+    for how in [
+        None,
+        Some(A::NoPairing),
+        Some(A::NoChain),
+        Some(A::WrongCode),
+    ] {
         let (_r, api, shift) = registry();
         let b = Home::new(&format!("withheld-{}", how.map_or(0, |h| h as u8 + 1)));
         let p = person(&b.root, &api, true);
@@ -468,7 +674,9 @@ fn b11_hostile_withheld_request_order_or_chain() {
             None => shift.store(11 * 60 * 1000, Ordering::SeqCst),
             Some(how) => adds(&p, &api, &link, &b.home(), how),
         }
-        let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+        let status = t
+            .wait(WAIT)
+            .unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
         shift.store(0, Ordering::SeqCst);
         let text = plain(&t.text());
         assert_eq!(status.code(), Some(3), "{text}");
@@ -477,16 +685,33 @@ fn b11_hostile_withheld_request_order_or_chain() {
         // nobody approved anything; after it, that it was approved and not
         // added, never that nobody approved it.
         if how == Some(A::NoChain) {
-            assert!(text.contains("✓ Approved. 'laptop' is adding this machine…"), "{text}");
-            assert!(text.contains("✗ Approved, but this machine was not added. Start again:\n    gruntas setup"), "{text}");
+            assert!(
+                text.contains("✓ Approved. 'laptop' is adding this machine…"),
+                "{text}"
+            );
+            assert!(
+                text.contains(
+                    "✗ Approved, but this machine was not added. Start again:\n    gruntas setup"
+                ),
+                "{text}"
+            );
             assert!(!text.contains("Nobody approved"), "{text}");
         } else {
-            assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
+            assert!(
+                text.contains(
+                    "✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"
+                ),
+                "{text}"
+            );
             assert!(!text.contains("Approved"), "{text}");
         }
         assert!(b.keys().user_keys().unwrap().is_none(), "nothing kept");
         assert!(!b.signed_in(), "no key collected");
-        assert_eq!(p.a(&api).device_list_all().unwrap().entries.len(), before, "no device added");
+        assert_eq!(
+            p.a(&api).device_list_all().unwrap().entries.len(),
+            before,
+            "no device added"
+        );
     }
 }
 
@@ -510,7 +735,8 @@ fn never_binding_the_key(upstream: &str) -> String {
     proxy(upstream, |path, head, body| {
         if path.ends_with("/key/device") {
             *head = "HTTP/1.1 409 Conflict\r\nContent-Type: application/json".into();
-            *body = br#"{"error": {"code": "device_not_listed", "message": "not listed"}}"#.to_vec();
+            *body =
+                br#"{"error": {"code": "device_not_listed", "message": "not listed"}}"#.to_vec();
         }
     })
 }
@@ -518,10 +744,18 @@ fn never_binding_the_key(upstream: &str) -> String {
 /// A proxy in front of the stand-in, one request a connection, each answer
 /// passed through `f` (the request's path, the answer's head without its
 /// length, its body).
-fn proxy(upstream: &str, f: impl Fn(&str, &mut String, &mut Vec<u8>) + Send + Sync + 'static) -> String {
+fn proxy(
+    upstream: &str,
+    f: impl Fn(&str, &mut String, &mut Vec<u8>) + Send + Sync + 'static,
+) -> String {
     let f = Arc::new(f);
     use std::io::{Read, Write};
-    let up = upstream.trim_start_matches("http://").split('/').next().unwrap().to_owned();
+    let up = upstream
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -529,19 +763,43 @@ fn proxy(upstream: &str, f: impl Fn(&str, &mut String, &mut Vec<u8>) + Send + Sy
             let (up, f) = (up.clone(), f.clone());
             std::thread::spawn(move || {
                 let mut client = client;
-                let Some((head, body)) = read_message(&mut client) else { return };
+                let Some((head, body)) = read_message(&mut client) else {
+                    return;
+                };
                 let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
-                let head: String = head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("connection:")).map(|l| format!("{l}\r\n")).collect();
+                let head: String = head
+                    .split("\r\n")
+                    .filter(|l| !l.to_ascii_lowercase().starts_with("connection:"))
+                    .map(|l| format!("{l}\r\n"))
+                    .collect();
                 let mut server = std::net::TcpStream::connect(&up).unwrap();
-                server.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes()).unwrap();
+                server
+                    .write_all(format!("{head}Connection: close\r\n\r\n").as_bytes())
+                    .unwrap();
                 server.write_all(&body).unwrap();
                 let mut answer = Vec::new();
                 server.read_to_end(&mut answer).unwrap();
                 let at = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-                let (mut head, mut body) = (String::from_utf8_lossy(&answer[..at]).into_owned(), answer[at + 4..].to_vec());
+                let (mut head, mut body) = (
+                    String::from_utf8_lossy(&answer[..at]).into_owned(),
+                    answer[at + 4..].to_vec(),
+                );
                 f(&path, &mut head, &mut body);
-                let kept: String = head.split("\r\n").filter(|l| !l.to_ascii_lowercase().starts_with("content-length:") && !l.to_ascii_lowercase().starts_with("connection:")).map(|l| format!("{l}\r\n")).collect();
-                let _ = client.write_all(format!("{kept}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let kept: String = head
+                    .split("\r\n")
+                    .filter(|l| {
+                        !l.to_ascii_lowercase().starts_with("content-length:")
+                            && !l.to_ascii_lowercase().starts_with("connection:")
+                    })
+                    .map(|l| format!("{l}\r\n"))
+                    .collect();
+                let _ = client.write_all(
+                    format!(
+                        "{kept}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
                 let _ = client.write_all(&body);
             });
         }
@@ -578,7 +836,14 @@ fn read_message(s: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
         buf.push(byte[0]);
     }
     let head = String::from_utf8_lossy(&buf[..buf.len() - 4]).into_owned();
-    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+    let len = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|n| n.trim().parse::<usize>().unwrap_or(0))
+        })
+        .unwrap_or(0);
     let mut body = vec![0u8; len];
     s.read_exact(&mut body).ok()?;
     Some((head, body))
@@ -598,13 +863,29 @@ fn b11_hostile_sign_in_approved_entry_never_listed() {
     let mut t = pty::Pty::spawn(setup, 100, 40);
     let link = link_on(&t);
     adds(&p, &honest, &link, &b.home(), A::Adds);
-    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let status = t
+        .wait(WAIT)
+        .unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
     let text = plain(&t.text());
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(text.contains("✗ Approved, but this machine was not added. Start again:\n    gruntas setup"), "{text}");
-    assert!(!text.contains("joined") && !text.contains("Nobody approved"), "{text}");
-    assert!(!b.signed_in(), "no credentials kept for a key never bound to B");
-    assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
+    assert!(
+        text.contains(
+            "✗ Approved, but this machine was not added. Start again:\n    gruntas setup"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("joined") && !text.contains("Nobody approved"),
+        "{text}"
+    );
+    assert!(
+        !b.signed_in(),
+        "no credentials kept for a key never bound to B"
+    );
+    assert!(
+        b.keys().user_keys().unwrap().is_none(),
+        "the user key forgotten"
+    );
 }
 
 /// D14, D21: the code's life holds A's two messages together. An A that
@@ -621,15 +902,26 @@ fn b04_a_stalling_join_ends_with_the_codes_life() {
     let link = link_on(&t);
     let claimed = Instant::now();
     adds(&p, &api, &link, &b.home(), A::Stalls);
-    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let status = t
+        .wait(WAIT)
+        .unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
     let took = claimed.elapsed();
     let text = plain(&t.text());
     assert_eq!(status.code(), Some(3), "{text}");
     // Four seconds from the claim, and some to say so; a wait for each of
     // A's messages would have run past six.
-    assert!(took < Duration::from_millis(5500), "B waited {took:?} past the code's life:\n{text}");
-    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
-    assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
+    assert!(
+        took < Duration::from_millis(5500),
+        "B waited {took:?} past the code's life:\n{text}"
+    );
+    assert!(
+        text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"),
+        "{text}"
+    );
+    assert!(
+        b.keys().user_keys().unwrap().is_none() && !b.signed_in(),
+        "nothing kept"
+    );
 }
 
 /// The key bound to B, and its sign-in not kept on B's disk (the
@@ -647,13 +939,29 @@ fn b04_a_sign_in_that_cannot_be_kept_is_said() {
     // A directory where the credentials go: every write of them fails.
     std::fs::create_dir_all(b.home().join(".gruntas/credentials.json/x")).unwrap();
     adds(&p, &api, &link, &b.home(), A::Adds);
-    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let status = t
+        .wait(WAIT)
+        .unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
     let text = plain(&t.text());
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(text.contains("✗ Added, but this machine could not keep its sign-in. Start again:\n    gruntas setup"), "{text}");
-    assert!(!text.contains("joined") && !text.contains("Nobody approved"), "{text}");
-    assert!(b.keys().user_keys().unwrap().is_none(), "the user key forgotten");
-    assert!(!b.home().join(".gruntas/add-link.json").exists(), "the spent wait is gone");
+    assert!(
+        text.contains(
+            "✗ Added, but this machine could not keep its sign-in. Start again:\n    gruntas setup"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("joined") && !text.contains("Nobody approved"),
+        "{text}"
+    );
+    assert!(
+        b.keys().user_keys().unwrap().is_none(),
+        "the user key forgotten"
+    );
+    assert!(
+        !b.home().join(".gruntas/add-link.json").exists(),
+        "the spent wait is gone"
+    );
 }
 
 /// D14, D21, R-ONB2-19: a claim first seen after B's own ten minutes (the
@@ -679,15 +987,31 @@ fn b04_hostile_late_claim_never_restarts_the_clock() {
     let a = p.a(&api);
     let opened = p.claims_and_opens(&api, fragment.route.as_str());
     assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
-    let status = t.wait(WAIT).unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
+    let status = t
+        .wait(WAIT)
+        .unwrap_or_else(|| panic!("B never gave up:\n{}", t.text()));
     let text = plain(&t.text());
     assert_eq!(status.code(), Some(3), "{text}");
-    assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
-    assert!(!b.home().join(".gruntas/add-link.json").exists(), "the lapsed wait is gone");
+    assert!(
+        text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"),
+        "{text}"
+    );
+    assert!(
+        !b.home().join(".gruntas/add-link.json").exists(),
+        "the lapsed wait is gone"
+    );
     // Joined, B would have said hello and, unanswered, ended the pairing.
-    let pairing: Pairing = a.show_pairing(&opened.id).unwrap_or_else(|e| panic!("B joined with a lapsed code and ended the pairing: {e:?}"));
-    assert!(pairing.joiner_message.is_empty(), "B said hello with a lapsed code");
-    assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
+    let pairing: Pairing = a
+        .show_pairing(&opened.id)
+        .unwrap_or_else(|e| panic!("B joined with a lapsed code and ended the pairing: {e:?}"));
+    assert!(
+        pairing.joiner_message.is_empty(),
+        "B said hello with a lapsed code"
+    );
+    assert!(
+        b.keys().user_keys().unwrap().is_none() && !b.signed_in(),
+        "nothing kept"
+    );
 }
 
 /// D14, D21: the code's ten minutes are B's own. A registry that keeps the
@@ -704,12 +1028,23 @@ fn b04_hostile_registry_never_expires_the_request() {
         setup.env("GRUNTAS_TEST_ADD_LINK_SECS", "3");
         let mut t = pty::Pty::spawn(setup, 100, 40);
         link_on(&t);
-        let status = t.wait(WAIT).unwrap_or_else(|| panic!("B waited on the registry's word:\n{}", t.text()));
+        let status = t
+            .wait(WAIT)
+            .unwrap_or_else(|| panic!("B waited on the registry's word:\n{}", t.text()));
         let text = plain(&t.text());
         assert_eq!(status.code(), Some(3), "{text}");
-        assert!(text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"), "{text}");
-        assert!(!b.home().join(".gruntas/add-link.json").exists(), "the spent wait is gone");
-        assert!(b.keys().user_keys().unwrap().is_none() && !b.signed_in(), "nothing kept");
+        assert!(
+            text.contains("✗ Nobody approved it in 10 minutes. Start again:\n    gruntas setup"),
+            "{text}"
+        );
+        assert!(
+            !b.home().join(".gruntas/add-link.json").exists(),
+            "the spent wait is gone"
+        );
+        assert!(
+            b.keys().user_keys().unwrap().is_none() && !b.signed_in(),
+            "nothing kept"
+        );
     }
 }
 
@@ -717,9 +1052,17 @@ fn b04_hostile_registry_never_expires_the_request() {
 /// it runs a wait.
 fn hold_the_lock(home: &Path) -> std::fs::File {
     use std::os::fd::AsRawFd;
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(home.join(".gruntas/add-link.lock")).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(".gruntas/add-link.lock"))
+        .unwrap();
     // SAFETY: flock on a descriptor this function owns.
-    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    assert_eq!(
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
     file
 }
 
@@ -746,8 +1089,15 @@ fn b04_setup_leaves_the_servers_wait_to_it() {
     let text = t.text();
     assert_eq!(status.code(), Some(3), "{text}");
     assert!(!text.contains("https://gruntas.com/add#"), "{text}");
-    assert!(!b.home().join(".gruntas/add-link.json").exists(), "setup opened no wait of its own");
-    golden("setup-link-another-setup", "gruntas setup", &from_warning(&text));
+    assert!(
+        !b.home().join(".gruntas/add-link.json").exists(),
+        "setup opened no wait of its own"
+    );
+    golden(
+        "setup-link-another-setup",
+        "gruntas setup",
+        &from_warning(&text),
+    );
 
     // A wait the server holds, not yet started: setup leaves it as it is.
     let kept = b.home().join(".gruntas/add-link.json");
@@ -757,8 +1107,16 @@ fn b04_setup_leaves_the_servers_wait_to_it() {
     let status = t.wait(WAIT).expect("setup returns");
     let text = t.text();
     assert_eq!(status.code(), Some(3), "{text}");
-    golden("setup-link-server-waiting", "gruntas setup", &from_warning(&text));
-    assert_eq!(std::fs::read(&kept).unwrap(), before, "the server's wait is left as it was");
+    golden(
+        "setup-link-server-waiting",
+        "gruntas setup",
+        &from_warning(&text),
+    );
+    assert_eq!(
+        std::fs::read(&kept).unwrap(),
+        before,
+        "the server's wait is left as it was"
+    );
 
     // Its pairing under way: the link is spent, this machine is being added.
     std::fs::write(&kept, "{\"route\": \"r\", \"started\": true}\n").unwrap();
@@ -766,21 +1124,36 @@ fn b04_setup_leaves_the_servers_wait_to_it() {
     let status = t.wait(WAIT).expect("setup returns");
     let text = t.text();
     assert_eq!(status.code(), Some(3), "{text}");
-    golden("setup-link-being-added", "gruntas setup", &from_warning(&text));
+    golden(
+        "setup-link-being-added",
+        "gruntas setup",
+        &from_warning(&text),
+    );
     assert!(kept.exists(), "the server's wait is left to it");
     drop(lock);
 }
 
 /// One request to the stand-in on the person's session: the stand-in's is
 /// a key that speaks for no device. Its status and body.
-fn on_session(r: &gruntas_devregistry::Running, method: &str, path: &str, session: &str) -> (u16, serde_json::Value) {
+fn on_session(
+    r: &gruntas_devregistry::Running,
+    method: &str,
+    path: &str,
+    session: &str,
+) -> (u16, serde_json::Value) {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(r.addr()).unwrap();
     write!(s, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {session}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
     let mut answer = String::new();
     s.read_to_string(&mut answer).unwrap();
     let status = answer.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
-    (status, answer.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or_default())
+    (
+        status,
+        answer
+            .split_once("\r\n\r\n")
+            .and_then(|(_, b)| serde_json::from_str(b).ok())
+            .unwrap_or_default(),
+    )
 }
 
 /// B08 (D12, R-ONB2-16): a person with no machine yet opens the link in
@@ -795,25 +1168,64 @@ fn b08_a_first_ever_machine_signs_in_through_the_link_and_names_its_account() {
     let b = Home::new("first-ever");
     let mut t = pty::Pty::spawn(b.setup(&api), 100, 40);
     let link = link_on(&t);
-    let route: String = link[link.find('#').unwrap() + 1..].chars().take(13).collect();
+    let route: String = link[link.find('#').unwrap() + 1..]
+        .chars()
+        .take(13)
+        .collect();
     let session = "krowk_sk_b08first#browser";
-    let (status, claimed) = on_session(&r, "POST", &format!("/v1/pairing_links/{route}/claim"), session);
-    assert_eq!((status, claimed["pairing_link"]["first_machine"].as_bool()), (200, Some(true)), "{claimed}");
-    t.wait_for("Sign in or create your account", WAIT).unwrap_or_else(|| panic!("B never said to sign in:\n{}", t.text()));
+    let (status, claimed) = on_session(
+        &r,
+        "POST",
+        &format!("/v1/pairing_links/{route}/claim"),
+        session,
+    );
+    assert_eq!(
+        (status, claimed["pairing_link"]["first_machine"].as_bool()),
+        (200, Some(true)),
+        "{claimed}"
+    );
+    t.wait_for("Sign in or create your account", WAIT)
+        .unwrap_or_else(|| panic!("B never said to sign in:\n{}", t.text()));
     let code = claimed["pairing_link"]["sign_in"].as_str().unwrap();
-    assert_eq!(on_session(&r, "POST", &format!("/_approve/cli/authorizations/{code}/approval"), session).0, 200);
-    let email = on_session(&r, "GET", "/v1/key", session).1["email"].as_str().unwrap().to_owned();
-    t.wait_for(&format!("✓ Signed in as {email}."), WAIT).unwrap_or_else(|| panic!("B never said it signed in:\n{}", t.text()));
+    assert_eq!(
+        on_session(
+            &r,
+            "POST",
+            &format!("/_approve/cli/authorizations/{code}/approval"),
+            session
+        )
+        .0,
+        200
+    );
+    let email = on_session(&r, "GET", "/v1/key", session).1["email"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    t.wait_for(&format!("✓ Signed in as {email}."), WAIT)
+        .unwrap_or_else(|| panic!("B never said it signed in:\n{}", t.text()));
     let status = t.wait(WAIT).expect("setup ends once signed in");
     let text = t.text();
     assert_eq!(status.code(), Some(0), "{text}");
-    assert!(text.contains("Sign in or create your account in that browser to finish."), "{text}");
-    assert_eq!(text.matches("https://gruntas.com/add#").count(), 1, "the link once, one instruction: {text}");
-    let list = Keystore::new(&b.home().join(".gruntas")).device_list().unwrap().expect("registered");
+    assert!(
+        text.contains("Sign in or create your account in that browser to finish."),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("https://gruntas.com/add#").count(),
+        1,
+        "the link once, one instruction: {text}"
+    );
+    let list = Keystore::new(&b.home().join(".gruntas"))
+        .device_list()
+        .unwrap()
+        .expect("registered");
     assert_eq!(list.devices().len(), 1, "the first machine on a new list");
     // B's screen: the link, through the account it signed in as; setup's
     // end screen follows as it does after any sign-in.
     let part = link_part(&text);
-    let end = part.find("Signed in as").map(|at| at + part[at..].find('\n').unwrap() + 1).unwrap();
+    let end = part
+        .find("Signed in as")
+        .map(|at| at + part[at..].find('\n').unwrap() + 1)
+        .unwrap();
     golden("setup-link-first-machine", "gruntas setup", &part[..end]);
 }

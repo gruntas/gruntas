@@ -29,7 +29,9 @@ pub fn root_element(text: &str) -> Option<(String, Vec<(String, String)>)> {
 /// An `<?xml ...?>` declaration naming a version or an encoding the decoder
 /// cannot read — it has no CharsetReader — is an error there.
 fn declaration_ok(pi: &str) -> bool {
-    let (target, body) = pi.split_once(|c: char| c.is_whitespace()).unwrap_or((pi, ""));
+    let (target, body) = pi
+        .split_once(|c: char| c.is_whitespace())
+        .unwrap_or((pi, ""));
     if target != "xml" {
         return true;
     }
@@ -64,7 +66,9 @@ fn name_len(s: &str) -> usize {
         Some((_, c)) if c.is_alphabetic() || c == '_' || c == ':' => {}
         _ => return 0,
     }
-    chars.find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))).map_or(s.len(), |(i, _)| i)
+    chars
+        .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '-')))
+        .map_or(s.len(), |(i, _)| i)
 }
 
 /// A name without its namespace prefix, as `xml.Name.Local` holds it.
@@ -116,7 +120,9 @@ fn attributes(mut s: &str) -> Option<(bool, Vec<(String, String)>)> {
                 v
             }
             _ => {
-                let end = s.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))).unwrap_or(s.len());
+                let end = s
+                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '.' | '-')))
+                    .unwrap_or(s.len());
                 if end == 0 {
                     return None;
                 }
@@ -130,7 +136,11 @@ fn attributes(mut s: &str) -> Option<(bool, Vec<(String, String)>)> {
 }
 
 fn entities(v: &str) -> String {
-    v.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    v.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -142,7 +152,13 @@ mod tests {
         let doc = "<?xml version=\"1.0\"?>\n<!-- a -->\n<!DOCTYPE svg [<!ENTITY x \">\">]>\n<svg:svg width=\"12px\" height='8'>";
         let (name, attrs) = root_element(doc).unwrap();
         assert_eq!(name, "svg");
-        assert_eq!(attrs, [("width".into(), "12px".into()), ("height".into(), "8".into())]);
+        assert_eq!(
+            attrs,
+            [
+                ("width".into(), "12px".into()),
+                ("height".into(), "8".into())
+            ]
+        );
         assert!(root_element("<?xml version=\"1.0\" encoding=\"latin1\"?><svg>").is_none());
         assert!(root_element("<svg width=\"1\"").is_none());
     }

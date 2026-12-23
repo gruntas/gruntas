@@ -18,13 +18,13 @@
 //! makes as `gruntas server status` shows it (sync_cli's `r_host_3` carries
 //! it through a real announcement).
 
-use super::daemon::{exited, machine, Machine};
+use super::daemon::{Machine, exited, machine};
 use super::fixture;
+use gruntas_api::autoupgrade::Mode;
 use gruntas_api::autoupgrade::policy::{self, Held};
 use gruntas_api::autoupgrade::seams::{DirSource, FileClock, Seams, Verdict};
 use gruntas_api::autoupgrade::state::HaltKind;
-use gruntas_api::autoupgrade::Mode;
-use gruntas_client::host_command::{UpgradeEvent, MACHINE_SESSION};
+use gruntas_client::host_command::{MACHINE_SESSION, UpgradeEvent};
 use gruntas_harness::daemon::upgrade::{Options, RunMode};
 use gruntas_harness::plugins;
 use gruntas_harness::sync::god::changes;
@@ -74,42 +74,89 @@ fn upgrades_in_the_window(m: &Machine, feed: &mut Feed, harnesses: &Path) {
     let mut d = m.serve(&[("GRUNTAS_HOST_IDLE", "0"), ("GRUNTAS_HOST_SERVICE", "1")]);
     m.said("listening on", 60);
     feed.look(m, "2099.1.2");
-    m.wait("2099.1.3 staged", 60, |m| m.record().staged.is_some_and(|s| s.version == "2099.1.3"));
-    assert_eq!((sha(&m.bin.join("gruntas")), sha(&m.bin.join("gruntas-mcp"))), live, "staging leaves the live binaries alone");
+    m.wait("2099.1.3 staged", 60, |m| {
+        m.record().staged.is_some_and(|s| s.version == "2099.1.3")
+    });
+    assert_eq!(
+        (sha(&m.bin.join("gruntas")), sha(&m.bin.join("gruntas-mcp"))),
+        live,
+        "staging leaves the live binaries alone"
+    );
     assert_eq!(m.live_version(), "2099.1.2");
     assert_eq!(plugins::placed(&gruntas_home), None, "nor the plugins");
     let shown = status(m);
-    assert_eq!((shown["state"].as_str(), shown["staged"].as_str()), (Some("on"), Some("2099.1.3")), "{shown}");
+    assert_eq!(
+        (shown["state"].as_str(), shown["staged"].as_str()),
+        (Some("on"), Some("2099.1.3")),
+        "{shown}"
+    );
     feed.look(m, "2099.1.2");
 
     // Confirmed at 5 minutes: the version a rollback restores.
     m.releases.clock("2099-02-01T03:05:00Z");
-    m.wait("2099.1.2 confirmed", 60, |m| m.record().trial.is_none() && m.record().confirmed.is_some_and(|c| c.version == "2099.1.2"));
+    m.wait("2099.1.2 confirmed", 60, |m| {
+        m.record().trial.is_none()
+            && m.record()
+                .confirmed
+                .is_some_and(|c| c.version == "2099.1.2")
+    });
 
     // Upgrade-idle inside the window, it swaps both binaries and the
     // plugins in, and comes back detached on the new binary.
     let first = d.id();
     // The clock stays put from the swap on, so the trial it begins is not
     // over before it is looked at.
-    steps(m, "2099-02-01T03:05:00Z", "the swap", |m| m.log().contains("auto-upgrade: swapped in 2099.1.3"));
+    steps(m, "2099-02-01T03:05:00Z", "the swap", |m| {
+        m.log().contains("auto-upgrade: swapped in 2099.1.3")
+    });
     assert_eq!(exited(&mut d, 60, m), Some(0), "{}", m.log());
     assert!(m.log().contains("auto-upgrade: swapped in 2099.1.3 (idle inside the window), restarting as a detached daemon"), "{}", m.log());
     m.said("gruntas server 2099.1.3 listening on", 60);
     let back = m.status().expect("the daemon is back");
-    assert_eq!((back.gruntas_version.as_str(), back.mode.as_deref(), back.idle_exit_ms), ("2099.1.3", Some("service"), None), "{}", m.log());
+    assert_eq!(
+        (
+            back.gruntas_version.as_str(),
+            back.mode.as_deref(),
+            back.idle_exit_ms
+        ),
+        ("2099.1.3", Some("service"), None),
+        "{}",
+        m.log()
+    );
     assert_ne!(back.pid, first);
     assert_eq!(m.live_version(), "2099.1.3");
-    assert_eq!(plugins::placed(&gruntas_home).as_deref(), Some("2099.1.3"), "the plugins move with the binaries");
-    assert_eq!([copy(harnesses, "claude"), copy(harnesses, "codex")], ["2099.1.3", "2099.1.3"], "each harness took them from the local source");
+    assert_eq!(
+        plugins::placed(&gruntas_home).as_deref(),
+        Some("2099.1.3"),
+        "the plugins move with the binaries"
+    );
+    assert_eq!(
+        [copy(harnesses, "claude"), copy(harnesses, "codex")],
+        ["2099.1.3", "2099.1.3"],
+        "each harness took them from the local source"
+    );
     let trial = m.record().trial.expect("2099.1.3 is on trial");
     assert_eq!(trial.version, "2099.1.3");
     feed.restarted();
     feed.look(m, "2099.1.3");
     let started: jiff::Timestamp = trial.started_at.parse().unwrap();
-    m.releases.clock(&(started + jiff::SignedDuration::from_mins(5)).to_string());
-    m.wait("2099.1.3 confirmed", 60, |m| m.record().trial.is_none() && m.record().confirmed.is_some_and(|c| c.version == "2099.1.3"));
-    assert!(m.record().confirmed.unwrap().plugins.is_some(), "its plugins are kept with it, for a rollback: {:#?}", m.record());
-    assert_eq!(feed.since(NIGHT_1), [(Staged, "2099.1.3"), (Restarted, "2099.1.3")].map(event));
+    m.releases
+        .clock(&(started + jiff::SignedDuration::from_mins(5)).to_string());
+    m.wait("2099.1.3 confirmed", 60, |m| {
+        m.record().trial.is_none()
+            && m.record()
+                .confirmed
+                .is_some_and(|c| c.version == "2099.1.3")
+    });
+    assert!(
+        m.record().confirmed.unwrap().plugins.is_some(),
+        "its plugins are kept with it, for a rollback: {:#?}",
+        m.record()
+    );
+    assert_eq!(
+        feed.since(NIGHT_1),
+        [(Staged, "2099.1.3"), (Restarted, "2099.1.3")].map(event)
+    );
 }
 
 /// A broken release: staged at noon, swapped in the next night, fails its
@@ -118,15 +165,30 @@ fn a_broken_release_rolls_back(m: &Machine, feed: &mut Feed, harnesses: &Path) {
     use UpgradeEvent::*;
     broken(m, "2099.1.4");
     m.releases.clock(NOON_1);
-    m.wait("2099.1.4 staged", 60, |m| m.record().staged.is_some_and(|s| s.version == "2099.1.4"));
+    m.wait("2099.1.4 staged", 60, |m| {
+        m.record().staged.is_some_and(|s| s.version == "2099.1.4")
+    });
     feed.look(m, "2099.1.3");
-    steps(m, NIGHT_2, "2099.1.4 rolled back", |m| m.record().skipped.contains(&"2099.1.4".to_string()) && m.record().trial.is_none());
+    steps(m, NIGHT_2, "2099.1.4 rolled back", |m| {
+        m.record().skipped.contains(&"2099.1.4".to_string()) && m.record().trial.is_none()
+    });
     let s = m.record();
-    assert_eq!((s.failures, s.halt.is_none(), s.failure.as_ref().map(|f| f.version.as_str())), (1, true, Some("2099.1.4")), "{s:#?}");
+    assert_eq!(
+        (
+            s.failures,
+            s.halt.is_none(),
+            s.failure.as_ref().map(|f| f.version.as_str())
+        ),
+        (1, true, Some("2099.1.4")),
+        "{s:#?}"
+    );
     back_on(m, "2099.1.3", harnesses);
     feed.restarted();
     feed.look(m, "2099.1.3");
-    assert_eq!(feed.since(NOON_1), [(Staged, "2099.1.4"), (RolledBack, "2099.1.4")].map(event));
+    assert_eq!(
+        feed.since(NOON_1),
+        [(Staged, "2099.1.4"), (RolledBack, "2099.1.4")].map(event)
+    );
 }
 
 /// A second broken release in a row: rolled back, and auto-upgrade paused
@@ -135,22 +197,47 @@ fn a_second_pauses(m: &Machine, feed: &mut Feed, harnesses: &Path) {
     use UpgradeEvent::*;
     broken(m, "2099.1.5");
     m.releases.clock(NOON_2);
-    m.wait("2099.1.5 staged", 60, |m| m.record().staged.is_some_and(|s| s.version == "2099.1.5"));
+    m.wait("2099.1.5 staged", 60, |m| {
+        m.record().staged.is_some_and(|s| s.version == "2099.1.5")
+    });
     feed.look(m, "2099.1.3");
     steps(m, NIGHT_3, "the pause", |m| m.record().halt.is_some());
     let s = m.record();
     let halt = s.halt.clone().unwrap();
-    assert_eq!((halt.kind, s.failures, s.skipped.clone()), (HaltKind::Paused, 2, vec!["2099.1.4".to_string(), "2099.1.5".to_string()]), "{s:#?}");
-    assert!(matches!(policy::may_stage(&s, Mode::On), Err(Held::Paused(_))));
+    assert_eq!(
+        (halt.kind, s.failures, s.skipped.clone()),
+        (
+            HaltKind::Paused,
+            2,
+            vec!["2099.1.4".to_string(), "2099.1.5".to_string()]
+        ),
+        "{s:#?}"
+    );
+    assert!(matches!(
+        policy::may_stage(&s, Mode::On),
+        Err(Held::Paused(_))
+    ));
     back_on(m, "2099.1.3", harnesses);
     let shown = status(m);
     assert_eq!(shown["state"].as_str(), Some("paused"), "{shown}");
     let human = m.run(&["server", "status", "--format", "human"]);
     let flat = human.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("paused: 2099.1.5 failed its first start") && flat.contains("until gruntas upgrade runs"), "{human}");
+    assert!(
+        flat.contains("paused: 2099.1.5 failed its first start")
+            && flat.contains("until gruntas upgrade runs"),
+        "{human}"
+    );
     feed.restarted();
     feed.look(m, "2099.1.3");
-    assert_eq!(feed.since(NOON_2), [(Staged, "2099.1.5"), (RolledBack, "2099.1.5"), (Paused, "2099.1.5")].map(event));
+    assert_eq!(
+        feed.since(NOON_2),
+        [
+            (Staged, "2099.1.5"),
+            (RolledBack, "2099.1.5"),
+            (Paused, "2099.1.5")
+        ]
+        .map(event)
+    );
 }
 
 /// The broken releases pulled, a person's `gruntas upgrade` finds nothing
@@ -161,14 +248,22 @@ fn upgrade_resumes(m: &Machine, feed: &mut Feed) {
     m.releases.pull("2099.1.5");
     let said = m.run(&["upgrade", "--json"]);
     let s = m.record();
-    assert!(s.halt.is_none() && s.skipped.is_empty() && s.failures == 0, "{said}\n{s:#?}");
+    assert!(
+        s.halt.is_none() && s.skipped.is_empty() && s.failures == 0,
+        "{said}\n{s:#?}"
+    );
     assert!(said.contains("resumed"), "{said}");
     m.releases.healthy("2099.1.6", LONG_AGO, false);
     m.releases.clock(NOON_3);
-    m.wait("2099.1.6 staged", 60, |m| m.record().staged.is_some_and(|s| s.version == "2099.1.6"));
+    m.wait("2099.1.6 staged", 60, |m| {
+        m.record().staged.is_some_and(|s| s.version == "2099.1.6")
+    });
     assert_eq!(status(m)["state"].as_str(), Some("on"));
     feed.look(m, "2099.1.3");
-    assert_eq!(feed.since(NOON_3), [(UpgradeEvent::Staged, "2099.1.6")].map(event));
+    assert_eq!(
+        feed.since(NOON_3),
+        [(UpgradeEvent::Staged, "2099.1.6")].map(event)
+    );
 }
 
 fn event((e, v): (UpgradeEvent, &str)) -> (UpgradeEvent, String) {
@@ -188,11 +283,26 @@ fn broken(m: &Machine, version: &str) {
 fn back_on(m: &Machine, version: &str, harnesses: &Path) {
     let confirmed = m.record().confirmed.unwrap();
     assert_eq!(confirmed.version, version);
-    assert_eq!(sha(&m.bin.join("gruntas")), confirmed.files.iter().find(|k| k.name == "gruntas").unwrap().sha256, "the confirmed copy is the live one");
+    assert_eq!(
+        sha(&m.bin.join("gruntas")),
+        confirmed
+            .files
+            .iter()
+            .find(|k| k.name == "gruntas")
+            .unwrap()
+            .sha256,
+        "the confirmed copy is the live one"
+    );
     assert_eq!(m.live_version(), version);
     m.said("auto-upgrade: started the daemon again (detached)", 60);
-    m.wait("the daemon back on the last confirmed version", 60, |m| m.status().is_some_and(|s| s.gruntas_version == version && s.mode.as_deref() == Some("service")));
-    m.wait("its plugins back", 60, |m| plugins::placed(&m.home.join(".gruntas")).as_deref() == Some(version) && copy(harnesses, "claude") == version);
+    m.wait("the daemon back on the last confirmed version", 60, |m| {
+        m.status()
+            .is_some_and(|s| s.gruntas_version == version && s.mode.as_deref() == Some("service"))
+    });
+    m.wait("its plugins back", 60, |m| {
+        plugins::placed(&m.home.join(".gruntas")).as_deref() == Some(version)
+            && copy(harnesses, "claude") == version
+    });
 }
 
 /// Moves the clock on eleven minutes every two seconds from `from`, at
@@ -222,11 +332,21 @@ fn fake_harnesses(m: &Machine) -> PathBuf {
     let dir = m.root.join("harnesses");
     std::fs::create_dir_all(&dir).unwrap();
     for h in ["claude", "codex", "pi"] {
-        std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins").join(h), dir.join(h)).unwrap();
+        std::os::unix::fs::symlink(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/plugins")
+                .join(h),
+            dir.join(h),
+        )
+        .unwrap();
     }
     for h in ["claude", "codex"] {
         std::fs::create_dir_all(dir.join(format!("{h}-state"))).unwrap();
-        std::fs::write(dir.join(format!("{h}-state/marketplace")), "gruntas/gruntas").unwrap();
+        std::fs::write(
+            dir.join(format!("{h}-state/marketplace")),
+            "gruntas/gruntas",
+        )
+        .unwrap();
         std::fs::write(dir.join(format!("{h}-state/installed")), "github\n").unwrap();
     }
     std::fs::create_dir_all(dir.join("pi-state")).unwrap();
@@ -237,7 +357,10 @@ fn fake_harnesses(m: &Machine) -> PathBuf {
 /// The copy of the plugin fake harness `h` installed last: the version its
 /// source said.
 fn copy(harnesses: &Path, h: &str) -> String {
-    std::fs::read_to_string(harnesses.join(format!("{h}-state/installed"))).unwrap_or_default().trim().to_string()
+    std::fs::read_to_string(harnesses.join(format!("{h}-state/installed")))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn sha(path: &Path) -> String {
@@ -256,7 +379,14 @@ impl Machine {
     /// The live `gruntas` with `args`, as a person runs it here: what it
     /// printed.
     fn run(&self, args: &[&str]) -> String {
-        let out: Output = Command::new(self.bin.join("gruntas")).args(args).env_clear().envs(self.env()).current_dir(&self.home).stdin(std::process::Stdio::null()).output().unwrap();
+        let out: Output = Command::new(self.bin.join("gruntas"))
+            .args(args)
+            .env_clear()
+            .envs(self.env())
+            .current_dir(&self.home)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
     }
 }
@@ -272,16 +402,33 @@ impl Feed {
     fn new(m: &Machine) -> Feed {
         let dir = m.root.join("changes");
         std::fs::create_dir_all(&dir).unwrap();
-        Feed { dir, watch: changes::Watch::default() }
+        Feed {
+            dir,
+            watch: changes::Watch::default(),
+        }
     }
 
     /// The publisher's look at the record, its daemon running `running`.
     fn look(&mut self, m: &Machine, running: &str) {
         let clock = FileClock(m.releases.dir.join("clock"));
         let now = gruntas_api::autoupgrade::seams::Clock::now(&clock);
-        let seams = Seams { source: Arc::new(DirSource(m.releases.dir.clone())), verifier: Arc::new(Verdict::Accept), clock: Arc::new(clock), version: running.into() };
-        let source = Source { opts: Options { exe: m.bin.join("gruntas"), home: m.home.join(".gruntas"), seams, supported: Ok(()) }, mode: RunMode::Detached };
-        self.watch.observe_with(&self.dir, &[], source.seen().as_ref(), now);
+        let seams = Seams {
+            source: Arc::new(DirSource(m.releases.dir.clone())),
+            verifier: Arc::new(Verdict::Accept),
+            clock: Arc::new(clock),
+            version: running.into(),
+        };
+        let source = Source {
+            opts: Options {
+                exe: m.bin.join("gruntas"),
+                home: m.home.join(".gruntas"),
+                seams,
+                supported: Ok(()),
+            },
+            mode: RunMode::Detached,
+        };
+        self.watch
+            .observe_with(&self.dir, &[], source.seen().as_ref(), now);
     }
 
     /// The daemon is a new process: its publisher starts from the log.
@@ -294,6 +441,9 @@ impl Feed {
     fn since(&self, at: &str) -> Vec<(UpgradeEvent, String)> {
         let all = changes::since_in(&self.dir, at).changes;
         assert!(all.iter().all(|c| c.session == MACHINE_SESSION), "{all:#?}");
-        all.iter().filter_map(|c| c.upgrade.as_ref()).map(|u| (u.event, u.version.clone())).collect()
+        all.iter()
+            .filter_map(|c| c.upgrade.as_ref())
+            .map(|u| (u.event, u.version.clone()))
+            .collect()
     }
 }

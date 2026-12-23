@@ -52,9 +52,20 @@ const MAX_ASK: usize = 64 << 10;
 /// no direct path, and `bytes` more than a job carries. `origin` says
 /// whether the repository has an origin at all.
 pub fn too_big(bytes: u64, has_origin: bool) -> String {
-    let what = if has_origin { "unpushed history" } else { "history" };
-    let start = if has_origin { "this repository's origin does not have its newest commits" } else { "this repository has no origin the target can reach" };
-    format!("{start}, and {} of {what} can't go through the relay; push it, or connect the machines directly", size(bytes))
+    let what = if has_origin {
+        "unpushed history"
+    } else {
+        "history"
+    };
+    let start = if has_origin {
+        "this repository's origin does not have its newest commits"
+    } else {
+        "this repository has no origin the target can reach"
+    };
+    format!(
+        "{start}, and {} of {what} can't go through the relay; push it, or connect the machines directly",
+        size(bytes)
+    )
 }
 
 /// `n` bytes in words: "1.2 GB", "70 MB".
@@ -62,7 +73,11 @@ pub fn size(n: u64) -> String {
     const GB: f64 = 1e9;
     const MB: f64 = 1e6;
     let f = n as f64;
-    if f >= GB { format!("{:.1} GB", f / GB) } else { format!("{} MB", (f / MB).ceil() as u64) }
+    if f >= GB {
+        format!("{:.1} GB", f / GB)
+    } else {
+        format!("{} MB", (f / MB).ceil() as u64)
+    }
 }
 
 /// This machine's direct addresses (as a session's direct path offers
@@ -71,7 +86,13 @@ pub fn size(n: u64) -> String {
 pub fn addresses(env: &dyn Fn(&str) -> String) -> Vec<IpAddr> {
     let mut out = Vec::new();
     if let Ok(status) = super::direct::running(&super::tailscale::socket(env)) {
-        let ips: Vec<IpAddr> = status.me.tailscale_ips.iter().copied().filter(super::tailscale::is_tailnet).collect();
+        let ips: Vec<IpAddr> = status
+            .me
+            .tailscale_ips
+            .iter()
+            .copied()
+            .filter(super::tailscale::is_tailnet)
+            .collect();
         out.extend(ips.iter().find(|i| i.is_ipv4()).or(ips.first()).copied());
     }
     if env("GRUNTAS_DIRECT_LAN") == "1" {
@@ -118,37 +139,69 @@ pub fn serve(repo: &Path, ips: &[IpAddr]) -> Option<Serving> {
     let busy = Arc::new(AtomicUsize::new(0));
     let mut addresses = Vec::new();
     for ip in ips {
-        let Ok(l) = TcpListener::bind((*ip, 0)).and_then(|l| l.set_nonblocking(true).map(|()| l)) else { continue };
+        let Ok(l) = TcpListener::bind((*ip, 0)).and_then(|l| l.set_nonblocking(true).map(|()| l))
+        else {
+            continue;
+        };
         let Ok(at) = l.local_addr() else { continue };
         addresses.push(at.to_string());
-        let (stop, base, served, sent, busy, repo) = (stop.clone(), base.clone(), served.clone(), sent.clone(), busy.clone(), repo.to_path_buf());
-        let _ = std::thread::Builder::new().name("gruntas-history".into()).spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                match l.accept() {
-                    Ok((s, _)) => {
-                        if busy.fetch_add(1, Ordering::SeqCst) >= MAX_SERVING {
-                            busy.fetch_sub(1, Ordering::SeqCst);
-                            continue;
-                        }
-                        let (base, served, sent, busy, repo, stop) = (base.clone(), served.clone(), sent.clone(), busy.clone(), repo.clone(), stop.clone());
-                        let _ = std::thread::Builder::new().name("gruntas-history-send".into()).spawn(move || {
-                            let b = base.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                            if answer(s, &repo, b.as_deref(), &key, &stop, &sent).is_ok() {
-                                served.fetch_add(1, Ordering::SeqCst);
+        let (stop, base, served, sent, busy, repo) = (
+            stop.clone(),
+            base.clone(),
+            served.clone(),
+            sent.clone(),
+            busy.clone(),
+            repo.to_path_buf(),
+        );
+        let _ = std::thread::Builder::new()
+            .name("gruntas-history".into())
+            .spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    match l.accept() {
+                        Ok((s, _)) => {
+                            if busy.fetch_add(1, Ordering::SeqCst) >= MAX_SERVING {
+                                busy.fetch_sub(1, Ordering::SeqCst);
+                                continue;
                             }
-                            busy.fetch_sub(1, Ordering::SeqCst);
-                        });
+                            let (base, served, sent, busy, repo, stop) = (
+                                base.clone(),
+                                served.clone(),
+                                sent.clone(),
+                                busy.clone(),
+                                repo.clone(),
+                                stop.clone(),
+                            );
+                            let _ = std::thread::Builder::new()
+                                .name("gruntas-history-send".into())
+                                .spawn(move || {
+                                    let b = base.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                    if answer(s, &repo, b.as_deref(), &key, &stop, &sent).is_ok() {
+                                        served.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                    busy.fetch_sub(1, Ordering::SeqCst);
+                                });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(50))
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(200)),
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
-                    Err(_) => std::thread::sleep(Duration::from_millis(200)),
                 }
-            }
-        });
+            });
     }
     if addresses.is_empty() {
         return None;
     }
-    Some(Serving { offer: HistoryOffer { addresses, key: e2e::hex(&key) }, stop, base, served, sent })
+    Some(Serving {
+        offer: HistoryOffer {
+            addresses,
+            key: e2e::hex(&key),
+        },
+        stop,
+        base,
+        served,
+        sent,
+    })
 }
 
 /// What a target asks for.
@@ -166,13 +219,15 @@ fn write_frame(s: &mut TcpStream, frame: &[u8]) -> std::io::Result<()> {
 
 fn read_frame(s: &mut TcpStream, most: usize) -> Result<Vec<u8>, String> {
     let mut len = [0u8; 4];
-    s.read_exact(&mut len).map_err(|e| format!("the transfer broke: {e}"))?;
+    s.read_exact(&mut len)
+        .map_err(|e| format!("the transfer broke: {e}"))?;
     let len = u32::from_be_bytes(len) as usize;
     if len > most {
         return Err("the transfer sent a frame larger than any it sends".into());
     }
     let mut frame = vec![0u8; len];
-    s.read_exact(&mut frame).map_err(|e| format!("the transfer broke: {e}"))?;
+    s.read_exact(&mut frame)
+        .map_err(|e| format!("the transfer broke: {e}"))?;
     Ok(frame)
 }
 
@@ -182,12 +237,22 @@ fn commit_id(s: &str) -> bool {
 
 /// One transfer answered: the ask opened, then the bundle sent in sealed
 /// frames, the last an error when it could not be made.
-fn answer(mut s: TcpStream, repo: &Path, base: Option<&str>, key: &[u8; 32], stop: &AtomicBool, sent: &std::sync::atomic::AtomicU64) -> Result<(), String> {
+fn answer(
+    mut s: TcpStream,
+    repo: &Path,
+    base: Option<&str>,
+    key: &[u8; 32],
+    stop: &AtomicBool,
+    sent: &std::sync::atomic::AtomicU64,
+) -> Result<(), String> {
     s.set_nonblocking(false).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(PATIENCE))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(PATIENCE))
+        .map_err(|e| e.to_string())?;
     // Nothing is said to one that does not hold the key.
-    let (ask, _) = e2e::open_history(&read_frame(&mut s, MAX_ASK)?, key, Way::Ask, 0).map_err(|e| e.0)?;
+    let (ask, _) =
+        e2e::open_history(&read_frame(&mut s, MAX_ASK)?, key, Way::Ask, 0).map_err(|e| e.0)?;
     let ask: Ask = serde_json::from_slice(&ask).map_err(|e| e.to_string())?;
     let mut at = 0u64;
     let mut send = |s: &mut TcpStream, last: bool, kind: u8, bytes: &[u8]| -> Result<(), String> {
@@ -200,9 +265,21 @@ fn answer(mut s: TcpStream, repo: &Path, base: Option<&str>, key: &[u8; 32], sto
     };
     let base = match base {
         Some(b) if b == ask.base => b,
-        _ => return send(&mut s, true, b'e', b"the supervisor serves the history of another commit"),
+        _ => {
+            return send(
+                &mut s,
+                true,
+                b'e',
+                b"the supervisor serves the history of another commit",
+            );
+        }
     };
-    let haves: Vec<&String> = ask.haves.iter().filter(|h| commit_id(h)).take(MAX_HAVES).collect();
+    let haves: Vec<&String> = ask
+        .haves
+        .iter()
+        .filter(|h| commit_id(h))
+        .take(MAX_HAVES)
+        .collect();
     let mut child = match bundle(repo, base, &haves) {
         Ok((head, c)) => {
             send(&mut s, false, b'd', &head)?;
@@ -221,7 +298,12 @@ fn answer(mut s: TcpStream, repo: &Path, base: Option<&str>, key: &[u8; 32], sto
             Ok(n) => n,
             Err(e) => {
                 let _ = child.kill();
-                return send(&mut s, true, b'e', format!("the bundle could not be read: {e}").as_bytes());
+                return send(
+                    &mut s,
+                    true,
+                    b'e',
+                    format!("the bundle could not be read: {e}").as_bytes(),
+                );
             }
         };
         if n == 0 {
@@ -236,7 +318,12 @@ fn answer(mut s: TcpStream, repo: &Path, base: Option<&str>, key: &[u8; 32], sto
     if !status.success() {
         let mut said = String::new();
         let _ = child.stderr.take().map(|mut e| e.read_to_string(&mut said));
-        return send(&mut s, true, b'e', format!("git could not bundle the history: {}", said.trim()).as_bytes());
+        return send(
+            &mut s,
+            true,
+            b'e',
+            format!("git could not bundle the history: {}", said.trim()).as_bytes(),
+        );
     }
     send(&mut s, true, b'd', &[])
 }
@@ -256,31 +343,77 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
 /// bundle format (v2, v3 for SHA-256): its header
 /// written here, its pack by `git pack-objects` on the child's stdout. The
 /// haves this repository does not have are left out first.
-fn bundle(repo: &Path, base: &str, haves: &[&String]) -> Result<(Vec<u8>, std::process::Child), String> {
+fn bundle(
+    repo: &Path,
+    base: &str,
+    haves: &[&String],
+) -> Result<(Vec<u8>, std::process::Child), String> {
     use std::process::Stdio;
     let query = |args: &[&str], input: &str| -> Result<String, String> {
-        let mut c = gruntas_api::git::query(repo).map_err(|e| e.to_string())?.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let mut c = gruntas_api::git::query(repo)
+            .map_err(|e| e.to_string())?
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
         let mut i = c.stdin.take().expect("piped");
         let input = input.to_string();
         let w = std::thread::spawn(move || i.write_all(input.as_bytes()));
         let out = c.wait_with_output().map_err(|e| e.to_string())?;
         let _ = w.join();
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
     };
-    let format = query(&["rev-parse", "--show-object-format"], "")?.trim().to_string();
+    let format = query(&["rev-parse", "--show-object-format"], "")?
+        .trim()
+        .to_string();
     if !commit_id(base) || query(&["cat-file", "-e", &format!("{base}^{{commit}}")], "").is_err() {
         return Err(format!("this machine no longer has commit {base}"));
     }
     let asked: String = haves.iter().map(|h| format!("{h}^{{commit}}\n")).collect();
-    let checked = if haves.is_empty() { String::new() } else { query(&["cat-file", "--batch-check=%(objectname) %(objecttype)"], &asked)? };
-    let had: Vec<&str> = checked.lines().filter_map(|l| l.strip_suffix(" commit")).collect();
-    let mut head = if format == "sha256" { "# v3 git bundle\n@object-format=sha256\n".to_string() } else { "# v2 git bundle\n".to_string() };
+    let checked = if haves.is_empty() {
+        String::new()
+    } else {
+        query(
+            &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            &asked,
+        )?
+    };
+    let had: Vec<&str> = checked
+        .lines()
+        .filter_map(|l| l.strip_suffix(" commit"))
+        .collect();
+    let mut head = if format == "sha256" {
+        "# v3 git bundle\n@object-format=sha256\n".to_string()
+    } else {
+        "# v2 git bundle\n".to_string()
+    };
     for h in &had {
         head.push_str(&format!("-{h}\n"));
     }
     head.push_str(&format!("{base} refs/gruntas/history\n\n"));
-    let revs: String = std::iter::once(format!("{base}\n")).chain(had.iter().map(|h| format!("^{h}\n"))).collect();
-    let mut pack = gruntas_api::git::query(repo).map_err(|e| e.to_string())?.args(["pack-objects", "--revs", "--stdout", "--quiet", "--delta-base-offset"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("git pack-objects: {e}"))?;
+    let revs: String = std::iter::once(format!("{base}\n"))
+        .chain(had.iter().map(|h| format!("^{h}\n")))
+        .collect();
+    let mut pack = gruntas_api::git::query(repo)
+        .map_err(|e| e.to_string())?
+        .args([
+            "pack-objects",
+            "--revs",
+            "--stdout",
+            "--quiet",
+            "--delta-base-offset",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git pack-objects: {e}"))?;
     let mut i = pack.stdin.take().expect("piped");
     std::thread::spawn(move || i.write_all(revs.as_bytes()));
     Ok((head.into_bytes(), pack))
@@ -290,12 +423,22 @@ fn bundle(repo: &Path, base: &str, haves: &[&String]) -> Result<(Vec<u8>, std::p
 /// supervisor's offer into `repo`, the commits it has named so only the
 /// rest comes, and `base` held under `refs/krowk/jobs/<base>`. Each address
 /// tried in turn; a transfer that breaks is tried once more from the start.
-pub fn fetch(offer: &HistoryOffer, repo: &Path, base: &str, haves: &[String]) -> Result<u64, String> {
-    let key = super::handoff::key_from_hex(&offer.key).ok_or("the offer's key is not 64 hex digits")?;
+pub fn fetch(
+    offer: &HistoryOffer,
+    repo: &Path,
+    base: &str,
+    haves: &[String],
+) -> Result<u64, String> {
+    let key =
+        super::handoff::key_from_hex(&offer.key).ok_or("the offer's key is not 64 hex digits")?;
     if !commit_id(base) {
         return Err(format!("{base:?} is not a commit id"));
     }
-    let addresses: Vec<SocketAddr> = offer.addresses.iter().filter_map(|a| a.parse().ok()).collect();
+    let addresses: Vec<SocketAddr> = offer
+        .addresses
+        .iter()
+        .filter_map(|a| a.parse().ok())
+        .collect();
     if addresses.is_empty() {
         return Err("the supervisor offered no address to read the history from".into());
     }
@@ -309,17 +452,41 @@ pub fn fetch(offer: &HistoryOffer, repo: &Path, base: &str, haves: &[String]) ->
         }
     }
     why.dedup();
-    Err(format!("the history could not be read from the supervisor directly ({})", why.join("; ")))
+    Err(format!(
+        "the history could not be read from the supervisor directly ({})",
+        why.join("; ")
+    ))
 }
 
-fn fetch_from(at: &SocketAddr, key: &[u8; 32], repo: &Path, base: &str, haves: &[String]) -> Result<u64, String> {
+fn fetch_from(
+    at: &SocketAddr,
+    key: &[u8; 32],
+    repo: &Path,
+    base: &str,
+    haves: &[String],
+) -> Result<u64, String> {
     use std::process::Stdio;
-    let mut s = TcpStream::connect_timeout(at, PATIENCE).map_err(|e| format!("not reached: {e}"))?;
-    s.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
-    let ask = serde_json::to_vec(&Ask { base: base.to_string(), haves: haves.iter().take(MAX_HAVES).cloned().collect() }).expect("an ask encodes");
-    write_frame(&mut s, &e2e::seal_history(key, Way::Ask, 0, true, &ask)).map_err(|e| format!("the transfer broke: {e}"))?;
-    let mut child = gruntas_api::git::command(repo).map_err(|e| e.to_string())?.args(["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("git bundle: {e}"))?;
+    let mut s =
+        TcpStream::connect_timeout(at, PATIENCE).map_err(|e| format!("not reached: {e}"))?;
+    s.set_read_timeout(Some(PATIENCE))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(PATIENCE))
+        .map_err(|e| e.to_string())?;
+    let ask = serde_json::to_vec(&Ask {
+        base: base.to_string(),
+        haves: haves.iter().take(MAX_HAVES).cloned().collect(),
+    })
+    .expect("an ask encodes");
+    write_frame(&mut s, &e2e::seal_history(key, Way::Ask, 0, true, &ask))
+        .map_err(|e| format!("the transfer broke: {e}"))?;
+    let mut child = gruntas_api::git::command(repo)
+        .map_err(|e| e.to_string())?
+        .args(["-c", "transfer.fsckObjects=true", "bundle", "unbundle", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git bundle: {e}"))?;
     let mut stdin = child.stdin.take().expect("piped");
     let mut total = 0u64;
     let result = (|| {
@@ -328,7 +495,12 @@ fn fetch_from(at: &SocketAddr, key: &[u8; 32], repo: &Path, base: &str, haves: &
             let (plain, last) = e2e::open_history(&frame, key, Way::Answer, at).map_err(|e| e.0)?;
             let (kind, bytes) = plain.split_first().ok_or("an empty frame")?;
             match kind {
-                b'e' => return Err(format!("the supervisor said: {}", String::from_utf8_lossy(bytes))),
+                b'e' => {
+                    return Err(format!(
+                        "the supervisor said: {}",
+                        String::from_utf8_lossy(bytes)
+                    ));
+                }
                 b'd' => {}
                 _ => return Err("a frame of a kind this gruntas does not know".into()),
             }
@@ -336,7 +508,9 @@ fn fetch_from(at: &SocketAddr, key: &[u8; 32], repo: &Path, base: &str, haves: &
             if total > MAX_HISTORY {
                 return Err(format!("the history is more than {}", size(MAX_HISTORY)));
             }
-            stdin.write_all(bytes).map_err(|e| format!("git bundle stopped reading: {e}"))?;
+            stdin
+                .write_all(bytes)
+                .map_err(|e| format!("git bundle stopped reading: {e}"))?;
             if last {
                 return Ok(());
             }
@@ -351,10 +525,15 @@ fn fetch_from(at: &SocketAddr, key: &[u8; 32], repo: &Path, base: &str, haves: &
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err(format!("git could not read the bundle: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git could not read the bundle: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let job = format!("{}{base}", super::handoff::JOB_REFS);
-    let ok = gruntas_api::git::command(repo).and_then(|mut c| c.args(["update-ref", &job, base]).output()).is_ok_and(|o| o.status.success());
+    let ok = gruntas_api::git::command(repo)
+        .and_then(|mut c| c.args(["update-ref", &job, base]).output())
+        .is_ok_and(|o| o.status.success());
     if !ok {
         return Err(format!("the history came, but commit {base} is not in it"));
     }
@@ -363,6 +542,12 @@ fn fetch_from(at: &SocketAddr, key: &[u8; 32], repo: &Path, base: &str, haves: &
 
 /// The supervisor's repository top for `cwd`, which `serve` reads.
 pub fn top(cwd: &Path) -> Option<PathBuf> {
-    let out = gruntas_api::git::query(cwd).ok()?.args(["rev-parse", "--show-toplevel"]).output().ok()?;
-    out.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+    let out = gruntas_api::git::query(cwd)
+        .ok()?
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
 }

@@ -30,7 +30,13 @@ pub fn page(title: &str, tags: &[(&str, &str)], body: &str) -> String {
     tags.sort();
     let meta: String = tags
         .iter()
-        .map(|(k, v)| format!("<meta property=\"{}\" content=\"{}\">\n", escape(k), escape(v)))
+        .map(|(k, v)| {
+            format!(
+                "<meta property=\"{}\" content=\"{}\">\n",
+                escape(k),
+                escape(v)
+            )
+        })
         .collect();
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n{meta}</head>\n<body>\n{body}\n</body>\n</html>\n",
@@ -50,7 +56,11 @@ fn human_bytes(n: i64) -> String {
         div *= UNIT;
         exp += 1;
     }
-    format!("{:.0} {}", n as f64 / div as f64, ["KB", "MB", "GB", "TB"][exp])
+    format!(
+        "{:.0} {}",
+        n as f64 / div as f64,
+        ["KB", "MB", "GB", "TB"][exp]
+    )
 }
 
 /// Public and keyless, because the slug is the capability. Anything that is
@@ -58,10 +68,9 @@ fn human_bytes(n: i64) -> String {
 /// a shared card opened with its live token.
 pub fn artifact_page(app: &App, req: &Req, slug: &str) -> Resp {
     let s = app.lock();
-    let a = s
-        .artifacts
-        .get(slug)
-        .filter(|a| a.visibility == DEFAULT_VISIBILITY || share_readable(a, &req.query_get("share")));
+    let a = s.artifacts.get(slug).filter(|a| {
+        a.visibility == DEFAULT_VISIBILITY || share_readable(a, &req.query_get("share"))
+    });
     let Some(a) = a else {
         return Resp::html(404, page("Not found", &[], "<p>No such artifact.</p>"));
     };
@@ -86,11 +95,21 @@ pub fn artifact_page(app: &App, req: &Req, slug: &str) -> Resp {
     // name its file.
     if let Some(gone) = gone {
         let (title, body) = if gone == "expired" {
-            (filename.to_owned(), format!("<p>{} has expired.</p>", escape(filename)))
+            (
+                filename.to_owned(),
+                format!("<p>{} has expired.</p>", escape(filename)),
+            )
         } else {
-            ("Taken down".to_owned(), "<p>This artifact was taken down.</p>".to_owned())
+            (
+                "Taken down".to_owned(),
+                "<p>This artifact was taken down.</p>".to_owned(),
+            )
         };
-        let tags = [("og:title", title.as_str()), ("og:type", "website"), ("og:url", card_url.as_str())];
+        let tags = [
+            ("og:title", title.as_str()),
+            ("og:type", "website"),
+            ("og:url", card_url.as_str()),
+        ];
         return Resp::html(410, page(&title, &tags, &body));
     }
 
@@ -101,9 +120,19 @@ pub fn artifact_page(app: &App, req: &Req, slug: &str) -> Resp {
             ("og:title", filename),
             ("og:type", "website"),
             ("og:url", card_url.as_str()),
-            ("og:description", "Upload pending — the bytes have not landed yet."),
+            (
+                "og:description",
+                "Upload pending — the bytes have not landed yet.",
+            ),
         ];
-        return Resp::html(200, page(filename, &tags, &format!("<p>{} — upload pending.</p>", escape(filename))));
+        return Resp::html(
+            200,
+            page(
+                filename,
+                &tags,
+                &format!("<p>{} — upload pending.</p>", escape(filename)),
+            ),
+        );
     }
 
     let description = format!("{} · gruntas", human_bytes(a.byte_size));
@@ -113,13 +142,21 @@ pub fn artifact_page(app: &App, req: &Req, slug: &str) -> Resp {
         ("og:url", card_url.as_str()),
         ("og:description", description.as_str()),
     ];
-    let mut body = format!("<p><a href=\"{}\">{}</a></p>", escape(&a.file_url), escape(filename));
+    let mut body = format!(
+        "<p><a href=\"{}\">{}</a></p>",
+        escape(&a.file_url),
+        escape(filename)
+    );
     // og:image names the bytes, never this page: an unfurler fetching it expects
     // image bytes back.
     if a.content_type.starts_with("image/") {
         tags.push(("og:image", &a.file_url));
         tags.push(("twitter:card", "summary_large_image"));
-        body = format!("<p><img src=\"{}\" alt=\"{}\"></p>{body}", escape(&a.file_url), escape(filename));
+        body = format!(
+            "<p><img src=\"{}\" alt=\"{}\"></p>{body}",
+            escape(&a.file_url),
+            escape(filename)
+        );
     }
     Resp::html(200, page(filename, &tags, &body))
 }

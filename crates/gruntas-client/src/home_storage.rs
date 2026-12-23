@@ -17,7 +17,9 @@ pub struct FileStorage {
 
 impl FileStorage {
     pub fn new(home: &Path) -> FileStorage {
-        FileStorage { home: home.to_path_buf() }
+        FileStorage {
+            home: home.to_path_buf(),
+        }
     }
 
     pub fn path(&self, slot: Slot) -> PathBuf {
@@ -43,7 +45,9 @@ impl KeyStorage for FileStorage {
     fn remove(&self, slot: Slot) -> Result<(), String> {
         let path = self.path(slot);
         match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("could not remove {}: {e}", self.describe(slot))),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("could not remove {}: {e}", self.describe(slot)))
+            }
             _ => Ok(()),
         }
     }

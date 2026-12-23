@@ -26,12 +26,14 @@
 //! answering for the gate is the one proven connection, taken before any
 //! tool can run, because no prompt is sent until it is.
 
-use gruntas_client::direction::pi_gate::{self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict};
+use gruntas_client::direction::pi_gate::{
+    self, CallAsk, GateAnswer, GateMessage, PermissionCheck, Verdict,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{Mutex, watch};
 
 /// The longest a socket's path may be: `sun_path` is 104 bytes on macOS,
 /// 108 on Linux, with its terminating nul.
@@ -68,16 +70,25 @@ pub struct GateSocket {
 impl GateSocket {
     /// Makes the socket in a fresh directory under `parent`, for `session`'s
     /// pi, each call put to `check`. Needs a tokio runtime.
-    pub fn bind(parent: &Path, session: &str, check: Arc<dyn PermissionCheck>) -> std::io::Result<GateSocket> {
+    pub fn bind(
+        parent: &Path,
+        session: &str,
+        check: Arc<dyn PermissionCheck>,
+    ) -> std::io::Result<GateSocket> {
         let nonce = crate::oauth::random_token(32).map_err(|e| std::io::Error::other(e.message))?;
-        let tag = crate::oauth::random_token(9).map_err(|e| std::io::Error::other(e.message))?.replace(['-', '_'], "x");
+        let tag = crate::oauth::random_token(9)
+            .map_err(|e| std::io::Error::other(e.message))?
+            .replace(['-', '_'], "x");
         std::fs::create_dir_all(parent)?;
         let dir = parent.join(format!("g-{tag}"));
         make_private_dir(&dir)?;
         let path = dir.join("s");
         if path.as_os_str().len() > MAX_SOCKET_PATH {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidFilename, format!("{} is too long a path for a socket", path.display())));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidFilename,
+                format!("{} is too long a path for a socket", path.display()),
+            ));
         }
         let listener = UnixListener::bind(&path)?;
         #[cfg(unix)]
@@ -87,8 +98,22 @@ impl GateSocket {
         }
         let (tx, phase) = watch::channel(Phase::Waiting);
         let close = Arc::new(tokio::sync::Notify::new());
-        let accept = tokio::spawn(accept_loop(listener, nonce.clone(), session.to_string(), check, Arc::new(tx), close.clone()));
-        Ok(GateSocket { dir, path, nonce, phase, close, accept })
+        let accept = tokio::spawn(accept_loop(
+            listener,
+            nonce.clone(),
+            session.to_string(),
+            check,
+            Arc::new(tx),
+            close.clone(),
+        ));
+        Ok(GateSocket {
+            dir,
+            path,
+            nonce,
+            phase,
+            close,
+            accept,
+        })
     }
 
     /// The socket's path, for `pi_gate::SOCKET_ENV`.
@@ -162,7 +187,14 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-async fn accept_loop(listener: UnixListener, nonce: String, session: String, check: Arc<dyn PermissionCheck>, phase: Arc<watch::Sender<Phase>>, close: Arc<tokio::sync::Notify>) {
+async fn accept_loop(
+    listener: UnixListener,
+    nonce: String,
+    session: String,
+    check: Arc<dyn PermissionCheck>,
+    phase: Arc<watch::Sender<Phase>>,
+    close: Arc<tokio::sync::Notify>,
+) {
     // Whether a connection has been taken as the proven one: set in the
     // same step as the check, so two connections proving at once keep one.
     let taken = Arc::new(std::sync::Mutex::new(false));
@@ -172,14 +204,31 @@ async fn accept_loop(listener: UnixListener, nonce: String, session: String, che
             drop(stream);
             continue;
         }
-        let (nonce, session, check, phase, close, taken) = (nonce.clone(), session.clone(), check.clone(), phase.clone(), close.clone(), taken.clone());
-        tokio::spawn(async move { first_line(stream, &nonce, &session, check, phase, close, taken).await });
+        let (nonce, session, check, phase, close, taken) = (
+            nonce.clone(),
+            session.clone(),
+            check.clone(),
+            phase.clone(),
+            close.clone(),
+            taken.clone(),
+        );
+        tokio::spawn(async move {
+            first_line(stream, &nonce, &session, check, phase, close, taken).await
+        });
     }
 }
 
 /// Reads a connection's first line; keeps it as the proven one when it
 /// proves the nonce and no other was kept first, else closes it.
-async fn first_line(stream: UnixStream, nonce: &str, session: &str, check: Arc<dyn PermissionCheck>, phase: Arc<watch::Sender<Phase>>, close: Arc<tokio::sync::Notify>, taken: Arc<std::sync::Mutex<bool>>) {
+async fn first_line(
+    stream: UnixStream,
+    nonce: &str,
+    session: &str,
+    check: Arc<dyn PermissionCheck>,
+    phase: Arc<watch::Sender<Phase>>,
+    close: Arc<tokio::sync::Notify>,
+    taken: Arc<std::sync::Mutex<bool>>,
+) {
     let (read, write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
     let first = match tokio::time::timeout(FIRST_LINE, lines.next_line()).await {
@@ -201,7 +250,9 @@ async fn first_line(stream: UnixStream, nonce: &str, session: &str, check: Arc<d
             _ = close.notified() => break,
         };
         let Ok(Some(line)) = line else { break };
-        let Ok(GateMessage::Ask(ask)) = serde_json::from_str::<GateMessage>(&line) else { continue };
+        let Ok(GateMessage::Ask(ask)) = serde_json::from_str::<GateMessage>(&line) else {
+            continue;
+        };
         let (check, session, write) = (check.clone(), session.to_string(), write.clone());
         tokio::spawn(async move { answer(check, session, ask, write).await });
     }
@@ -209,10 +260,23 @@ async fn first_line(stream: UnixStream, nonce: &str, session: &str, check: Arc<d
 }
 
 /// Puts one ask to the check and writes its verdict back.
-async fn answer(check: Arc<dyn PermissionCheck>, session: String, ask: CallAsk, write: Arc<Mutex<tokio::net::unix::OwnedWriteHalf>>) {
+async fn answer(
+    check: Arc<dyn PermissionCheck>,
+    session: String,
+    ask: CallAsk,
+    write: Arc<Mutex<tokio::net::unix::OwnedWriteHalf>>,
+) {
     let id = ask.ask.clone();
-    let verdict = tokio::task::spawn_blocking(move || check.check(&session, &ask)).await.ok().flatten().unwrap_or(Verdict::Deny { reason: "gruntas could not answer for this call".into() });
-    let Ok(mut line) = serde_json::to_string(&GateAnswer { ask: id, verdict }) else { return };
+    let verdict = tokio::task::spawn_blocking(move || check.check(&session, &ask))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Verdict::Deny {
+            reason: "gruntas could not answer for this call".into(),
+        });
+    let Ok(mut line) = serde_json::to_string(&GateAnswer { ask: id, verdict }) else {
+        return;
+    };
     line.push('\n');
     let _ = write.lock().await.write_all(line.as_bytes()).await;
 }
@@ -228,7 +292,13 @@ mod tests {
         d
     }
 
-    async fn send(path: &Path, line: &str) -> (tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>, tokio::net::unix::OwnedWriteHalf) {
+    async fn send(
+        path: &Path,
+        line: &str,
+    ) -> (
+        tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+        tokio::net::unix::OwnedWriteHalf,
+    ) {
         let s = UnixStream::connect(path).await.unwrap();
         let (r, mut w) = s.into_split();
         w.write_all(format!("{line}\n").as_bytes()).await.unwrap();
@@ -240,7 +310,12 @@ mod tests {
     async fn the_socket_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let parent = dir("private");
-        let g = GateSocket::bind(&parent, "s1", Arc::new(FakeCheck::new(Some(Verdict::Allow)))).unwrap();
+        let g = GateSocket::bind(
+            &parent,
+            "s1",
+            Arc::new(FakeCheck::new(Some(Verdict::Allow))),
+        )
+        .unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(g.path().parent().unwrap()), 0o700);
         assert_eq!(mode(g.path()), 0o600);
@@ -270,10 +345,15 @@ mod tests {
         let parent = dir("ask");
         let check = Arc::new(FakeCheck::new(Some(Verdict::Allow)));
         let g = GateSocket::bind(&parent, "s1", check.clone()).unwrap();
-        let (mut lines, mut w) = send(g.path(), &format!(r#"{{"type":"loaded","nonce":"{}"}}"#, g.nonce())).await;
+        let (mut lines, mut w) = send(
+            g.path(),
+            &format!(r#"{{"type":"loaded","nonce":"{}"}}"#, g.nonce()),
+        )
+        .await;
         assert!(g.proven().await);
         w.write_all(b"{\"type\":\"ask\",\"ask\":\"a1\",\"call\":\"c1\",\"tool\":\"bash\",\"input\":{\"command\":\"ls\"}}\n").await.unwrap();
-        let answer: GateAnswer = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let answer: GateAnswer =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert!(pi_gate::allows(Some(&answer), "a1"));
         assert_eq!(check.asked.lock().unwrap()[0].0, "s1");
     }
@@ -283,10 +363,17 @@ mod tests {
     async fn no_answer_is_a_denial() {
         let parent = dir("none");
         let g = GateSocket::bind(&parent, "s1", Arc::new(FakeCheck::new(None))).unwrap();
-        let (mut lines, mut w) = send(g.path(), &format!(r#"{{"type":"loaded","nonce":"{}"}}"#, g.nonce())).await;
+        let (mut lines, mut w) = send(
+            g.path(),
+            &format!(r#"{{"type":"loaded","nonce":"{}"}}"#, g.nonce()),
+        )
+        .await;
         assert!(g.proven().await);
-        w.write_all(b"{\"type\":\"ask\",\"ask\":\"a1\",\"call\":\"c1\",\"tool\":\"bash\"}\n").await.unwrap();
-        let answer: GateAnswer = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        w.write_all(b"{\"type\":\"ask\",\"ask\":\"a1\",\"call\":\"c1\",\"tool\":\"bash\"}\n")
+            .await
+            .unwrap();
+        let answer: GateAnswer =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert!(!pi_gate::allows(Some(&answer), "a1"));
     }
 }

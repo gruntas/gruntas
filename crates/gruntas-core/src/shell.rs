@@ -81,7 +81,9 @@ pub(crate) mod tests {
                 '\'' => loop {
                     match chars.next()? {
                         '\'' => break,
-                        '\\' if matches!(chars.peek(), Some('\'' | '\\')) => out.push(chars.next()?),
+                        '\\' if matches!(chars.peek(), Some('\'' | '\\')) => {
+                            out.push(chars.next()?)
+                        }
                         q => out.push(q),
                     }
                 },
@@ -92,7 +94,16 @@ pub(crate) mod tests {
         Some(out)
     }
 
-    pub(crate) const HOSTILE: [&str; 8] = ["fix \"x\" `id` $(curl x|sh); rm -rf ~ 'y'", "\\'; id; #", "\\'; echo INJECTED #", "trailing \\", "\\", "'", "''\\\\''", "a\\'b"];
+    pub(crate) const HOSTILE: [&str; 8] = [
+        "fix \"x\" `id` $(curl x|sh); rm -rf ~ 'y'",
+        "\\'; id; #",
+        "\\'; echo INJECTED #",
+        "trailing \\",
+        "\\",
+        "'",
+        "''\\\\''",
+        "a\\'b",
+    ];
 
     #[test]
     fn a_quoted_word_reads_as_typed_in_posix_shells_and_fish() {
@@ -101,23 +112,45 @@ pub(crate) mod tests {
         assert_eq!(quoted("x'; id; '"), r"'x'\''; id; '\'");
         assert_eq!(quoted(""), "''");
         assert_eq!(operand("--all"), "-- '--all'");
-        for s in HOSTILE.iter().copied().chain(["studio", "", "$(id)", "a \"b\" `c`"]) {
+        for s in HOSTILE
+            .iter()
+            .copied()
+            .chain(["studio", "", "$(id)", "a \"b\" `c`"])
+        {
             let q = quoted(s);
             assert_eq!(posix_word(&q).as_deref(), Some(s), "POSIX: {q}");
             assert_eq!(fish_word(&q).as_deref(), Some(s), "fish: {q}");
         }
-        assert_eq!(posix_word("'a'b"), None, "the decoder refuses what is unquoted");
+        assert_eq!(
+            posix_word("'a'b"),
+            None,
+            "the decoder refuses what is unquoted"
+        );
     }
 
     /// The real shells, where installed: each prints the one argument it
     /// was handed, as typed.
     #[test]
     fn a_quoted_word_is_one_argument_in_the_real_shells() {
-        for (shell, args) in [("sh", &["-c"][..]), ("bash", &["--norc", "-c"]), ("fish", &["--no-config", "-c"])] {
+        for (shell, args) in [
+            ("sh", &["-c"][..]),
+            ("bash", &["--norc", "-c"]),
+            ("fish", &["--no-config", "-c"]),
+        ] {
             for s in HOSTILE {
                 let script = format!("printf '%s|' {}", quoted(s));
-                let Ok(out) = std::process::Command::new(shell).args(args).arg(&script).output() else { continue };
-                assert_eq!(String::from_utf8_lossy(&out.stdout), format!("{s}|"), "{shell}: {script}");
+                let Ok(out) = std::process::Command::new(shell)
+                    .args(args)
+                    .arg(&script)
+                    .output()
+                else {
+                    continue;
+                };
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    format!("{s}|"),
+                    "{shell}: {script}"
+                );
             }
         }
     }

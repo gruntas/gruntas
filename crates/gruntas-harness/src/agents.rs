@@ -23,6 +23,9 @@ pub struct AgentsConfig {
 impl AgentsConfig {
     /// A catalog that lists nothing, and no worktrees.
     pub fn none() -> AgentsConfig {
-        AgentsConfig { models: Arc::new(|_| Vec::new()), worktrees: None }
+        AgentsConfig {
+            models: Arc::new(|_| Vec::new()),
+            worktrees: None,
+        }
     }
 }

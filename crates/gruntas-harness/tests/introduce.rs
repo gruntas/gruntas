@@ -11,7 +11,7 @@
 use gruntas_api::sync::{DeliveredPairingRequest, ListPost, Pairing, PairingStep};
 use gruntas_api::{Client, Error};
 use gruntas_client::device_chain::{Chain, Change, Kind, SignedEntry, Subject};
-use gruntas_client::e2e::{hex, DeviceId, DeviceKey, DeviceSigner, SigningKey};
+use gruntas_client::e2e::{DeviceId, DeviceKey, DeviceSigner, SigningKey, hex};
 use gruntas_client::keystore::{Keystore, MemoryStorage};
 use gruntas_client::pairing::{Binding, NewDevice, PairingCode, PeerKind};
 use gruntas_client::pairing_join::{self, JoinFailed, Mailbox};
@@ -33,7 +33,11 @@ struct Machine {
 
 impl Machine {
     fn new(name: &str) -> Machine {
-        Machine { device: DeviceKey::generate(), signing: *SigningKey::generate().secret_bytes(), key: format!("{TOKEN}#{name}") }
+        Machine {
+            device: DeviceKey::generate(),
+            signing: *SigningKey::generate().secret_bytes(),
+            key: format!("{TOKEN}#{name}"),
+        }
     }
 
     fn signing(&self) -> SigningKey {
@@ -41,11 +45,18 @@ impl Machine {
     }
 
     fn subject(&self, name: &str) -> Subject {
-        Subject { kind: Kind::Device, name: name.into(), os: "Linux".into(), device: self.device.public(), signing: self.signing().public() }
+        Subject {
+            kind: Kind::Device,
+            name: name.into(),
+            os: "Linux".into(),
+            device: self.device.public(),
+            signing: self.signing().public(),
+        }
     }
 
     fn client(&self, url: &str) -> Client {
-        Client::new(url, &self.key).signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
+        Client::new(url, &self.key)
+            .signed_by(DeviceSigner::new(self.device.id(), self.signing()).shared())
     }
 }
 
@@ -61,23 +72,61 @@ struct Person {
 }
 
 fn person() -> Person {
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        gruntas_devregistry::Config::default(),
+    )
+    .unwrap();
     let url = format!("{}/v1", registry.url());
     let hosts = [Machine::new("a"), Machine::new("c")];
-    let (chain, start) = Chain::start(hosts[0].subject("desktop"), &hosts[0].signing(), None, T0).unwrap();
+    let (chain, start) =
+        Chain::start(hosts[0].subject("desktop"), &hosts[0].signing(), None, T0).unwrap();
     let user = start.newest.clone();
     let post = |b: &gruntas_client::device_chain::Batch, to: &Machine| ListPost {
-        entries: b.entries.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect(),
+        entries: b
+            .entries
+            .iter()
+            .map(|e| (hex(&e.bytes), hex(&e.signatures_bytes())))
+            .collect(),
         links: Vec::new(),
-        wraps: vec![(to.device.id().to_string(), hex(&user.wrap_to(&to.device.public()).unwrap()))],
+        wraps: vec![(
+            to.device.id().to_string(),
+            hex(&user.wrap_to(&to.device.public()).unwrap()),
+        )],
         start_over: false,
     };
-    hosts[0].client(&url).init_device_list(&post(&start, &hosts[0])).unwrap();
-    let (chain, added) = chain.batch(&user, vec![Change::Add(hosts[1].subject("server"))], hosts[0].device.id(), &hosts[0].signing(), T0 + 1).unwrap();
-    hosts[0].client(&url).append_device_list(&post(&added, &hosts[1])).unwrap();
+    hosts[0]
+        .client(&url)
+        .init_device_list(&post(&start, &hosts[0]))
+        .unwrap();
+    let (chain, added) = chain
+        .batch(
+            &user,
+            vec![Change::Add(hosts[1].subject("server"))],
+            hosts[0].device.id(),
+            &hosts[0].signing(),
+            T0 + 1,
+        )
+        .unwrap();
+    hosts[0]
+        .client(&url)
+        .append_device_list(&post(&added, &hosts[1]))
+        .unwrap();
     hosts[1].client(&url).claim_key_device().unwrap();
-    let entries = start.entries.iter().chain(added.entries.iter()).cloned().collect();
-    Person { url, _registry: registry, hosts, user, chain, entries }
+    let entries = start
+        .entries
+        .iter()
+        .chain(added.entries.iter())
+        .cloned()
+        .collect();
+    Person {
+        url,
+        _registry: registry,
+        hosts,
+        user,
+        chain,
+        entries,
+    }
 }
 
 impl Person {
@@ -88,12 +137,24 @@ impl Person {
 
     /// `introductions`, lock mode kept under gruntas's home `home`.
     fn introductions_at(&self, n: usize, home: Option<std::path::PathBuf>) -> Arc<Introductions> {
-        let (url, user, chain, entries) = (self.url.clone(), self.user.clone(), self.chain.clone(), self.entries.clone());
+        let (url, user, chain, entries) = (
+            self.url.clone(),
+            self.user.clone(),
+            self.chain.clone(),
+            self.entries.clone(),
+        );
         let me = &self.hosts[n];
-        let (device, signing, key, device_key) = (me.device.id(), me.signing, me.key.clone(), *me.device.secret_bytes());
+        let (device, signing, key, device_key) = (
+            me.device.id(),
+            me.signing,
+            me.key.clone(),
+            *me.device.secret_bytes(),
+        );
         let build = move || {
             Ok(Introducer {
-                api: Arc::new(Client::new(&url, &key).signed_by(DeviceSigner::new(device, SigningKey::from_secret(&signing).unwrap()).shared())),
+                api: Arc::new(Client::new(&url, &key).signed_by(
+                    DeviceSigner::new(device, SigningKey::from_secret(&signing).unwrap()).shared(),
+                )),
                 keys: UserKeys::new(user.clone(), []).unwrap(),
                 chain: chain.clone(),
                 entries: entries.clone(),
@@ -104,12 +165,22 @@ impl Person {
                 home: home.clone(),
             })
         };
-        Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(20), wait: Duration::from_secs(30) })
+        Introductions::with_timing(
+            Box::new(build),
+            Timing {
+                poll: Duration::from_millis(20),
+                wait: Duration::from_secs(30),
+            },
+        )
     }
 
     /// A host's presence refresh, and what it carries.
     fn requests(&self, n: usize) -> Vec<DeliveredPairingRequest> {
-        self.hosts[n].client(&self.url).put_presence(b"host", 30).unwrap().pairing_requests
+        self.hosts[n]
+            .client(&self.url)
+            .put_presence(b"host", 30)
+            .unwrap()
+            .pairing_requests
     }
 }
 
@@ -125,7 +196,9 @@ fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
 }
 
 fn stage(i: &Introductions, want: OfferStage) -> PairingOffer {
-    until(&format!("{want:?}"), || i.offer().filter(|o| o.stage == want))
+    until(&format!("{want:?}"), || {
+        i.offer().filter(|o| o.stage == want)
+    })
 }
 
 struct Mail {
@@ -152,13 +225,22 @@ impl Mailbox for Mail {
 }
 
 /// The new machine, signed in as the person, joining with `typed`.
-fn join(p: &Person, name: &str, typed: &str) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
+fn join(
+    p: &Person,
+    name: &str,
+    typed: &str,
+) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
     join_locking(p, name, typed, Arc::default())
 }
 
 /// `join`, saying into `locked` whether the lock records A's reply carried
 /// turn lock mode on for a machine that held none (`Locks::take`).
-fn join_locking(p: &Person, name: &str, typed: &str, locked: Arc<std::sync::Mutex<Option<bool>>>) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
+fn join_locking(
+    p: &Person,
+    name: &str,
+    typed: &str,
+    locked: Arc<std::sync::Mutex<Option<bool>>>,
+) -> std::thread::JoinHandle<Result<pairing_join::Joined, JoinFailed>> {
     let (url, name, typed) = (p.url.clone(), name.to_string(), typed.to_string());
     std::thread::spawn(move || {
         let b = Machine::new("b");
@@ -168,16 +250,44 @@ fn join_locking(p: &Person, name: &str, typed: &str, locked: Arc<std::sync::Mute
         let store = Keystore::with(Arc::new(MemoryStorage::new()));
         let device = store.device_key().unwrap();
         let signing = store.signing_key().unwrap();
-        let me = NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name, os: "Linux".into() };
-        let binding = Binding { kind: PeerKind::SamePersonDevice, user_id: user, a_device: DeviceId::parse(&open.initiator_device.id).unwrap(), b_device: device.id(), b_kind: Kind::Device };
-        let mail = Mail { client: client.signed_by(DeviceSigner::new(device.id(), signing).shared()), id: open.id };
-        let keep = |person: &str, chain: &Chain, carried: &[gruntas_client::add_machine::LockMode]| {
-            let mut fresh = gruntas_client::add_machine::Locks::default();
-            fresh.take(person, chain, carried);
-            *locked.lock().unwrap() = Some(fresh.on());
-            Ok(())
+        let me = NewDevice {
+            kind: Kind::Device,
+            device: device.public(),
+            signing: signing.public(),
+            name,
+            os: "Linux".into(),
         };
-        pairing_join::join(&mail, &store, &device, binding, PairingCode::parse(&typed).unwrap(), me, &pairing_join::Timing { poll: Duration::from_millis(20), ..Default::default() }, &keep)
+        let binding = Binding {
+            kind: PeerKind::SamePersonDevice,
+            user_id: user,
+            a_device: DeviceId::parse(&open.initiator_device.id).unwrap(),
+            b_device: device.id(),
+            b_kind: Kind::Device,
+        };
+        let mail = Mail {
+            client: client.signed_by(DeviceSigner::new(device.id(), signing).shared()),
+            id: open.id,
+        };
+        let keep =
+            |person: &str, chain: &Chain, carried: &[gruntas_client::add_machine::LockMode]| {
+                let mut fresh = gruntas_client::add_machine::Locks::default();
+                fresh.take(person, chain, carried);
+                *locked.lock().unwrap() = Some(fresh.on());
+                Ok(())
+            };
+        pairing_join::join(
+            &mail,
+            &store,
+            &device,
+            binding,
+            PairingCode::parse(&typed).unwrap(),
+            me,
+            &pairing_join::Timing {
+                poll: Duration::from_millis(20),
+                ..Default::default()
+            },
+            &keep,
+        )
     })
 }
 
@@ -200,9 +310,16 @@ fn r_ease_5_a_host_opens_the_pairing_and_a_typed_code_adds_the_new_machine() {
 
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
-    assert_eq!((waiting.name.as_str(), waiting.os.as_str()), ("laptop", "Linux"), "the code is shown beside the request's name and OS: {waiting:?}");
+    assert_eq!(
+        (waiting.name.as_str(), waiting.os.as_str()),
+        ("laptop", "Linux"),
+        "the code is shown beside the request's name and OS: {waiting:?}"
+    );
     assert_eq!(waiting.code.len(), 9, "XXXX-XXXX");
-    assert!(!host.answer(&waiting.pairing, true), "nothing is asked, so a yes is refused");
+    assert!(
+        !host.answer(&waiting.pairing, true),
+        "nothing is asked, so a yes is refused"
+    );
 
     let before = listed(&p).len();
     let joining = join(&p, "laptop", &waiting.code);
@@ -222,7 +339,9 @@ fn r_ease_5_a_host_opens_the_pairing_and_a_typed_code_adds_the_new_machine() {
 fn r_ease_6_two_hosts_online_open_exactly_one_pairing() {
     let p = person();
     let (a, c) = (p.introductions(0), p.introductions(1));
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("desk", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key)
+        .request_pairing("desk", "Linux")
+        .unwrap();
     let (for_a, for_c) = (p.requests(0), p.requests(1));
     assert_eq!(for_a.len(), 1);
     std::thread::scope(|s| {
@@ -230,9 +349,17 @@ fn r_ease_6_two_hosts_online_open_exactly_one_pairing() {
         s.spawn(|| c.deliver(&for_c));
     });
     // Both ran; one opened, the other found it open and shows nothing.
-    until("one host with a code", || (a.offer().is_some() || c.offer().is_some()).then_some(()));
+    until("one host with a code", || {
+        (a.offer().is_some() || c.offer().is_some()).then_some(())
+    });
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!([a.offer().is_some(), c.offer().is_some()].iter().filter(|x| **x).count(), 1);
+    assert_eq!(
+        [a.offer().is_some(), c.offer().is_some()]
+            .iter()
+            .filter(|x| **x)
+            .count(),
+        1
+    );
 }
 
 /// A wrong code ends the pairing and asks nobody anything; nothing is added,
@@ -241,18 +368,30 @@ fn r_ease_6_two_hosts_online_open_exactly_one_pairing() {
 fn a_wrong_code_asks_nothing_and_adds_nothing() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("desk", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key)
+        .request_pairing("desk", "Linux")
+        .unwrap();
     let carried = p.requests(0);
     host.deliver(&carried);
     let waiting = stage(&host, OfferStage::Waiting);
-    let wrong = if waiting.code.starts_with('K') { "7777-7777" } else { "KKKK-KKKK" };
+    let wrong = if waiting.code.starts_with('K') {
+        "7777-7777"
+    } else {
+        "KKKK-KKKK"
+    };
     let before = listed(&p).len();
     let joining = join(&p, "laptop", wrong);
     let failed = stage(&host, OfferStage::Failed);
-    assert!(failed.note.contains("confirmation did not check"), "{failed:?}");
+    assert!(
+        failed.note.contains("confirmation did not check"),
+        "{failed:?}"
+    );
     assert!(joining.join().unwrap().is_err());
     assert_eq!(listed(&p).len(), before);
-    assert!(failed.name.is_empty() && failed.code.is_empty(), "no name, no code left: {failed:?}");
+    assert!(
+        failed.name.is_empty() && failed.code.is_empty(),
+        "no name, no code left: {failed:?}"
+    );
     // The same request again: taken up once.
     host.deliver(&carried);
     std::thread::sleep(Duration::from_millis(100));
@@ -265,12 +404,17 @@ fn a_wrong_code_asks_nothing_and_adds_nothing() {
 fn a_confirmation_naming_another_machine_aborts() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("studio", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key)
+        .request_pairing("studio", "Linux")
+        .unwrap();
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
     let before = listed(&p).len();
     let joining = join(&p, "laptop", &waiting.code);
-    assert_eq!(stage(&host, OfferStage::Failed).note, "Pairing stopped: the machine that typed the code isn't 'studio (Linux)'. Nothing was added.");
+    assert_eq!(
+        stage(&host, OfferStage::Failed).note,
+        "Pairing stopped: the machine that typed the code isn't 'studio (Linux)'. Nothing was added."
+    );
     assert!(joining.join().unwrap().is_err());
     assert_eq!(listed(&p).len(), before);
 }
@@ -285,11 +429,23 @@ fn a_confirmation_naming_another_machine_aborts() {
 fn a_request_that_cannot_be_shown_opens_nothing() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("-desk", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key)
+        .request_pairing("-desk", "Linux")
+        .unwrap();
     host.deliver(&p.requests(0));
     let failed = stage(&host, OfferStage::Failed);
-    assert!(failed.code.is_empty() && failed.name.is_empty() && failed.note.contains("nothing was opened"), "{failed:?}");
-    assert!(Client::new(&p.url, &Machine::new("b").key).find_open_pairing().is_err(), "no pairing opened");
+    assert!(
+        failed.code.is_empty()
+            && failed.name.is_empty()
+            && failed.note.contains("nothing was opened"),
+        "{failed:?}"
+    );
+    assert!(
+        Client::new(&p.url, &Machine::new("b").key)
+            .find_open_pairing()
+            .is_err(),
+        "no pairing opened"
+    );
 }
 
 /// Onboarding A's D4: a request under a name that reads like a listed
@@ -299,7 +455,9 @@ fn a_request_that_cannot_be_shown_opens_nothing() {
 fn a_request_under_a_listed_name_is_shown() {
     let p = person();
     let host = p.introductions(0);
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("Desktop", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key)
+        .request_pairing("Desktop", "Linux")
+        .unwrap();
     host.deliver(&p.requests(0));
     let shown = stage(&host, OfferStage::Waiting);
     assert_eq!(shown.name, "Desktop", "{shown:?}");
@@ -319,18 +477,35 @@ fn lc_a_locked_host_carries_its_lock_on_a_requested_pairing() {
     std::fs::create_dir_all(&home).unwrap();
     let a = &p.hosts[0];
     let person = a.client(&p.url).user_id().unwrap();
-    let lock = Locks::default().lock(&person, jiff::Timestamp::now(), &a.device.id(), &a.signing(), AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    let lock = Locks::default()
+        .lock(
+            &person,
+            jiff::Timestamp::now(),
+            &a.device.id(),
+            &a.signing(),
+            AtTerminal::confirm(true, true, false).unwrap(),
+        )
+        .unwrap();
     let mut kept = add_link::Kept::default();
     kept.record.locks.push(lock.clone());
     kept.locks.take(&person, &p.chain, &[lock]);
     kept.write(&home).unwrap();
 
     let host = p.introductions_at(0, Some(home.clone()));
-    Client::new(&p.url, &Machine::new("b").key).request_pairing("laptop", "Linux").unwrap();
+    Client::new(&p.url, &Machine::new("b").key)
+        .request_pairing("laptop", "Linux")
+        .unwrap();
     host.deliver(&p.requests(0));
     let waiting = stage(&host, OfferStage::Waiting);
     let locked = Arc::default();
-    join_locking(&p, "laptop", &waiting.code, Arc::clone(&locked)).join().unwrap().unwrap();
-    assert_eq!(*locked.lock().unwrap(), Some(true), "the reply carried the host's lock");
+    join_locking(&p, "laptop", &waiting.code, Arc::clone(&locked))
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        *locked.lock().unwrap(),
+        Some(true),
+        "the reply carried the host's lock"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

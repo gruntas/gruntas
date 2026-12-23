@@ -27,11 +27,11 @@
 //! with the model reading it, not as a command run with the person's
 //! words. The command refuses nothing for being in Codex.
 
-use super::synced::{keys, signed};
 use super::Ctx;
-use crate::output::problem::Problem;
+use super::synced::{keys, signed};
 use crate::output::Format;
-use gruntas_api::{fail, Error};
+use crate::output::problem::Problem;
+use gruntas_api::{Error, fail};
 use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, MAX_STEER_TEXT};
 use gruntas_client::lists::clean;
 use gruntas_client::protocol::{Attendance, Origin, OriginKind};
@@ -54,33 +54,86 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             .into());
     }
     if text.len() > MAX_STEER_TEXT {
-        return Err(fail("bad_arguments", format!("a request is at most {MAX_STEER_TEXT} bytes")));
+        return Err(fail(
+            "bad_arguments",
+            format!("a request is at most {MAX_STEER_TEXT} bytes"),
+        ));
     }
     let Some(session) = crate::mcp::enclosing_session(ctx.io.env) else {
-        return Err(Problem::new("unattended", "Gruntas takes requests only from a session a person is at")
-            .why("Type /gruntas <words> in Claude Code. On a terminal, the brief is one command away")
-            .fix("See the brief", "gruntas brief")
-            .into());
+        return Err(Problem::new(
+            "unattended",
+            "Gruntas takes requests only from a session a person is at",
+        )
+        .why("Type /gruntas <words> in Claude Code. On a terminal, the brief is one command away")
+        .fix("See the brief", "gruntas brief")
+        .into());
     };
     let sessions = gruntas_harness::log::sessions_dir(ctx.io.env)?;
-    if session.attendance == Some(Attendance::Unattended) || gruntas_harness::steer::unattended_here(&sessions, &session.session_id) {
-        return Err(fail("unattended", "Gruntas takes requests only from a session a person is at, and this one runs unattended"));
+    if session.attendance == Some(Attendance::Unattended)
+        || gruntas_harness::steer::unattended_here(&sessions, &session.session_id)
+    {
+        return Err(fail(
+            "unattended",
+            "Gruntas takes requests only from a session a person is at, and this one runs unattended",
+        ));
     }
-    let origin = Origin { role: None, kind: OriginKind::Agent, session_id: Some(session.session_id), device: crate::cli::this_machine(), attendance: session.attendance, via: None };
+    let origin = Origin {
+        role: None,
+        kind: OriginKind::Agent,
+        session_id: Some(session.session_id),
+        device: crate::cli::this_machine(),
+        attendance: session.attendance,
+        via: None,
+    };
 
     let k = keys(ctx)?;
     let api = signed(ctx, &k, "gruntas assistant ask")?;
     let person = api.user_id()?;
     let mut keeper = Keeper::new(k.device, None);
-    let reader = Reader { person: &person, keys: &k.user, chain: &k.chain };
-    if let Some(p) = keeper.refresh(&Registry(&api), &reader).into_iter().find(|p| !matches!(p, gruntas_harness::sync::records::Problem::Refused { kind: gruntas_client::assistant::RecordKind::Notebook, .. })) {
-        return Err(fail(&p.code(), format!("the assistant record could not be read: {p}")));
+    let reader = Reader {
+        person: &person,
+        keys: &k.user,
+        chain: &k.chain,
+    };
+    if let Some(p) = keeper
+        .refresh(&Registry(&api), &reader)
+        .into_iter()
+        .find(|p| {
+            !matches!(
+                p,
+                gruntas_harness::sync::records::Problem::Refused {
+                    kind: gruntas_client::assistant::RecordKind::Notebook,
+                    ..
+                }
+            )
+        })
+    {
+        return Err(fail(
+            &p.code(),
+            format!("the assistant record could not be read: {p}"),
+        ));
     }
     let Some(d) = keeper.assistant().and_then(|o| o.record.current().cloned()) else {
-        return Err(Problem::new("assistant_off", "The assistant is off").fix_elsewhere("Turn it on, on a terminal", "gruntas assistant on").into());
+        return Err(Problem::new("assistant_off", "The assistant is off")
+            .fix_elsewhere("Turn it on, on a terminal", "gruntas assistant on")
+            .into());
     };
-    let device = gruntas_client::e2e::DeviceId::parse(&d.device).ok_or_else(|| fail("bad_record", "the assistant record names no device id"))?;
-    let name = k.chain.devices().iter().find(|x| x.id() == device).map_or_else(|| format!("device {}", clean(&d.device.chars().take(8).collect::<String>())), |x| clean(&x.name));
+    let device = gruntas_client::e2e::DeviceId::parse(&d.device)
+        .ok_or_else(|| fail("bad_record", "the assistant record names no device id"))?;
+    let name = k
+        .chain
+        .devices()
+        .iter()
+        .find(|x| x.id() == device)
+        .map_or_else(
+            || {
+                format!(
+                    "device {}",
+                    clean(&d.device.chars().take(8).collect::<String>())
+                )
+            },
+            |x| clean(&x.name),
+        );
 
     // D15: an offline designated machine is said at once, nothing sent.
     let presences = match api.list_presences() {
@@ -88,20 +141,37 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         Err(e) if e.status == 404 => Vec::new(),
         Err(e) => return Err(e),
     };
-    if !presences.iter().any(|p| p.online && p.device.eq_ignore_ascii_case(&d.device)) {
-        return Err(fail("assistant_offline", format!("{name}, the assistant's machine, is offline, so nothing was sent: ask again once it is back")));
+    if !presences
+        .iter()
+        .any(|p| p.online && p.device.eq_ignore_ascii_case(&d.device))
+    {
+        return Err(fail(
+            "assistant_offline",
+            format!(
+                "{name}, the assistant's machine, is offline, so nothing was sent: ask again once it is back"
+            ),
+        ));
     }
 
     let a = super::synced::announcer(ctx, false)?;
     if ctx.format == Format::Human && ctx.io.err_tty {
-        let _ = writeln!(ctx.io.stderr, "gruntas: asked Gruntas on {name}. It answers when its run ends, within about 10 minutes…");
+        let _ = writeln!(
+            ctx.io.stderr,
+            "gruntas: asked Gruntas on {name}. It answers when its run ends, within about 10 minutes…"
+        );
     }
     let command = HostCommand::AssistantRequest(AssistantAsk { text, origin });
-    let answer = gruntas_harness::sync::god::ask(&a, &device, &name, &command, WAIT).map_err(|(code, why)| fail(&code, why))?;
+    let answer = gruntas_harness::sync::god::ask(&a, &device, &name, &command, WAIT)
+        .map_err(|(code, why)| fail(&code, why))?;
     let reply = match answer {
         HostAnswer::Reply(r) => r,
         HostAnswer::Refused { code, message } => return Err(fail(&clean(&code), clean(&message))),
-        _ => return Err(fail("bad_answer", format!("{name} answered the request as something else"))),
+        _ => {
+            return Err(fail(
+                "bad_answer",
+                format!("{name} answered the request as something else"),
+            ));
+        }
     };
     // Model-written, kept clean by the daemon; cleaned again here, line by line.
     let shown = reply.text.lines().map(clean).collect::<Vec<_>>().join("\n");

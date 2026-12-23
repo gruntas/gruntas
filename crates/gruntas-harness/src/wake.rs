@@ -20,7 +20,7 @@
 //! computed here from the subnet, never named by the command.
 
 use crate::features::Probe;
-use gruntas_client::presence::{self, WakeInterface, MAX_SUBNETS, MAX_WAKE};
+use gruntas_client::presence::{self, MAX_SUBNETS, MAX_WAKE, WakeInterface};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
@@ -70,12 +70,22 @@ impl<T: Net + Socket + Send + Sync> Wire for T {}
 /// Whether an interface of this name may be a LAN one: a plain name, and
 /// not one a container or a VM host makes (`mdns::virtual_bridge`).
 fn lan_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'@')) && !crate::sync::mdns::virtual_bridge(name)
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'@'))
+        && !crate::sync::mdns::virtual_bridge(name)
 }
 
 /// `a.b.c.d/n`: the network `ip` is in, if it is a subnet a LAN can be.
 fn network(ip: Ipv4Addr, bits: u8) -> Option<String> {
-    if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+    if ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
         return None;
     }
     let net = Ipv4Addr::from(u32::from(ip) & presence::prefix_mask(bits));
@@ -86,12 +96,22 @@ fn network(ip: Ipv4Addr, bits: u8) -> Option<String> {
 /// `Some(false)` when it cannot, or reads as off; none where the setting is
 /// not shown, which is what a user without root gets.
 fn wakes_on_magic(ethtool: &str) -> Option<bool> {
-    let value = |key: &str| ethtool.lines().find_map(|l| l.trim().strip_prefix(key)).map(str::trim);
+    let value = |key: &str| {
+        ethtool
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key))
+            .map(str::trim)
+    };
     const FLAGS: &str = "pumbagsfdo";
-    if value("Supports Wake-on:").filter(|v| !v.is_empty() && v.chars().all(|c| FLAGS.contains(c))).is_some_and(|v| !v.contains('g')) {
+    if value("Supports Wake-on:")
+        .filter(|v| !v.is_empty() && v.chars().all(|c| FLAGS.contains(c)))
+        .is_some_and(|v| !v.contains('g'))
+    {
         return Some(false);
     }
-    value("Wake-on:").filter(|v| !v.is_empty() && v.chars().all(|c| FLAGS.contains(c))).map(|v| v.contains('g'))
+    value("Wake-on:")
+        .filter(|v| !v.is_empty() && v.chars().all(|c| FLAGS.contains(c)))
+        .map(|v| v.contains('g'))
 }
 
 /// The LAN interfaces `net` shows: each one's name, its subnets (sorted)
@@ -103,7 +123,9 @@ fn interfaces(net: &dyn Net) -> Vec<(String, Vec<String>, bool)> {
     // An interface's subnets, in the order the OS lists them.
     let mut names: Vec<(String, Vec<String>)> = Vec::new();
     for (name, ip, bits) in net.addresses() {
-        let Some(subnet) = network(ip, bits).filter(|_| lan_name(&name)) else { continue };
+        let Some(subnet) = network(ip, bits).filter(|_| lan_name(&name)) else {
+            continue;
+        };
         match names.iter_mut().find(|(n, _)| *n == name) {
             Some((_, subnets)) => subnets.push(subnet),
             None => names.push((name, vec![subnet])),
@@ -112,7 +134,11 @@ fn interfaces(net: &dyn Net) -> Vec<(String, Vec<String>, bool)> {
     names
         .into_iter()
         .filter_map(|(name, mut subnets)| {
-            let wifi = if linux { net.hardware(&name) } else { (primary.as_deref() == Some(name.as_str())).then_some(false) }?;
+            let wifi = if linux {
+                net.hardware(&name)
+            } else {
+                (primary.as_deref() == Some(name.as_str())).then_some(false)
+            }?;
             subnets.sort();
             subnets.dedup();
             Some((name, subnets, wifi))
@@ -131,10 +157,21 @@ pub fn detect(net: &dyn Net) -> Lan {
                 lan.subnets.push(s.clone());
             }
         }
-        let Some(mac) = net.mac(&name).as_deref().and_then(presence::mac_bytes).map(presence::mac_text) else { continue };
+        let Some(mac) = net
+            .mac(&name)
+            .as_deref()
+            .and_then(presence::mac_bytes)
+            .map(presence::mac_text)
+        else {
+            continue;
+        };
         // Wi-Fi and non-Linux interfaces are never verified; a wired Linux
         // one is, where ethtool shows its Wake-on setting.
-        let on = if linux && !wifi { net.ethtool(&name).as_deref().and_then(wakes_on_magic) } else { None };
+        let on = if linux && !wifi {
+            net.ethtool(&name).as_deref().and_then(wakes_on_magic)
+        } else {
+            None
+        };
         if on == Some(false) {
             continue;
         }
@@ -147,7 +184,11 @@ pub fn detect(net: &dyn Net) -> Lan {
                     }
                 }
             }
-            None => lan.wake.push(WakeInterface { mac, subnets, verified: on == Some(true) }),
+            None => lan.wake.push(WakeInterface {
+                mac,
+                subnets,
+                verified: on == Some(true),
+            }),
         }
     }
     lan.wake.truncate(MAX_WAKE);
@@ -174,9 +215,16 @@ pub enum Refused {
 /// machine's address on it. Ok once either went.
 pub fn send(net: &dyn Net, socket: &dyn Socket, mac: [u8; 6], subnet: &str) -> Result<(), Refused> {
     let (network, bits) = presence::subnet_of(subnet).ok_or(Refused::NoSuchSubnet)?;
-    let from = net.addresses().into_iter().filter(|(name, _, _)| lan_name(name)).map(|(_, ip, _)| ip).find(|ip| u32::from(*ip) & presence::prefix_mask(bits) == u32::from(network)).ok_or(Refused::NoSuchSubnet)?;
+    let from = net
+        .addresses()
+        .into_iter()
+        .filter(|(name, _, _)| lan_name(name))
+        .map(|(_, ip, _)| ip)
+        .find(|ip| u32::from(*ip) & presence::prefix_mask(bits) == u32::from(network))
+        .ok_or(Refused::NoSuchSubnet)?;
     let packet = presence::magic_packet(mac);
-    let sent = [presence::broadcast_of(network, bits), Ipv4Addr::BROADCAST].map(|to| socket.broadcast(from, SocketAddrV4::new(to, PORT), &packet));
+    let sent = [presence::broadcast_of(network, bits), Ipv4Addr::BROADCAST]
+        .map(|to| socket.broadcast(from, SocketAddrV4::new(to, PORT), &packet));
     match sent {
         [Err(e), Err(_)] => Err(Refused::Failed(e.to_string())),
         _ => Ok(()),
@@ -204,7 +252,9 @@ pub struct System;
 
 impl System {
     fn sys(interface: &str, file: &str) -> Option<String> {
-        std::fs::read_to_string(format!("/sys/class/net/{interface}/{file}")).ok().map(|s| s.trim().to_string())
+        std::fs::read_to_string(format!("/sys/class/net/{interface}/{file}"))
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 }
 
@@ -218,7 +268,9 @@ impl Net for System {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|i| match i.addr {
-                if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some((i.name, v4.ip, u32::from(v4.netmask).count_ones() as u8)),
+                if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => {
+                    Some((i.name, v4.ip, u32::from(v4.netmask).count_ones() as u8))
+                }
                 _ => None,
             })
             .collect()
@@ -232,21 +284,30 @@ impl Net for System {
             return Some(mac);
         }
         let out = crate::features::System.run(&["ifconfig", interface])?;
-        out.lines().find_map(|l| l.trim().strip_prefix("ether ")).and_then(|r| r.split_whitespace().next()).map(str::to_string)
+        out.lines()
+            .find_map(|l| l.trim().strip_prefix("ether "))
+            .and_then(|r| r.split_whitespace().next())
+            .map(str::to_string)
     }
 
     fn hardware(&self, interface: &str) -> Option<bool> {
         let dir = std::path::PathBuf::from(format!("/sys/class/net/{interface}"));
-        dir.join("device").exists().then(|| dir.join("wireless").exists() || dir.join("phy80211").exists())
+        dir.join("device")
+            .exists()
+            .then(|| dir.join("wireless").exists() || dir.join("phy80211").exists())
     }
 
     fn ethtool(&self, interface: &str) -> Option<String> {
-        lan_name(interface).then(|| crate::features::System.run(&["ethtool", interface])).flatten()
+        lan_name(interface)
+            .then(|| crate::features::System.run(&["ethtool", interface]))
+            .flatten()
     }
 
     fn primary(&self) -> Option<String> {
         let out = crate::features::System.run(&["route", "-n", "get", "default"])?;
-        out.lines().find_map(|l| l.trim().strip_prefix("interface:")).map(|i| i.trim().to_string())
+        out.lines()
+            .find_map(|l| l.trim().strip_prefix("interface:"))
+            .map(|i| i.trim().to_string())
     }
 }
 
@@ -280,7 +341,14 @@ mod tests {
 
     impl Fake {
         fn linux(addresses: &[(&str, &str, u8)]) -> Fake {
-            Fake { os: "linux", addresses: addresses.iter().map(|(n, ip, b)| (n.to_string(), ip.parse().unwrap(), *b)).collect(), ..Default::default() }
+            Fake {
+                os: "linux",
+                addresses: addresses
+                    .iter()
+                    .map(|(n, ip, b)| (n.to_string(), ip.parse().unwrap(), *b))
+                    .collect(),
+                ..Default::default()
+            }
         }
     }
 
@@ -306,7 +374,12 @@ mod tests {
     }
 
     impl Socket for Fake {
-        fn broadcast(&self, from: Ipv4Addr, to: SocketAddrV4, packet: &[u8]) -> std::io::Result<()> {
+        fn broadcast(
+            &self,
+            from: Ipv4Addr,
+            to: SocketAddrV4,
+            packet: &[u8],
+        ) -> std::io::Result<()> {
             if self.fail {
                 return Err(std::io::Error::other("network is unreachable"));
             }
@@ -332,15 +405,48 @@ mod tests {
 
     #[test]
     fn fl23_a_linux_machine_lists_the_interfaces_that_can_wake_it_with_their_subnets() {
-        let mut m = Fake::linux(&[("lo", "127.0.0.1", 8), ("eno1", "192.168.1.20", 24), ("wlp2s0", "192.168.1.21", 24), ("docker0", "172.17.0.1", 16), ("tailscale0", "100.64.0.7", 10), ("enp3s0", "10.0.0.5", 8), ("eno9", "169.254.3.4", 16)]);
-        m.macs = HashMap::from([("eno1", "AA:BB:CC:00:00:01"), ("wlp2s0", "aa:bb:cc:00:00:02"), ("docker0", "02:42:00:00:00:03"), ("enp3s0", "aa:bb:cc:00:00:04"), ("eno9", "aa:bb:cc:00:00:09")]);
-        m.hardware = HashMap::from([("eno1", false), ("wlp2s0", true), ("enp3s0", false), ("eno9", false)]);
+        let mut m = Fake::linux(&[
+            ("lo", "127.0.0.1", 8),
+            ("eno1", "192.168.1.20", 24),
+            ("wlp2s0", "192.168.1.21", 24),
+            ("docker0", "172.17.0.1", 16),
+            ("tailscale0", "100.64.0.7", 10),
+            ("enp3s0", "10.0.0.5", 8),
+            ("eno9", "169.254.3.4", 16),
+        ]);
+        m.macs = HashMap::from([
+            ("eno1", "AA:BB:CC:00:00:01"),
+            ("wlp2s0", "aa:bb:cc:00:00:02"),
+            ("docker0", "02:42:00:00:00:03"),
+            ("enp3s0", "aa:bb:cc:00:00:04"),
+            ("eno9", "aa:bb:cc:00:00:09"),
+        ]);
+        m.hardware = HashMap::from([
+            ("eno1", false),
+            ("wlp2s0", true),
+            ("enp3s0", false),
+            ("eno9", false),
+        ]);
         m.ethtool = HashMap::from([("eno1", ON), ("enp3s0", OFF), ("eno9", NOT_SHOWN)]);
         let lan = detect(&m);
         // eno1 verified; the Wi-Fi one unverified; enp3s0 reads off, so it is
         // not listed; docker0 and the tailnet are no LAN; eno9 has only a
         // link-local address.
-        assert_eq!(lan.wake, [WakeInterface { mac: "aa:bb:cc:00:00:01".into(), subnets: vec!["192.168.1.0/24".into()], verified: true }, WakeInterface { mac: "aa:bb:cc:00:00:02".into(), subnets: vec!["192.168.1.0/24".into()], verified: false }]);
+        assert_eq!(
+            lan.wake,
+            [
+                WakeInterface {
+                    mac: "aa:bb:cc:00:00:01".into(),
+                    subnets: vec!["192.168.1.0/24".into()],
+                    verified: true
+                },
+                WakeInterface {
+                    mac: "aa:bb:cc:00:00:02".into(),
+                    subnets: vec!["192.168.1.0/24".into()],
+                    verified: false
+                }
+            ]
+        );
         assert_eq!(lan.subnets, ["192.168.1.0/24", "10.0.0.0/8"]);
     }
 
@@ -356,10 +462,26 @@ mod tests {
 
     #[test]
     fn fl23_elsewhere_only_the_primary_interface_is_listed_unverified() {
-        let mut m = Fake { os: "macos", addresses: vec![("en0".into(), "192.168.7.30".parse().unwrap(), 24), ("en1".into(), "10.1.1.2".parse().unwrap(), 24), ("utun3".into(), "100.64.1.1".parse().unwrap(), 32)], primary: Some("en0"), ..Default::default() };
+        let mut m = Fake {
+            os: "macos",
+            addresses: vec![
+                ("en0".into(), "192.168.7.30".parse().unwrap(), 24),
+                ("en1".into(), "10.1.1.2".parse().unwrap(), 24),
+                ("utun3".into(), "100.64.1.1".parse().unwrap(), 32),
+            ],
+            primary: Some("en0"),
+            ..Default::default()
+        };
         m.macs = HashMap::from([("en0", "f0:18:98:00:00:01"), ("en1", "f0:18:98:00:00:02")]);
         let lan = detect(&m);
-        assert_eq!(lan.wake, [WakeInterface { mac: "f0:18:98:00:00:01".into(), subnets: vec!["192.168.7.0/24".into()], verified: false }]);
+        assert_eq!(
+            lan.wake,
+            [WakeInterface {
+                mac: "f0:18:98:00:00:01".into(),
+                subnets: vec!["192.168.7.0/24".into()],
+                verified: false
+            }]
+        );
         assert_eq!(lan.subnets, ["192.168.7.0/24"]);
     }
 
@@ -382,16 +504,33 @@ mod tests {
         let sent = m.sent.borrow();
         assert_eq!(sent.len(), 2);
         // From its own address on the subnet, never a bridge's.
-        let to: Vec<SocketAddrV4> = sent.iter().map(|(from, to, _)| {
-            assert_eq!(*from, "192.168.1.20".parse::<Ipv4Addr>().unwrap());
-            *to
-        }).collect();
-        assert_eq!(to, ["192.168.1.255:9".parse().unwrap(), "255.255.255.255:9".parse().unwrap()]);
+        let to: Vec<SocketAddrV4> = sent
+            .iter()
+            .map(|(from, to, _)| {
+                assert_eq!(*from, "192.168.1.20".parse::<Ipv4Addr>().unwrap());
+                *to
+            })
+            .collect();
+        assert_eq!(
+            to,
+            [
+                "192.168.1.255:9".parse().unwrap(),
+                "255.255.255.255:9".parse().unwrap()
+            ]
+        );
         let packet = &sent[0].2;
         assert_eq!(packet.len(), 102);
         assert_eq!(packet[..6], [0xff; 6]);
-        assert!(packet[6..].chunks(6).all(|c| c == [0xaa, 0xbb, 0xcc, 0x00, 0x11, 0x22]));
-        assert_eq!(packet.chunks(6).count(), 17, "6 × FF, then 16 × the address");
+        assert!(
+            packet[6..]
+                .chunks(6)
+                .all(|c| c == [0xaa, 0xbb, 0xcc, 0x00, 0x11, 0x22])
+        );
+        assert_eq!(
+            packet.chunks(6).count(),
+            17,
+            "6 × FF, then 16 × the address"
+        );
     }
 
     #[test]
@@ -400,10 +539,22 @@ mod tests {
         let mac = [0xaa, 0xbb, 0xcc, 0, 0, 1];
         assert_eq!(send(&m, &m, mac, "10.0.0.0/8"), Err(Refused::NoSuchSubnet));
         // Not a network address, and no LAN-sized prefix: nothing is sent.
-        assert_eq!(send(&m, &m, mac, "192.168.1.7/24"), Err(Refused::NoSuchSubnet));
-        assert_eq!(send(&m, &m, mac, "192.168.1.0/31"), Err(Refused::NoSuchSubnet));
+        assert_eq!(
+            send(&m, &m, mac, "192.168.1.7/24"),
+            Err(Refused::NoSuchSubnet)
+        );
+        assert_eq!(
+            send(&m, &m, mac, "192.168.1.0/31"),
+            Err(Refused::NoSuchSubnet)
+        );
         assert!(m.sent.borrow().is_empty());
-        let failing = Fake { fail: true, ..Fake::linux(&[("eno1", "192.168.1.20", 24)]) };
-        assert_eq!(send(&failing, &failing, mac, "192.168.1.0/24"), Err(Refused::Failed("network is unreachable".into())));
+        let failing = Fake {
+            fail: true,
+            ..Fake::linux(&[("eno1", "192.168.1.20", 24)])
+        };
+        assert_eq!(
+            send(&failing, &failing, mac, "192.168.1.0/24"),
+            Err(Refused::Failed("network is unreachable".into()))
+        );
     }
 }

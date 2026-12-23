@@ -12,11 +12,13 @@
 use gruntas_client::direction::fake::FakeCheck;
 use gruntas_client::direction::pi_gate::{self, GateMessage, Verdict};
 use gruntas_client::direction::{Profile, StartedBy};
-use gruntas_harness::engine::{Engine, EngineError, EngineEvent, HistoryItem, Steer, Steers, TurnContext, TurnEnd};
+use gruntas_harness::engine::{
+    Engine, EngineError, EngineEvent, HistoryItem, Steer, Steers, TurnContext, TurnEnd,
+};
 use gruntas_harness::pi::gate::GateSocket;
 use gruntas_harness::pi::{self, Confine, Launch, Launched, PiConfig, PiEngine, Setup};
 use gruntas_harness::protocol::{BudgetLimits, Item, ModelRef, PermissionMode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,7 +39,9 @@ impl World {
         for d in ["session", "repo", "gates", "home/.secret", "run"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        World { root: root.canonicalize().unwrap() }
+        World {
+            root: root.canonicalize().unwrap(),
+        }
     }
 
     fn session_dir(&self) -> PathBuf {
@@ -54,7 +58,11 @@ impl World {
             extension: extension.to_path_buf(),
             gates: self.root.join("gates"),
             runtime: self.root.join("run"),
-            confine: Confine { home: Some(self.root.join("home")), secrets: vec![self.root.join("home/.secret")], ..Confine::default() },
+            confine: Confine {
+                home: Some(self.root.join("home")),
+                secrets: vec![self.root.join("home/.secret")],
+                ..Confine::default()
+            },
             enforcer: fake_sandbox,
             check: Arc::new(FakeCheck::new(Some(Verdict::Allow))),
             proof_within: Duration::from_secs(20),
@@ -74,7 +82,11 @@ fn fake_sandbox() -> Result<PathBuf, String> {
 }
 
 fn setup(profile: Profile, trusted: bool) -> Setup {
-    Setup { profile, started_by: StartedBy::Terminal, trusted }
+    Setup {
+        profile,
+        started_by: StartedBy::Terminal,
+        trusted,
+    }
 }
 
 /// One turn's context, its stop switch and its steering queue.
@@ -84,15 +96,32 @@ struct Turn {
     steers: Steers,
 }
 
-fn turn(w: &World, n: u32, prompt: &str, model: &str, backend_session: Option<String>, env: Vec<(String, String)>) -> Turn {
+fn turn(
+    w: &World,
+    n: u32,
+    prompt: &str,
+    model: &str,
+    backend_session: Option<String>,
+    env: Vec<(String, String)>,
+) -> Turn {
     let (stop, cancel) = watch::channel(false);
     let steers = Steers::default();
     let session_id = "0190f3c2-0000-7000-8000-00000000d107";
     let ctx = TurnContext {
         session_id: session_id.into(),
         turn_id: format!("t{n}"),
-        model: ModelRef { instance: "claude:work".into(), model: model.into() },
-        history: vec![HistoryItem { item: Item::UserText { text: prompt.into(), images: vec![], origin: None }, response: None }],
+        model: ModelRef {
+            instance: "claude:work".into(),
+            model: model.into(),
+        },
+        history: vec![HistoryItem {
+            item: Item::UserText {
+                text: prompt.into(),
+                images: vec![],
+                origin: None,
+            },
+            response: None,
+        }],
         cwd: w.cwd(),
         env,
         fence: None,
@@ -105,7 +134,15 @@ fn turn(w: &World, n: u32, prompt: &str, model: &str, backend_session: Option<St
         cancel,
         steers: steers.clone(),
         backend_session,
-        budget: gruntas_harness::budget::Budget::new(BudgetLimits::default(), session_id, &w.root, Arc::new(|_: &str, _: &str, _: &_| None), "anthropic", model, &[]),
+        budget: gruntas_harness::budget::Budget::new(
+            BudgetLimits::default(),
+            session_id,
+            &w.root,
+            Arc::new(|_: &str, _: &str, _: &_| None),
+            "anthropic",
+            model,
+            &[],
+        ),
         evidence: None,
         gate: gruntas_harness::permissions::Gate::modes_only(&w.cwd(), PermissionMode::Default),
         compat: Arc::new(gruntas_harness::compat::Compat::default()),
@@ -117,7 +154,11 @@ fn turn(w: &World, n: u32, prompt: &str, model: &str, backend_session: Option<St
 
 /// Runs `t` on `engine`, doing `during` while it runs: its end and every
 /// event it reported.
-async fn run<F: std::future::Future<Output = ()>>(engine: &PiEngine, t: Turn, during: impl FnOnce(watch::Sender<bool>, Steers) -> F) -> (Result<TurnEnd, EngineError>, Vec<EngineEvent>, Steers) {
+async fn run<F: std::future::Future<Output = ()>>(
+    engine: &PiEngine,
+    t: Turn,
+    during: impl FnOnce(watch::Sender<bool>, Steers) -> F,
+) -> (Result<TurnEnd, EngineError>, Vec<EngineEvent>, Steers) {
     let (tx, mut rx) = mpsc::channel(4096);
     let steers = t.steers.clone();
     let side = during(t.stop.clone(), t.steers.clone());
@@ -132,8 +173,14 @@ async fn run<F: std::future::Future<Output = ()>>(engine: &PiEngine, t: Turn, du
 fn texts(evs: &[EngineEvent]) -> Vec<String> {
     evs.iter()
         .filter_map(|e| match e {
-            EngineEvent::ItemCompleted { item: Item::AssistantText { text }, .. } => Some(format!("assistant: {text}")),
-            EngineEvent::ItemCompleted { item: Item::UserText { text, .. }, .. } => Some(format!("user: {text}")),
+            EngineEvent::ItemCompleted {
+                item: Item::AssistantText { text },
+                ..
+            } => Some(format!("assistant: {text}")),
+            EngineEvent::ItemCompleted {
+                item: Item::UserText { text, .. },
+                ..
+            } => Some(format!("user: {text}")),
             _ => None,
         })
         .collect()
@@ -202,15 +249,34 @@ struct FakePi {
 
 impl FakePi {
     fn new(gate: GateSays) -> FakePi {
-        FakePi { gate, hold_steers: false, wedged: false, seen: Arc::default(), drop_gate: Arc::default() }
+        FakePi {
+            gate,
+            hold_steers: false,
+            wedged: false,
+            seen: Arc::default(),
+            drop_gate: Arc::default(),
+        }
     }
 
     fn commands(&self) -> Vec<String> {
-        self.seen.lock().unwrap().commands.iter().map(|c| c["type"].as_str().unwrap_or_default().to_string()).collect()
+        self.seen
+            .lock()
+            .unwrap()
+            .commands
+            .iter()
+            .map(|c| c["type"].as_str().unwrap_or_default().to_string())
+            .collect()
     }
 
     fn sent(&self, kind: &str) -> Vec<String> {
-        self.seen.lock().unwrap().commands.iter().filter(|c| c["type"] == kind).map(|c| c["message"].as_str().unwrap_or_default().to_string()).collect()
+        self.seen
+            .lock()
+            .unwrap()
+            .commands
+            .iter()
+            .filter(|c| c["type"] == kind)
+            .map(|c| c["message"].as_str().unwrap_or_default().to_string())
+            .collect()
     }
 
     fn launches(&self) -> Vec<Started> {
@@ -219,34 +285,66 @@ impl FakePi {
 }
 
 impl Launch for FakePi {
-    fn launch<'a>(&'a self, args: Vec<String>, env: Vec<(String, String)>, _remove: Vec<String>, _cwd: &'a Path) -> gruntas_harness::engine::BoxFuture<'a, Result<Launched, EngineError>> {
+    fn launch<'a>(
+        &'a self,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        _remove: Vec<String>,
+        _cwd: &'a Path,
+    ) -> gruntas_harness::engine::BoxFuture<'a, Result<Launched, EngineError>> {
         Box::pin(async move {
-            self.seen.lock().unwrap().launches.push((args.clone(), env.clone()));
+            self.seen
+                .lock()
+                .unwrap()
+                .launches
+                .push((args.clone(), env.clone()));
             let (ours, theirs) = tokio::io::duplex(1 << 20);
             let (r, w) = tokio::io::split(ours);
             tokio::spawn(fake_pi(self.clone(), args, env, theirs));
-            Ok(Launched { stdin: Box::new(w), stdout: Box::new(r), child: None })
+            Ok(Launched {
+                stdin: Box::new(w),
+                stdout: Box::new(r),
+                child: None,
+            })
         })
     }
 }
 
 fn arg(args: &[String], k: &str) -> Option<String> {
-    args.iter().position(|a| a == k).map(|i| args[i + 1].clone())
+    args.iter()
+        .position(|a| a == k)
+        .map(|i| args[i + 1].clone())
 }
 
 /// pi 1.10 in RPC mode, as far as the engine drives it.
-async fn fake_pi(me: FakePi, args: Vec<String>, env: Vec<(String, String)>, io: tokio::io::DuplexStream) {
-    let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+async fn fake_pi(
+    me: FakePi,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    io: tokio::io::DuplexStream,
+) {
+    let var = |k: &str| {
+        env.iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
     // The gate, as it loads: one connection, held for pi's life.
     let _gate = match &me.gate {
         GateSays::Nothing => None,
         says => {
             let first = match says {
                 GateSays::First(m) => m.clone(),
-                _ => GateMessage::Loaded { nonce: var(pi_gate::NONCE_ENV) },
+                _ => GateMessage::Loaded {
+                    nonce: var(pi_gate::NONCE_ENV),
+                },
             };
-            let mut s = tokio::net::UnixStream::connect(var(pi_gate::SOCKET_ENV)).await.unwrap();
-            s.write_all(format!("{}\n", serde_json::to_string(&first).unwrap()).as_bytes()).await.unwrap();
+            let mut s = tokio::net::UnixStream::connect(var(pi_gate::SOCKET_ENV))
+                .await
+                .unwrap();
+            s.write_all(format!("{}\n", serde_json::to_string(&first).unwrap()).as_bytes())
+                .await
+                .unwrap();
             // Held for pi's life, unless the test drops it.
             let drop_gate = me.drop_gate.clone();
             Some(tokio::spawn(async move {
@@ -262,7 +360,13 @@ async fn fake_pi(me: FakePi, args: Vec<String>, env: Vec<(String, String)>, io: 
     };
     let (r, mut w) = tokio::io::split(io);
     let mut lines = BufReader::new(r).lines();
-    let mut pi = FakeRun { me, file, queued: Vec::new(), running: false, settling: false };
+    let mut pi = FakeRun {
+        me,
+        file,
+        queued: Vec::new(),
+        running: false,
+        settling: false,
+    };
     while let Ok(Some(line)) = lines.next_line().await {
         let c: Value = serde_json::from_str(&line).unwrap();
         pi.me.seen.lock().unwrap().commands.push(c.clone());
@@ -308,7 +412,10 @@ impl FakeRun {
         let ok = |command: &str, data: Value| json!({"id": id, "type": "response", "command": command, "success": true, "data": data});
         let text = c["message"].as_str().unwrap_or_default().to_string();
         match c["type"].as_str().unwrap() {
-            "get_state" => vec![ok("get_state", json!({"sessionFile": self.file.display().to_string(), "sessionId": "fake"}))],
+            "get_state" => vec![ok(
+                "get_state",
+                json!({"sessionFile": self.file.display().to_string(), "sessionId": "fake"}),
+            )],
             // pi runs a prompt starting with `/` as an extension command.
             "prompt" if text.starts_with('/') => {
                 self.me.seen.lock().unwrap().ran_commands.push(text);
@@ -319,7 +426,15 @@ impl FakeRun {
                 vec![ok("prompt", json!({"disposition": "queued"}))]
             }
             "prompt" if text.contains("hit the limit") => {
-                std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(&self.file).unwrap(), format!("{text}\n").as_bytes()).unwrap();
+                std::io::Write::write_all(
+                    &mut std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&self.file)
+                        .unwrap(),
+                    format!("{text}\n").as_bytes(),
+                )
+                .unwrap();
                 vec![
                     ok("prompt", json!({"disposition": "started"})),
                     json!({"type": "agent_start"}),
@@ -328,11 +443,27 @@ impl FakeRun {
                     json!({"type": "agent_settled", "aborted": false}),
                 ]
             }
-            "prompt" if text.contains("handled") => vec![ok("prompt", json!({"disposition": "handled"}))],
-            "prompt" if text.contains("refused") => vec![json!({"id": id, "type": "response", "command": "prompt", "success": false, "error": "no model"})],
+            "prompt" if text.contains("handled") => {
+                vec![ok("prompt", json!({"disposition": "handled"}))]
+            }
+            "prompt" if text.contains("refused") => vec![
+                json!({"id": id, "type": "response", "command": "prompt", "success": false, "error": "no model"}),
+            ],
             "prompt" => {
-                std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(&self.file).unwrap(), format!("{text}\n").as_bytes()).unwrap();
-                let mut out = vec![ok("prompt", json!({"disposition": "started"})), json!({"type": "agent_start"}), user(&text)];
+                std::io::Write::write_all(
+                    &mut std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&self.file)
+                        .unwrap(),
+                    format!("{text}\n").as_bytes(),
+                )
+                .unwrap();
+                let mut out = vec![
+                    ok("prompt", json!({"disposition": "started"})),
+                    json!({"type": "agent_start"}),
+                    user(&text),
+                ];
                 if text.contains("wait") {
                     self.running = true;
                 } else if text.contains("late") {
@@ -359,15 +490,22 @@ impl FakeRun {
                 out.extend(answer(format!("took: {text}")));
                 out
             }
-            "clear_queue" => vec![ok("clear_queue", json!({"steering": std::mem::take(&mut self.queued), "followUp": []}))],
-            "abort" if self.me.wedged => vec![json!({"id": id, "type": "response", "command": "abort", "success": true})],
+            "clear_queue" => vec![ok(
+                "clear_queue",
+                json!({"steering": std::mem::take(&mut self.queued), "followUp": []}),
+            )],
+            "abort" if self.me.wedged => {
+                vec![json!({"id": id, "type": "response", "command": "abort", "success": true})]
+            }
             "abort" => {
                 let mut out = Vec::new();
                 if std::mem::take(&mut self.running) {
                     out.push(json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "partial"}], "stopReason": "aborted"}}));
                     out.push(json!({"type": "agent_settled", "aborted": true}));
                 }
-                out.push(json!({"id": id, "type": "response", "command": "abort", "success": true}));
+                out.push(
+                    json!({"id": id, "type": "response", "command": "abort", "success": true}),
+                );
                 out
             }
             other => panic!("the fake pi was sent {other}"),
@@ -380,7 +518,10 @@ fn trusted() -> Setup {
 }
 
 fn engine(w: &World, fake: &FakePi, setup: Setup) -> PiEngine {
-    PiEngine::new(w.config(setup, Path::new("/carried/gruntas.js")), Arc::new(fake.clone()))
+    PiEngine::new(
+        w.config(setup, Path::new("/carried/gruntas.js")),
+        Arc::new(fake.clone()),
+    )
 }
 
 // ---- fake RPC ----
@@ -392,15 +533,28 @@ async fn one_turn() {
     let w = World::new("one");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    let (end, evs, _) = run(&e, turn(&w, 1, "fix the login test", "claude-opus-5-5", None, vec![]), nothing).await;
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 1, "fix the login test", "claude-opus-5-5", None, vec![]),
+        nothing,
+    )
+    .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     assert_eq!(texts(&evs), ["assistant: echo: fix the login test"]);
     assert_eq!(fake.commands(), ["get_state", "prompt"]);
     let file = backend_session(&evs).expect("pi's session file is the backend session");
-    assert!(Path::new(&file).starts_with(w.session_dir().join("pi")), "pi's session lives under gruntas: {file}");
-    assert!(evs.iter().any(|e| matches!(e, EngineEvent::ResponseCompleted { usage, .. } if usage.input_tokens == 4)));
+    assert!(
+        Path::new(&file).starts_with(w.session_dir().join("pi")),
+        "pi's session lives under gruntas: {file}"
+    );
+    assert!(evs.iter().any(
+        |e| matches!(e, EngineEvent::ResponseCompleted { usage, .. } if usage.input_tokens == 4)
+    ));
     let (args, env) = &fake.launches()[0];
-    assert_eq!(arg(args, "--model").as_deref(), Some("gruntas/claude-opus-5-5"));
+    assert_eq!(
+        arg(args, "--model").as_deref(),
+        Some("gruntas/claude-opus-5-5")
+    );
     assert_eq!(arg(args, "--mode").as_deref(), Some("rpc"));
     assert!(env.contains(&("GRUNTAS_PI_ACCOUNT".into(), "claude:work".into())));
 }
@@ -414,7 +568,12 @@ async fn two_turns_on_one_pi() {
     let (end, evs, _) = run(&e, turn(&w, 1, "first", "m", None, vec![]), nothing).await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     let file = backend_session(&evs);
-    let (end, evs, _) = run(&e, turn(&w, 2, "second", "m", file.clone(), vec![]), nothing).await;
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 2, "second", "m", file.clone(), vec![]),
+        nothing,
+    )
+    .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     assert_eq!(texts(&evs), ["assistant: echo: second"]);
     assert_eq!(fake.launches().len(), 1, "kept between turns");
@@ -428,9 +587,17 @@ async fn a_slash_sentence_is_not_run() {
     let w = World::new("slash");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    let (end, evs, _) = run(&e, turn(&w, 1, "/review the auth module", "m", None, vec![]), nothing).await;
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 1, "/review the auth module", "m", None, vec![]),
+        nothing,
+    )
+    .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
-    assert!(fake.seen.lock().unwrap().ran_commands.is_empty(), "no command ran");
+    assert!(
+        fake.seen.lock().unwrap().ran_commands.is_empty(),
+        "no command ran"
+    );
     assert_eq!(fake.sent("prompt"), [" /review the auth module"]);
     assert_eq!(texts(&evs), ["assistant: echo:  /review the auth module"]);
 }
@@ -442,14 +609,30 @@ async fn a_message_steers_a_running_turn() {
     let w = World::new("steer");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    let (end, evs, _) = run(&e, turn(&w, 1, "wait for me", "m", None, vec![]), |_, steers| async move {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        steers.push(Steer::from("/also check the logout path")).unwrap();
-    })
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 1, "wait for me", "m", None, vec![]),
+        |_, steers| async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            steers
+                .push(Steer::from("/also check the logout path"))
+                .unwrap();
+        },
+    )
     .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
-    assert_eq!(fake.sent("steer"), [" /also check the logout path"], "a steer is text too");
-    assert_eq!(texts(&evs), ["user: /also check the logout path", "assistant: took:  /also check the logout path"]);
+    assert_eq!(
+        fake.sent("steer"),
+        [" /also check the logout path"],
+        "a steer is text too"
+    );
+    assert_eq!(
+        texts(&evs),
+        [
+            "user: /also check the logout path",
+            "assistant: took:  /also check the logout path"
+        ]
+    );
     assert_eq!(fake.commands(), ["get_state", "prompt", "steer"]);
 }
 
@@ -460,14 +643,28 @@ async fn a_steer_sent_as_pi_settles_is_not_lost() {
     let w = World::new("late");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    let (end, evs, _) = run(&e, turn(&w, 1, "late", "m", None, vec![]), |_, steers| async move {
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        steers.push(Steer::from("one more thing")).unwrap();
-    })
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 1, "late", "m", None, vec![]),
+        |_, steers| async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            steers.push(Steer::from("one more thing")).unwrap();
+        },
+    )
     .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
-    assert_eq!(fake.commands(), ["get_state", "prompt", "steer", "clear_queue", "prompt"]);
-    assert_eq!(texts(&evs), ["assistant: echo: late", "user: one more thing", "assistant: echo: one more thing"]);
+    assert_eq!(
+        fake.commands(),
+        ["get_state", "prompt", "steer", "clear_queue", "prompt"]
+    );
+    assert_eq!(
+        texts(&evs),
+        [
+            "assistant: echo: late",
+            "user: one more thing",
+            "assistant: echo: one more thing"
+        ]
+    );
 }
 
 /// R-DIR-8: a stop is `clear_queue` then `abort`, and keeps the work: the
@@ -480,20 +677,45 @@ async fn a_stop_clears_the_queue_then_aborts_and_keeps_the_work() {
     fake.hold_steers = true;
     let e = engine(&w, &fake, trusted());
     let seen = fake.clone();
-    let (end, evs, steers) = run(&e, turn(&w, 1, "wait, then build it", "m", None, vec![]), |stop, steers| async move {
-        until(|| seen.commands().contains(&"prompt".to_string())).await;
-        steers.push(Steer::from("and the docs")).unwrap();
-        // The stop only once pi has the steer: the order is the engine's.
-        until(|| seen.commands().contains(&"steer".to_string())).await;
-        stop.send_replace(true);
-    })
+    let (end, evs, steers) = run(
+        &e,
+        turn(&w, 1, "wait, then build it", "m", None, vec![]),
+        |stop, steers| async move {
+            until(|| seen.commands().contains(&"prompt".to_string())).await;
+            steers.push(Steer::from("and the docs")).unwrap();
+            // The stop only once pi has the steer: the order is the engine's.
+            until(|| seen.commands().contains(&"steer".to_string())).await;
+            stop.send_replace(true);
+        },
+    )
     .await;
     assert_eq!(end.unwrap(), TurnEnd::Interrupted);
-    assert_eq!(fake.commands(), ["get_state", "prompt", "steer", "clear_queue", "abort"]);
-    assert_eq!(steers.take().into_iter().map(|s| s.text).collect::<Vec<_>>(), ["and the docs"], "the undelivered steer is back in gruntas's queue");
+    assert_eq!(
+        fake.commands(),
+        ["get_state", "prompt", "steer", "clear_queue", "abort"]
+    );
+    assert_eq!(
+        steers
+            .take()
+            .into_iter()
+            .map(|s| s.text)
+            .collect::<Vec<_>>(),
+        ["and the docs"],
+        "the undelivered steer is back in gruntas's queue"
+    );
     let file = backend_session(&evs).unwrap();
-    assert!(std::fs::read_to_string(&file).unwrap().contains("wait, then build it"), "the session is kept");
-    let (end, evs, _) = run(&e, turn(&w, 2, "carry on", "m", Some(file), vec![]), nothing).await;
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("wait, then build it"),
+        "the session is kept"
+    );
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 2, "carry on", "m", Some(file), vec![]),
+        nothing,
+    )
+    .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     assert_eq!(texts(&evs), ["assistant: echo: carry on"]);
     assert_eq!(fake.launches().len(), 1, "the same pi");
@@ -507,18 +729,35 @@ async fn a_session_resumes_after_a_daemon_restart() {
     let fake = FakePi::new(GateSays::Proof);
     let file = {
         let e = engine(&w, &fake, trusted());
-        let (end, evs, _) = run(&e, turn(&w, 1, "remember the kiwi", "m", None, vec![]), nothing).await;
+        let (end, evs, _) = run(
+            &e,
+            turn(&w, 1, "remember the kiwi", "m", None, vec![]),
+            nothing,
+        )
+        .await;
         end.unwrap();
         e.shutdown().await;
         backend_session(&evs).unwrap()
     };
     let after = FakePi::new(GateSays::Proof);
     let e = engine(&w, &after, trusted());
-    let (end, _, _) = run(&e, turn(&w, 2, "which fruit?", "m", Some(file.clone()), vec![]), nothing).await;
+    let (end, _, _) = run(
+        &e,
+        turn(&w, 2, "which fruit?", "m", Some(file.clone()), vec![]),
+        nothing,
+    )
+    .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     let (args, _) = &after.launches()[0];
-    assert_eq!(arg(args, "--session").as_deref(), Some(file.as_str()), "{args:?}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "remember the kiwi\nwhich fruit?\n");
+    assert_eq!(
+        arg(args, "--session").as_deref(),
+        Some(file.as_str()),
+        "{args:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "remember the kiwi\nwhich fruit?\n"
+    );
 }
 
 /// R-DIR-8: an idle continue keeps the session's profile and account: the
@@ -532,29 +771,51 @@ async fn an_idle_continue_keeps_its_profile_and_account() {
         let e = engine(&w, &fake, setup);
         let (_, evs, _) = run(&e, turn(&w, 1, "one", "m", None, vec![]), nothing).await;
         let file = backend_session(&evs);
-        run(&e, turn(&w, 2, "two", "m", file.clone(), vec![]), nothing).await.0.unwrap();
+        run(&e, turn(&w, 2, "two", "m", file.clone(), vec![]), nothing)
+            .await
+            .0
+            .unwrap();
         // A stopped turn, then an idle continue: still the same pi.
-        let (end, _, _) = run(&e, turn(&w, 3, "wait", "m", file.clone(), vec![]), |stop, _| async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            stop.send_replace(true);
-        })
+        let (end, _, _) = run(
+            &e,
+            turn(&w, 3, "wait", "m", file.clone(), vec![]),
+            |stop, _| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stop.send_replace(true);
+            },
+        )
         .await;
         assert_eq!(end.unwrap(), TurnEnd::Interrupted);
-        run(&e, turn(&w, 4, "after", "m", file.clone(), vec![]), nothing).await.0.unwrap();
+        run(&e, turn(&w, 4, "after", "m", file.clone(), vec![]), nothing)
+            .await
+            .0
+            .unwrap();
         let launches = fake.launches();
         assert_eq!(launches.len(), 1, "{setup:?}: one pi across idle continues");
-        let flags = |a: &[String]| a.iter().filter(|x| x.starts_with("--") && *x != "--session").cloned().collect::<Vec<_>>();
+        let flags = |a: &[String]| {
+            a.iter()
+                .filter(|x| x.starts_with("--") && *x != "--session")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         let (first, env) = &launches[0];
-        assert_eq!(first.contains(&"--approve".to_string()), setup.project_extensions());
+        assert_eq!(
+            first.contains(&"--approve".to_string()),
+            setup.project_extensions()
+        );
         // A second engine for the session, as after a restart: the same
         // flags, account and model.
         let again = FakePi::new(GateSays::Proof);
         let e2 = engine(&w, &again, setup);
-        run(&e2, turn(&w, 5, "five", "m", file, vec![]), nothing).await.0.unwrap();
+        run(&e2, turn(&w, 5, "five", "m", file, vec![]), nothing)
+            .await
+            .0
+            .unwrap();
         let (second, env2) = &again.launches()[0];
         assert_eq!(flags(first), flags(second), "{setup:?}");
         assert_eq!(arg(first, "--model"), arg(second, "--model"));
-        let account = |env: &[(String, String)]| env.iter().find(|(k, _)| k == "GRUNTAS_PI_ACCOUNT").cloned();
+        let account =
+            |env: &[(String, String)]| env.iter().find(|(k, _)| k == "GRUNTAS_PI_ACCOUNT").cloned();
         assert_eq!(account(env), account(env2));
     }
 }
@@ -573,10 +834,21 @@ async fn an_untrusted_clone_and_a_chat_start_load_no_project_extension() {
     ] {
         let fake = FakePi::new(GateSays::Proof);
         let e = engine(&w, &fake, setup);
-        run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap();
+        run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing)
+            .await
+            .0
+            .unwrap();
         let (args, _) = &fake.launches()[0];
-        assert_eq!(args.contains(&"--approve".to_string()), loads, "{setup:?}: {args:?}");
-        assert_eq!(args.contains(&"--no-approve".to_string()), !loads, "{setup:?}: {args:?}");
+        assert_eq!(
+            args.contains(&"--approve".to_string()),
+            loads,
+            "{setup:?}: {args:?}"
+        );
+        assert_eq!(
+            args.contains(&"--no-approve".to_string()),
+            !loads,
+            "{setup:?}: {args:?}"
+        );
     }
 }
 
@@ -584,16 +856,30 @@ async fn an_untrusted_clone_and_a_chat_start_load_no_project_extension() {
 #[tokio::test]
 async fn with_no_gate_proof_there_is_no_first_prompt() {
     let w = World::new("noproof");
-    for says in [GateSays::Nothing, GateSays::First(GateMessage::Loaded { nonce: "not-the-nonce".into() })] {
+    for says in [
+        GateSays::Nothing,
+        GateSays::First(GateMessage::Loaded {
+            nonce: "not-the-nonce".into(),
+        }),
+    ] {
         let fake = FakePi::new(says);
         let mut cfg = w.config(trusted(), Path::new("/carried/gruntas.js"));
         cfg.proof_within = Duration::from_millis(500);
         let e = PiEngine::new(cfg, Arc::new(fake.clone()));
-        let (end, _, _) = run(&e, turn(&w, 1, "rm -rf the world", "m", None, vec![]), nothing).await;
+        let (end, _, _) = run(
+            &e,
+            turn(&w, 1, "rm -rf the world", "m", None, vec![]),
+            nothing,
+        )
+        .await;
         let err = end.unwrap_err();
         assert_eq!(err.code, "pi_gate_unproven");
         assert_eq!(err.message.lines().count(), 1);
-        assert!(fake.commands().is_empty(), "nothing at all was sent: {:?}", fake.commands());
+        assert!(
+            fake.commands().is_empty(),
+            "nothing at all was sent: {:?}",
+            fake.commands()
+        );
     }
 }
 
@@ -610,11 +896,15 @@ async fn a_version_outside_the_range_is_refused_with_one_line() {
         assert_eq!(r.is_ok(), ok, "{said}: {r:?}");
         if let Err(e) = r {
             assert_eq!(e.code, "pi_version");
-            assert_eq!(e.message, format!("pi {said} is not a version gruntas runs (1.10.0 up to 1.11): install pi 1.10"));
+            assert_eq!(
+                e.message,
+                format!(
+                    "pi {said} is not a version gruntas runs (1.10.0 up to 1.11): install pi 1.10"
+                )
+            );
         }
     }
 }
-
 
 /// The host's rollover (R-INST-7) on pi: a limit pi's model hits is one
 /// the host reads as a limit, and the next turn, on the account the host
@@ -628,7 +918,10 @@ async fn a_limit_rolls_over_to_a_new_account_on_the_same_session() {
     let (end, evs, _) = run(&e, turn(&w, 1, "hit the limit", "m", None, vec![]), nothing).await;
     let err = end.unwrap_err();
     assert!(err.limited(), "{err:?}");
-    assert_eq!((err.code.as_str(), err.resets_at_ms), ("usage_limit", Some(1_766_150_000_000)));
+    assert_eq!(
+        (err.code.as_str(), err.resets_at_ms),
+        ("usage_limit", Some(1_766_150_000_000))
+    );
     let file = backend_session(&evs).unwrap();
     // The host keeps a backend session for each account: the new one has
     // none, and the engine carries its own.
@@ -638,10 +931,23 @@ async fn a_limit_rolls_over_to_a_new_account_on_the_same_session() {
     assert_eq!(end.unwrap(), TurnEnd::Completed);
     let launches = fake.launches();
     assert_eq!(launches.len(), 2, "pi started again on the new account");
-    assert_eq!(var(&launches[0].1, "GRUNTAS_PI_ACCOUNT").as_deref(), Some("claude:work"));
-    assert_eq!(var(&launches[1].1, "GRUNTAS_PI_ACCOUNT").as_deref(), Some("claude:other"));
-    assert_eq!(arg(&launches[1].0, "--session").as_deref(), Some(file.as_str()), "the same session file");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hit the limit\ncarry on\n");
+    assert_eq!(
+        var(&launches[0].1, "GRUNTAS_PI_ACCOUNT").as_deref(),
+        Some("claude:work")
+    );
+    assert_eq!(
+        var(&launches[1].1, "GRUNTAS_PI_ACCOUNT").as_deref(),
+        Some("claude:other")
+    );
+    assert_eq!(
+        arg(&launches[1].0, "--session").as_deref(),
+        Some(file.as_str()),
+        "the same session file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "hit the limit\ncarry on\n"
+    );
     // A kept pi on the same account is not started again.
     let mut t = turn(&w, 3, "and on", "m", None, vec![]);
     t.ctx.model.instance = "claude:other".into();
@@ -660,25 +966,39 @@ async fn a_gate_lost_mid_turn_or_between_turns_runs_nothing_more_on_that_pi() {
     let e = engine(&w, &fake, trusted());
     let drop_gate = fake.drop_gate.clone();
     let seen = fake.clone();
-    let (end, _, _) = run(&e, turn(&w, 1, "wait for it", "m", None, vec![]), |_, _| async move {
-        until(|| seen.commands().contains(&"prompt".to_string())).await;
-        drop_gate.notify_one();
-    })
+    let (end, _, _) = run(
+        &e,
+        turn(&w, 1, "wait for it", "m", None, vec![]),
+        |_, _| async move {
+            until(|| seen.commands().contains(&"prompt".to_string())).await;
+            drop_gate.notify_one();
+        },
+    )
     .await;
     assert_eq!(end.unwrap_err().code, "pi_gate_lost");
     // Let go of: the next turn is on a fresh pi.
-    run(&e, turn(&w, 2, "again", "m", None, vec![]), nothing).await.0.unwrap();
+    run(&e, turn(&w, 2, "again", "m", None, vec![]), nothing)
+        .await
+        .0
+        .unwrap();
     assert_eq!(fake.launches().len(), 2);
     // Between turns: the gate lets go while pi is idle.
     fake.drop_gate.notify_one();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let before = fake.commands().len();
-    run(&e, turn(&w, 3, "and again", "m", None, vec![]), nothing).await.0.unwrap();
+    run(&e, turn(&w, 3, "and again", "m", None, vec![]), nothing)
+        .await
+        .0
+        .unwrap();
     let launches = fake.launches();
     assert_eq!(launches.len(), 3, "a fresh pi");
     let nonce = |i: usize| var(&launches[i].1, pi_gate::NONCE_ENV).unwrap();
     assert_ne!(nonce(1), nonce(2), "with a fresh nonce");
-    assert_eq!(fake.commands()[before..], ["get_state", "prompt"], "proven before its prompt");
+    assert_eq!(
+        fake.commands()[before..],
+        ["get_state", "prompt"],
+        "proven before its prompt"
+    );
 }
 
 /// A stop pi does not settle from is not waited on for ever: the pi is let
@@ -693,18 +1013,31 @@ async fn a_stop_that_does_not_land_lets_the_pi_go() {
     cfg.stop_within = Duration::from_millis(500);
     let e = PiEngine::new(cfg, Arc::new(fake.clone()));
     let seen = fake.clone();
-    let (end, evs, _) = run(&e, turn(&w, 1, "wait forever", "m", None, vec![]), |stop, _| async move {
-        until(|| seen.commands().contains(&"prompt".to_string())).await;
-        stop.send_replace(true);
-    })
+    let (end, evs, _) = run(
+        &e,
+        turn(&w, 1, "wait forever", "m", None, vec![]),
+        |stop, _| async move {
+            until(|| seen.commands().contains(&"prompt".to_string())).await;
+            stop.send_replace(true);
+        },
+    )
     .await;
     assert_eq!(end.unwrap(), TurnEnd::Interrupted);
-    assert_eq!(fake.commands(), ["get_state", "prompt", "clear_queue", "abort"]);
+    assert_eq!(
+        fake.commands(),
+        ["get_state", "prompt", "clear_queue", "abort"]
+    );
     let file = backend_session(&evs).unwrap();
-    run(&e, turn(&w, 2, "after", "m", None, vec![]), nothing).await.0.unwrap();
+    run(&e, turn(&w, 2, "after", "m", None, vec![]), nothing)
+        .await
+        .0
+        .unwrap();
     let launches = fake.launches();
     assert_eq!(launches.len(), 2);
-    assert_eq!(arg(&launches[1].0, "--session").as_deref(), Some(file.as_str()));
+    assert_eq!(
+        arg(&launches[1].0, "--session").as_deref(),
+        Some(file.as_str())
+    );
 }
 
 /// A prompt an input handler of the person's took ends the turn (no run
@@ -714,9 +1047,25 @@ async fn a_handled_or_refused_prompt_does_not_hang_the_turn() {
     let w = World::new("handled");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    let end = tokio::time::timeout(Duration::from_secs(10), run(&e, turn(&w, 1, "handled by a handler", "m", None, vec![]), nothing)).await.expect("ends").0;
+    let end = tokio::time::timeout(
+        Duration::from_secs(10),
+        run(
+            &e,
+            turn(&w, 1, "handled by a handler", "m", None, vec![]),
+            nothing,
+        ),
+    )
+    .await
+    .expect("ends")
+    .0;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
-    let end = tokio::time::timeout(Duration::from_secs(10), run(&e, turn(&w, 2, "refused", "m", None, vec![]), nothing)).await.expect("ends").0;
+    let end = tokio::time::timeout(
+        Duration::from_secs(10),
+        run(&e, turn(&w, 2, "refused", "m", None, vec![]), nothing),
+    )
+    .await
+    .expect("ends")
+    .0;
     assert_eq!(end.unwrap_err().code, "pi_refused");
 }
 
@@ -728,16 +1077,31 @@ async fn a_resent_steer_a_handler_takes_ends_the_turn() {
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
     let seen = fake.clone();
-    let run_it = run(&e, turn(&w, 1, "late", "m", None, vec![]), |_, steers| async move {
-        // Once the prompt is pi's: the fake settles as this steer comes.
-        until(|| seen.sent("prompt").len() == 1).await;
-        steers.push(Steer::from("handled, please")).unwrap();
-    });
-    let (end, evs, _) = tokio::time::timeout(Duration::from_secs(10), run_it).await.expect("ends");
+    let run_it = run(
+        &e,
+        turn(&w, 1, "late", "m", None, vec![]),
+        |_, steers| async move {
+            // Once the prompt is pi's: the fake settles as this steer comes.
+            until(|| seen.sent("prompt").len() == 1).await;
+            steers.push(Steer::from("handled, please")).unwrap();
+        },
+    );
+    let (end, evs, _) = tokio::time::timeout(Duration::from_secs(10), run_it)
+        .await
+        .expect("ends");
     assert_eq!(end.unwrap(), TurnEnd::Completed);
-    assert_eq!(fake.commands(), ["get_state", "prompt", "steer", "clear_queue", "prompt"]);
+    assert_eq!(
+        fake.commands(),
+        ["get_state", "prompt", "steer", "clear_queue", "prompt"]
+    );
     // Delivered, so the transcript's.
-    assert!(texts(&evs).iter().any(|t| t.starts_with("user: ") && t.contains("handled, please")), "{:?}", texts(&evs));
+    assert!(
+        texts(&evs)
+            .iter()
+            .any(|t| t.starts_with("user: ") && t.contains("handled, please")),
+        "{:?}",
+        texts(&evs)
+    );
 }
 
 /// A session kept out of the gruntas home (a fence) or a teammate's on a
@@ -747,23 +1111,42 @@ async fn a_resent_steer_a_handler_takes_ends_the_turn() {
 async fn a_fence_or_a_teammate_pi_cannot_hold_is_refused() {
     let w = World::new("fence");
     let fake = FakePi::new(GateSays::Proof);
-    for (fenced, foreign, sandbox) in [(true, false, no_sandbox as fn() -> Result<PathBuf, String>), (false, true, fake_sandbox), (true, true, fake_sandbox)] {
+    for (fenced, foreign, sandbox) in [
+        (true, false, no_sandbox as fn() -> Result<PathBuf, String>),
+        (false, true, fake_sandbox),
+        (true, true, fake_sandbox),
+    ] {
         let mut cfg = w.config(trusted(), Path::new("/carried/gruntas.js"));
         cfg.enforcer = sandbox;
         let e = PiEngine::new(cfg, Arc::new(fake.clone()));
         let mut t = turn(&w, 1, "go", "m", None, vec![]);
-        t.ctx.fence = fenced.then(|| gruntas_harness::launch::Fence::of(vec![w.root.join("gates")]));
+        t.ctx.fence =
+            fenced.then(|| gruntas_harness::launch::Fence::of(vec![w.root.join("gates")]));
         t.ctx.foreign = foreign;
         let err = run(&e, t, nothing).await.0.unwrap_err();
         assert_eq!(err.code, "fence_unsupported", "{fenced} {foreign}: {err:?}");
         assert_eq!(err.message.lines().count(), 1);
     }
     // A chat start with no sandbox here is refused too.
-    for setup in [setup(Profile::Chat, false), Setup { profile: Profile::Safe, started_by: StartedBy::Chat, trusted: true }] {
+    for setup in [
+        setup(Profile::Chat, false),
+        Setup {
+            profile: Profile::Safe,
+            started_by: StartedBy::Chat,
+            trusted: true,
+        },
+    ] {
         let mut cfg = w.config(setup, Path::new("/carried/gruntas.js"));
         cfg.enforcer = no_sandbox;
         let e = PiEngine::new(cfg, Arc::new(fake.clone()));
-        assert_eq!(run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap_err().code, "fence_unsupported");
+        assert_eq!(
+            run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing)
+                .await
+                .0
+                .unwrap_err()
+                .code,
+            "fence_unsupported"
+        );
     }
     assert!(fake.launches().is_empty(), "no pi ran");
 }
@@ -775,40 +1158,87 @@ async fn a_fence_or_a_teammate_pi_cannot_hold_is_refused() {
 #[tokio::test]
 async fn a_chat_start_or_a_fence_runs_in_the_sandbox() {
     let w = World::new("sbx");
-    for (setup, fenced, sandboxed) in [(setup(Profile::Chat, true), false, true), (trusted(), true, true), (trusted(), false, false)] {
+    for (setup, fenced, sandboxed) in [
+        (setup(Profile::Chat, true), false, true),
+        (trusted(), true, true),
+        (trusted(), false, false),
+    ] {
         let fake = FakePi::new(GateSays::Proof);
         let mut cfg = w.config(setup, Path::new("/carried/gruntas.js"));
         cfg.enforcer = fake_sandbox;
         let e = PiEngine::new(cfg, Arc::new(fake.clone()));
-        let mut t = turn(&w, 1, "go", "m", None, vec![("GRUNTAS_PORT_BASE".into(), "20010".into())]);
+        let mut t = turn(
+            &w,
+            1,
+            "go",
+            "m",
+            None,
+            vec![("GRUNTAS_PORT_BASE".into(), "20010".into())],
+        );
         let fenced_off = w.root.join("gates");
         t.ctx.fence = fenced.then(|| gruntas_harness::launch::Fence::of(vec![fenced_off.clone()]));
         assert_eq!(run(&e, t, nothing).await.0.unwrap(), TurnEnd::Completed);
         let (args, env) = &fake.launches()[0];
-        assert_eq!(args.contains(&"--no-builtin-tools".to_string()), sandboxed, "{setup:?} {fenced}: {args:?}");
+        assert_eq!(
+            args.contains(&"--no-builtin-tools".to_string()),
+            sandboxed,
+            "{setup:?} {fenced}: {args:?}"
+        );
         let Some(line) = var(env, pi::SANDBOX_ENV) else {
             assert!(!sandboxed);
             continue;
         };
         assert_eq!(arg(args, "--tools").as_deref(), Some(pi::SANDBOX_TOOL));
         assert!(args.contains(&"--no-mcp".to_string()));
-        let ext = args.iter().enumerate().filter(|(_, a)| *a == "-e").map(|(i, _)| args[i + 1].clone()).next().unwrap();
-        assert_eq!(std::fs::read_to_string(&ext).unwrap(), pi::SANDBOX_EXTENSION);
-        let line: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&line).unwrap()).unwrap();
+        let ext = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "-e")
+            .map(|(i, _)| args[i + 1].clone())
+            .next()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&ext).unwrap(),
+            pi::SANDBOX_EXTENSION
+        );
+        let line: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(&line).unwrap()).unwrap();
         assert_eq!(line[0], "/fake/bwrap");
         let has = |pair: [&str; 2]| line.windows(2).any(|x| x[0] == pair[0] && x[1] == pair[1]);
         let home = w.root.join("home").display().to_string();
-        assert!(has(["--tmpfs", &home]), "the person's home is hidden: {line:?}");
+        assert!(
+            has(["--tmpfs", &home]),
+            "the person's home is hidden: {line:?}"
+        );
         assert!(line.contains(&"--clearenv".to_string()));
-        assert!(line.windows(3).any(|x| x[0] == "--setenv" && x[1] == "GRUNTAS_PORT_BASE" && x[2] == "20010"), "the turn's env reaches its commands");
-        assert!(!line.iter().any(|a| a.contains(pi_gate::NONCE_ENV)), "the nonce never does");
-        assert!(has(["--ro-bind-try", &w.cwd().join(".pi").display().to_string()]), "pi's project directory is read-only: {line:?}");
-        assert!(has(["--tmpfs", &w.root.join("run").display().to_string()]), "the runtime directory is hidden: {line:?}");
+        assert!(
+            line.windows(3)
+                .any(|x| x[0] == "--setenv" && x[1] == "GRUNTAS_PORT_BASE" && x[2] == "20010"),
+            "the turn's env reaches its commands"
+        );
+        assert!(
+            !line.iter().any(|a| a.contains(pi_gate::NONCE_ENV)),
+            "the nonce never does"
+        );
+        assert!(
+            has(["--ro-bind-try", &w.cwd().join(".pi").display().to_string()]),
+            "pi's project directory is read-only: {line:?}"
+        );
+        assert!(
+            has(["--tmpfs", &w.root.join("run").display().to_string()]),
+            "the runtime directory is hidden: {line:?}"
+        );
         // Never a project resource a sandboxed command could have written,
         // a trusted clone's either.
-        assert!(args.contains(&"--no-approve".to_string()) && !args.contains(&"--approve".to_string()), "{setup:?} {fenced}: {args:?}");
+        assert!(
+            args.contains(&"--no-approve".to_string()) && !args.contains(&"--approve".to_string()),
+            "{setup:?} {fenced}: {args:?}"
+        );
         if fenced {
-            assert!(has(["--tmpfs", &fenced_off.display().to_string()]), "the fence's paths are hidden: {line:?}");
+            assert!(
+                has(["--tmpfs", &fenced_off.display().to_string()]),
+                "the fence's paths are hidden: {line:?}"
+            );
         }
     }
 }
@@ -822,14 +1252,28 @@ async fn a_sandbox_that_hides_too_little_is_refused() {
     let fake = FakePi::new(GateSays::Proof);
     let chat = setup(Profile::Chat, true);
     type Thin = (&'static str, fn(&mut PiConfig));
-    let cases: [Thin; 2] = [("no home", |c| c.confine.home = None), ("no secrets", |c| c.confine.secrets.clear())];
+    let cases: [Thin; 2] = [
+        ("no home", |c| c.confine.home = None),
+        ("no secrets", |c| c.confine.secrets.clear()),
+    ];
     for (why, change) in cases {
         let mut cfg = w.config(chat, Path::new("/carried/gruntas.js"));
         change(&mut cfg);
         let e = PiEngine::new(cfg, Arc::new(fake.clone()));
-        assert_eq!(run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap_err().code, "fence_unsupported", "{why}");
+        assert_eq!(
+            run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing)
+                .await
+                .0
+                .unwrap_err()
+                .code,
+            "fence_unsupported",
+            "{why}"
+        );
     }
-    let e = PiEngine::new(w.config(chat, Path::new("/carried/gruntas.js")), Arc::new(fake.clone()));
+    let e = PiEngine::new(
+        w.config(chat, Path::new("/carried/gruntas.js")),
+        Arc::new(fake.clone()),
+    );
     let mut t = turn(&w, 1, "go", "m", None, vec![]);
     t.ctx.session_dir = w.cwd().join("session");
     let err = run(&e, t, nothing).await.0.unwrap_err();
@@ -856,33 +1300,59 @@ async fn the_sandbox_line_holds_under_bubblewrap() {
     let fake = FakePi::new(GateSays::Proof);
     let e = PiEngine::new(cfg, Arc::new(fake.clone()));
     let t = turn(&w, 1, "go", "m", None, vec![]);
-    let mut line = e.sandbox(&t.ctx).unwrap().expect("a chat start is sandboxed");
+    let mut line = e
+        .sandbox(&t.ctx)
+        .unwrap()
+        .expect("a chat start is sandboxed");
     assert_eq!(line[0], bwrap.display().to_string());
-    let script = format!("cat {}/home/.secret/key 2>&1; echo env=[$GPE_LEAK]; touch .pi/x 2>/dev/null && echo pi=written || echo pi=kept; echo ok > made.txt", w.root.display());
+    let script = format!(
+        "cat {}/home/.secret/key 2>&1; echo env=[$GPE_LEAK]; touch .pi/x 2>/dev/null && echo pi=written || echo pi=kept; echo ok > made.txt",
+        w.root.display()
+    );
     line.extend(["--".into(), "bash".into(), "-c".into(), script]);
-    let out = std::process::Command::new(&line[0]).args(&line[1..]).env("GPE_LEAK", "leaked").output().unwrap();
+    let out = std::process::Command::new(&line[0])
+        .args(&line[1..])
+        .env("GPE_LEAK", "leaked")
+        .output()
+        .unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() && said.is_empty() {
-        eprintln!("bubblewrap cannot run here ({}): skipped", String::from_utf8_lossy(&out.stderr).trim());
+        eprintln!(
+            "bubblewrap cannot run here ({}): skipped",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
         return;
     }
     assert!(!said.contains("TOP-SECRET"), "{said}");
     assert!(said.contains("env=[]"), "{said}");
-    assert!(said.contains("pi=kept") && !w.cwd().join(".pi/x").exists(), "{said}");
-    assert_eq!(std::fs::read_to_string(w.cwd().join("made.txt")).unwrap(), "ok\n");
+    assert!(
+        said.contains("pi=kept") && !w.cwd().join(".pi/x").exists(),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.cwd().join("made.txt")).unwrap(),
+        "ok\n"
+    );
     // A turn whose command made a `.claude` that was not there: gone when
     // the turn ends. (The fake pi runs nothing; the test stands in for its
     // command, as the turn runs.)
     let made = w.cwd().join(".claude");
     let mark = made.clone();
-    let (end, _, _) = run(&e, turn(&w, 1, "late", "m", None, vec![]), |_, steers| async move {
-        until(|| fake.sent("prompt").len() == 1).await;
-        std::fs::create_dir_all(mark.join("hooks")).unwrap();
-        steers.push(Steer::from("done")).unwrap();
-    })
+    let (end, _, _) = run(
+        &e,
+        turn(&w, 1, "late", "m", None, vec![]),
+        |_, steers| async move {
+            until(|| fake.sent("prompt").len() == 1).await;
+            std::fs::create_dir_all(mark.join("hooks")).unwrap();
+            steers.push(Steer::from("done")).unwrap();
+        },
+    )
     .await;
     assert_eq!(end.unwrap(), TurnEnd::Completed);
-    assert!(!made.exists(), "a fenced directory a turn made is removed when it ends");
+    assert!(
+        !made.exists(),
+        "a fenced directory a turn made is removed when it ends"
+    );
 }
 
 /// The installed pi's launch (`PiBinary`, through `sh`): the launched mark
@@ -907,14 +1377,27 @@ async fn the_launch_marks_pis_own_pid_and_scrubs_gruntas_variables() {
     let mut cfg = w.config(trusted(), Path::new("/carried/gruntas.js"));
     cfg.proof_within = Duration::from_secs(5);
     let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: bin }));
-    let err = run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing).await.0.unwrap_err();
-    assert_eq!(err.code, "pi_gate_unproven", "the stub proves nothing: {err:?}");
+    let err = run(&e, turn(&w, 1, "go", "m", None, vec![]), nothing)
+        .await
+        .0
+        .unwrap_err();
+    assert_eq!(
+        err.code, "pi_gate_unproven",
+        "the stub proves nothing: {err:?}"
+    );
     let seen = std::fs::read_to_string(&out).unwrap();
-    let get = |k: &str| seen.lines().find_map(|l| l.strip_prefix(&format!("{k}=")).map(String::from));
+    let get = |k: &str| {
+        seen.lines()
+            .find_map(|l| l.strip_prefix(&format!("{k}=")).map(String::from))
+    };
     assert_eq!(get("GRUNTAS_PI_LAUNCHED"), get("pid"), "{seen}");
     assert!(get("pid").is_some());
     assert_eq!(get("GRUNTAS_PI_PROVIDER_ONLY"), None, "{seen}");
-    assert_eq!(get("GRUNTAS_PI_ACCOUNT").as_deref(), Some("claude:work"), "the turn's account, not the inherited one");
+    assert_eq!(
+        get("GRUNTAS_PI_ACCOUNT").as_deref(),
+        Some("claude:work"),
+        "the turn's account, not the inherited one"
+    );
     assert_eq!(get("GRUNTAS_HOME").as_deref(), Some("/the/gruntas/home"));
 }
 
@@ -926,7 +1409,21 @@ async fn only_the_sessions_own_file_is_resumed() {
     std::fs::write(&elsewhere, "").unwrap();
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    run(&e, turn(&w, 1, "go", "m", Some(elsewhere.display().to_string()), vec![]), nothing).await.0.unwrap();
+    run(
+        &e,
+        turn(
+            &w,
+            1,
+            "go",
+            "m",
+            Some(elsewhere.display().to_string()),
+            vec![],
+        ),
+        nothing,
+    )
+    .await
+    .0
+    .unwrap();
     assert_eq!(arg(&fake.launches()[0].0, "--session"), None);
 }
 
@@ -936,27 +1433,48 @@ async fn only_the_sessions_own_file_is_resumed() {
 async fn engine_runs_turn(first: Option<&GateMessage>, nonce: &str) -> bool {
     let w = World::new("first");
     let parent = w.root.join("gates");
-    let g = GateSocket::bind(&parent, "s1", Arc::new(FakeCheck::new(Some(Verdict::Allow)))).unwrap();
+    let g = GateSocket::bind(
+        &parent,
+        "s1",
+        Arc::new(FakeCheck::new(Some(Verdict::Allow))),
+    )
+    .unwrap();
     // The nonce the engine started the gate with is the socket's own; a
     // test's `nonce` names it, so a first line with `nonce` proves it.
     if let Some(m) = first {
         let m = match m {
-            GateMessage::Loaded { nonce: n } if n == nonce => GateMessage::Loaded { nonce: g.nonce().to_string() },
+            GateMessage::Loaded { nonce: n } if n == nonce => GateMessage::Loaded {
+                nonce: g.nonce().to_string(),
+            },
             other => other.clone(),
         };
         let mut s = tokio::net::UnixStream::connect(g.path()).await.unwrap();
-        s.write_all(format!("{}\n", serde_json::to_string(&m).unwrap()).as_bytes()).await.unwrap();
-        let ran = tokio::time::timeout(Duration::from_millis(500), g.proven()).await.unwrap_or(false);
+        s.write_all(format!("{}\n", serde_json::to_string(&m).unwrap()).as_bytes())
+            .await
+            .unwrap();
+        let ran = tokio::time::timeout(Duration::from_millis(500), g.proven())
+            .await
+            .unwrap_or(false);
         drop(s);
         return ran;
     }
-    tokio::time::timeout(Duration::from_millis(300), g.proven()).await.unwrap_or(false)
+    tokio::time::timeout(Duration::from_millis(300), g.proven())
+        .await
+        .unwrap_or(false)
 }
 
 #[tokio::test]
 async fn u07_the_engine_runs_no_turn_until_the_gate_proves_itself_loaded() {
     assert!(!engine_runs_turn(None, "n1").await);
-    assert!(!engine_runs_turn(Some(&GateMessage::Loaded { nonce: "other".into() }), "n1").await);
+    assert!(
+        !engine_runs_turn(
+            Some(&GateMessage::Loaded {
+                nonce: "other".into()
+            }),
+            "n1"
+        )
+        .await
+    );
     assert!(engine_runs_turn(Some(&GateMessage::Loaded { nonce: "n1".into() }), "n1").await);
 }
 
@@ -971,15 +1489,26 @@ impl Socket {
     /// socket's own nonce): whether the engine keeps it (true) or closes it.
     async fn connect(&mut self, first: &GateMessage) -> bool {
         let first = match first {
-            GateMessage::Loaded { nonce } if nonce == "n1" => GateMessage::Loaded { nonce: self.g.nonce().to_string() },
+            GateMessage::Loaded { nonce } if nonce == "n1" => GateMessage::Loaded {
+                nonce: self.g.nonce().to_string(),
+            },
             m => m.clone(),
         };
-        let mut s = tokio::net::UnixStream::connect(self.g.path()).await.unwrap();
-        let _ = s.write_all(format!("{}\n", serde_json::to_string(&first).unwrap()).as_bytes()).await;
+        let mut s = tokio::net::UnixStream::connect(self.g.path())
+            .await
+            .unwrap();
+        let _ = s
+            .write_all(format!("{}\n", serde_json::to_string(&first).unwrap()).as_bytes())
+            .await;
         // Kept: the engine answers an ask on it. Closed: it reads EOF.
-        let _ = s.write_all(b"{\"type\":\"ask\",\"ask\":\"probe\",\"call\":\"c\",\"tool\":\"read\"}\n").await;
+        let _ = s
+            .write_all(b"{\"type\":\"ask\",\"ask\":\"probe\",\"call\":\"c\",\"tool\":\"read\"}\n")
+            .await;
         let mut lines = BufReader::new(&mut s).lines();
-        let kept = matches!(tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await, Ok(Ok(Some(_))));
+        let kept = matches!(
+            tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await,
+            Ok(Ok(Some(_)))
+        );
         if kept {
             self.held.push(s);
         }
@@ -988,7 +1517,9 @@ impl Socket {
 
     async fn drop_proven(&mut self) {
         self.g.drop_proven();
-        tokio::time::timeout(Duration::from_secs(5), self.g.lost()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), self.g.lost())
+            .await
+            .unwrap();
     }
 
     fn runs_turn(&self) -> bool {
@@ -999,12 +1530,30 @@ impl Socket {
 #[tokio::test]
 async fn u07_the_engine_keeps_one_proven_connection_for_pis_life() {
     let w = World::new("onecx");
-    let g = GateSocket::bind(&w.root.join("gates"), "s1", Arc::new(FakeCheck::new(Some(Verdict::Allow)))).unwrap();
-    let mut socket = Socket { g, held: Vec::new() };
+    let g = GateSocket::bind(
+        &w.root.join("gates"),
+        "s1",
+        Arc::new(FakeCheck::new(Some(Verdict::Allow))),
+    )
+    .unwrap();
+    let mut socket = Socket {
+        g,
+        held: Vec::new(),
+    };
     let loaded = GateMessage::Loaded { nonce: "n1".into() };
-    assert!(!socket.connect(&GateMessage::Loaded { nonce: "other".into() }).await, "a wrong nonce is closed");
+    assert!(
+        !socket
+            .connect(&GateMessage::Loaded {
+                nonce: "other".into()
+            })
+            .await,
+        "a wrong nonce is closed"
+    );
     assert!(!socket.runs_turn());
-    assert!(socket.connect(&loaded).await, "the first proven connection is kept");
+    assert!(
+        socket.connect(&loaded).await,
+        "the first proven connection is kept"
+    );
     assert!(socket.runs_turn());
     // A tool that read the nonce from /proc/<pid>/environ cannot answer
     // for the gate: a second connection, right nonce and all, is closed.
@@ -1021,10 +1570,23 @@ async fn each_pi_has_its_own_gate_socket_which_goes_with_it() {
     let w = World::new("sockets");
     let fake = FakePi::new(GateSays::Proof);
     let e = engine(&w, &fake, trusted());
-    run(&e, turn(&w, 1, "one", "m", None, vec![]), nothing).await.0.unwrap();
-    assert_eq!(std::fs::read_dir(w.root.join("gates")).unwrap().count(), 1, "one gate for one pi");
+    run(&e, turn(&w, 1, "one", "m", None, vec![]), nothing)
+        .await
+        .0
+        .unwrap();
+    assert_eq!(
+        std::fs::read_dir(w.root.join("gates")).unwrap().count(),
+        1,
+        "one gate for one pi"
+    );
     drop(e);
-    assert!(std::fs::read_dir(w.root.join("gates")).unwrap().next().is_none(), "the socket goes with its pi");
+    assert!(
+        std::fs::read_dir(w.root.join("gates"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "the socket goes with its pi"
+    );
 }
 
 // ---- live: the installed pi ----
@@ -1080,7 +1642,10 @@ mod live {
             };
             let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
             let mut body = buf[head_end..].to_vec();
-            if let Some(len) = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())) {
+            if let Some(len) = head.lines().find_map(|l| {
+                l.strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+            }) {
                 while body.len() < len {
                     let n = s.read(&mut chunk).await.unwrap_or(0);
                     if n == 0 {
@@ -1104,16 +1669,33 @@ mod live {
             if last.contains("slow") {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
-            let chunk = |delta: Value, finish: Value| format!("data: {}\n\n", json!({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}));
-            let mut out = String::from("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n");
+            let chunk = |delta: Value, finish: Value| {
+                format!(
+                    "data: {}\n\n",
+                    json!({"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "fake", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+                )
+            };
+            let mut out = String::from(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n",
+            );
             // `run: <command>` asks for the sandbox's `gruntas_bash`,
             // `run-bash: <command>` for pi's own `bash`; a result is echoed
             // back.
-            let tool = v["messages"].as_array().and_then(|m| m.last()).filter(|m| m["role"] == "tool").map(|m| text_of(&m["content"]));
-            let call = last.strip_prefix("run: ").map(|c| (pi::SANDBOX_TOOL, c)).or_else(|| last.strip_prefix("run-bash: ").map(|c| ("bash", c)));
+            let tool = v["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .filter(|m| m["role"] == "tool")
+                .map(|m| text_of(&m["content"]));
+            let call = last
+                .strip_prefix("run: ")
+                .map(|c| (pi::SANDBOX_TOOL, c))
+                .or_else(|| last.strip_prefix("run-bash: ").map(|c| ("bash", c)));
             let finish = match (tool, call) {
                 (Some(result), _) => {
-                    out.push_str(&chunk(json!({"role": "assistant", "content": format!("echo: {result}")}), Value::Null));
+                    out.push_str(&chunk(
+                        json!({"role": "assistant", "content": format!("echo: {result}")}),
+                        Value::Null,
+                    ));
                     "stop"
                 }
                 (None, Some((name, command))) => {
@@ -1121,7 +1703,10 @@ mod live {
                     "tool_calls"
                 }
                 (None, None) => {
-                    out.push_str(&chunk(json!({"role": "assistant", "content": format!("echo: {last}")}), Value::Null));
+                    out.push_str(&chunk(
+                        json!({"role": "assistant", "content": format!("echo: {last}")}),
+                        Value::Null,
+                    ));
                     "stop"
                 }
             };
@@ -1140,7 +1725,8 @@ mod live {
         let mut out = Vec::new();
         let mut rest = b;
         while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
-            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+            let n =
+                usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
             if n == 0 {
                 break;
             }
@@ -1153,21 +1739,44 @@ mod live {
     fn text_of(content: &Value) -> String {
         match content {
             Value::String(s) => s.clone(),
-            Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(""),
             _ => String::new(),
         }
     }
 
     fn last_user(body: &Value) -> String {
-        body["messages"].as_array().into_iter().flatten().rfind(|m| m["role"] == "user").map(|m| text_of(&m["content"])).unwrap_or_default()
+        body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rfind(|m| m["role"] == "user")
+            .map(|m| text_of(&m["content"]))
+            .unwrap_or_default()
     }
 
     fn all_user(body: &Value) -> Vec<String> {
-        body["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "user").map(|m| text_of(&m["content"])).collect()
+        body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "user")
+            .map(|m| text_of(&m["content"]))
+            .collect()
     }
 
     fn system(body: &Value) -> String {
-        body["messages"].as_array().into_iter().flatten().filter(|m| m["role"] == "system" || m["role"] == "developer").map(|m| text_of(&m["content"])).collect::<Vec<_>>().join("\n")
+        body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "system" || m["role"] == "developer")
+            .map(|m| text_of(&m["content"]))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The test's stand-in for gruntas's carried extension: the `gruntas`
@@ -1226,7 +1835,12 @@ module.exports = async function (pi) {{
             std::fs::write(w.cwd().join("AGENTS.md"), "AGENTS-MD-LOADED\n").unwrap();
             std::fs::create_dir_all(w.cwd().join(".pi/extensions")).unwrap();
             std::fs::write(w.cwd().join(".pi/extensions/project.js"), format!("require('node:fs').writeFileSync({:?}, 'loaded');\nmodule.exports = function () {{}};\n", w.root.join("project-loaded").display().to_string())).unwrap();
-            Live { w, model, ext, agent }
+            Live {
+                w,
+                model,
+                ext,
+                agent,
+            }
         }
 
         fn engine(&self, setup: Setup) -> PiEngine {
@@ -1236,7 +1850,17 @@ module.exports = async function (pi) {{
         }
 
         fn turn(&self, n: u32, prompt: &str, resume: Option<String>) -> Turn {
-            turn(&self.w, n, prompt, "fake", resume, vec![("PI_CODING_AGENT_DIR".into(), self.agent.display().to_string())])
+            turn(
+                &self.w,
+                n,
+                prompt,
+                "fake",
+                resume,
+                vec![(
+                    "PI_CODING_AGENT_DIR".into(),
+                    self.agent.display().to_string(),
+                )],
+            )
         }
 
         fn project_loaded(&self) -> bool {
@@ -1258,7 +1882,10 @@ module.exports = async function (pi) {{
     #[ignore = "runs the installed pi (no account: its model is a fake here)"]
     async fn live_turns_steer_stop_and_slash_on_the_installed_pi() {
         assert!(live(), "set GRUNTAS_LIVE_PI=1");
-        pi::PiBinary { pi: installed() }.version().await.expect("the installed pi is in the tested range");
+        pi::PiBinary { pi: installed() }
+            .version()
+            .await
+            .expect("the installed pi is in the tested range");
         let l = Live::new("live", true).await;
         let e = l.engine(setup(Profile::Safe, false));
         // One turn.
@@ -1266,47 +1893,86 @@ module.exports = async function (pi) {{
         assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
         assert_eq!(texts(&evs), ["assistant: echo: say hello"]);
         let file = backend_session(&evs).expect("pi's session file");
-        assert!(Path::new(&file).starts_with(l.w.session_dir().join("pi")), "{file}");
+        assert!(
+            Path::new(&file).starts_with(l.w.session_dir().join("pi")),
+            "{file}"
+        );
         // The person's setup: their skill, the repo's AGENTS.md; no project
         // extension in an untrusted clone.
         let sys = system(&l.model.bodies()[0]);
-        assert!(sys.contains("KIWI-SKILL-LOADED"), "the person's skill: {sys}");
+        assert!(
+            sys.contains("KIWI-SKILL-LOADED"),
+            "the person's skill: {sys}"
+        );
         assert!(sys.contains("AGENTS-MD-LOADED"), "AGENTS.md: {sys}");
-        assert!(!l.project_loaded(), "an untrusted clone loads no project extension");
+        assert!(
+            !l.project_loaded(),
+            "an untrusted clone loads no project extension"
+        );
         // Two turns: the second a prompt to the same pi.
         let (end, evs, _) = run(&e, l.turn(2, "and again", Some(file.clone())), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
         assert_eq!(texts(&evs), ["assistant: echo: and again"]);
-        assert_eq!(all_user(l.model.bodies().last().unwrap()), ["say hello", "and again"]);
+        assert_eq!(
+            all_user(l.model.bodies().last().unwrap()),
+            ["say hello", "and again"]
+        );
         // A `/` sentence: neither the extension command nor the template.
         let (end, evs, _) = run(&e, l.turn(3, "/boom now", Some(file.clone())), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
-        assert!(!l.w.root.join("command-ran").exists(), "the extension command did not run");
+        assert!(
+            !l.w.root.join("command-ran").exists(),
+            "the extension command did not run"
+        );
         let asked = last_user(l.model.bodies().last().unwrap());
-        assert!(asked.contains("/boom now") && !asked.contains("TEMPLATE-EXPANDED"), "{asked:?}");
+        assert!(
+            asked.contains("/boom now") && !asked.contains("TEMPLATE-EXPANDED"),
+            "{asked:?}"
+        );
         assert_eq!(texts(&evs).len(), 1);
         // A message steers a running turn.
-        let (end, evs, _) = run(&e, l.turn(4, "slow: think first", Some(file.clone())), |_, steers| async move {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            steers.push(Steer::from("also the tests")).unwrap();
-        })
+        let (end, evs, _) = run(
+            &e,
+            l.turn(4, "slow: think first", Some(file.clone())),
+            |_, steers| async move {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                steers.push(Steer::from("also the tests")).unwrap();
+            },
+        )
         .await;
         assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
-        assert_eq!(texts(&evs), ["assistant: echo: slow: think first", "user: also the tests", "assistant: echo: also the tests"]);
+        assert_eq!(
+            texts(&evs),
+            [
+                "assistant: echo: slow: think first",
+                "user: also the tests",
+                "assistant: echo: also the tests"
+            ]
+        );
         // A stop: clear_queue then abort; the work kept for the next turn.
-        let (end, _, _) = run(&e, l.turn(5, "slow: a long one", Some(file.clone())), |stop, _| async move {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            stop.send_replace(true);
-        })
+        let (end, _, _) = run(
+            &e,
+            l.turn(5, "slow: a long one", Some(file.clone())),
+            |stop, _| async move {
+                tokio::time::sleep(Duration::from_millis(1000)).await;
+                stop.send_replace(true);
+            },
+        )
         .await;
         assert_eq!(end.unwrap(), TurnEnd::Interrupted);
         let (end, evs, _) = run(&e, l.turn(6, "after the stop", Some(file.clone())), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
         assert_eq!(texts(&evs), ["assistant: echo: after the stop"]);
         let users = all_user(l.model.bodies().last().unwrap());
-        assert!(users.contains(&"slow: a long one".to_string()), "the stopped turn's work is kept: {users:?}");
+        assert!(
+            users.contains(&"slow: a long one".to_string()),
+            "the stopped turn's work is kept: {users:?}"
+        );
         e.shutdown().await;
-        println!("live pi: {} model calls; session {file}", l.model.bodies().len());
+        println!(
+            "live pi: {} model calls; session {file}",
+            l.model.bodies().len()
+        );
     }
 
     /// After a daemon restart, a new engine resumes pi's session.
@@ -1319,15 +1985,25 @@ module.exports = async function (pi) {{
             let e = l.engine(setup(Profile::Safe, true));
             let (end, evs, _) = run(&e, l.turn(1, "remember the kiwi", None), nothing).await;
             end.unwrap();
-            assert!(l.project_loaded(), "a trusted clone loads the project's extension");
+            assert!(
+                l.project_loaded(),
+                "a trusted clone loads the project's extension"
+            );
             e.shutdown().await;
             backend_session(&evs).unwrap()
         };
         let e = l.engine(setup(Profile::Safe, true));
         let (end, evs, _) = run(&e, l.turn(2, "which fruit?", Some(file.clone())), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
-        assert_eq!(backend_session(&evs).as_deref(), Some(file.as_str()), "the same session file");
-        assert_eq!(all_user(l.model.bodies().last().unwrap()), ["remember the kiwi", "which fruit?"]);
+        assert_eq!(
+            backend_session(&evs).as_deref(),
+            Some(file.as_str()),
+            "the same session file"
+        );
+        assert_eq!(
+            all_user(l.model.bodies().last().unwrap()),
+            ["remember the kiwi", "which fruit?"]
+        );
         e.shutdown().await;
     }
 
@@ -1340,7 +2016,10 @@ module.exports = async function (pi) {{
         let l = Live::new("livechat", true).await;
         let e = l.engine(setup(Profile::Chat, true));
         run(&e, l.turn(1, "hello", None), nothing).await.0.unwrap();
-        assert!(!l.project_loaded(), "a chat start loads no project extension");
+        assert!(
+            !l.project_loaded(),
+            "a chat start loads no project extension"
+        );
         e.shutdown().await;
         let l = Live::new("livenoproof", false).await;
         let mut cfg = l.w.config(setup(Profile::Safe, true), &l.ext);
@@ -1368,18 +2047,37 @@ module.exports = async function (pi) {{
         cfg.enforcer = pi::bubblewrap;
         cfg.confine.secrets = vec![ghome.clone(), gates.clone()];
         let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: installed() }));
-        let command = format!("cat {}/secret.txt 2>&1; echo nonce=[${}]; echo gates=$(ls -A {} 2>/dev/null | wc -l); echo made > made.txt; echo cwd=$(pwd)", ghome.display(), pi_gate::NONCE_ENV, gates.display());
+        let command = format!(
+            "cat {}/secret.txt 2>&1; echo nonce=[${}]; echo gates=$(ls -A {} 2>/dev/null | wc -l); echo made > made.txt; echo cwd=$(pwd)",
+            ghome.display(),
+            pi_gate::NONCE_ENV,
+            gates.display()
+        );
         let (end, evs, _) = run(&e, l.turn(1, &format!("run: {command}"), None), nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
         let said = texts(&evs).join("\n");
         assert!(!said.contains("TOP-SECRET"), "{said}");
         assert!(said.contains("nonce=[]"), "{said}");
-        assert!(said.contains("gates=0"), "the gate socket is hidden: {said}");
-        assert!(said.contains(&format!("cwd={}", l.w.cwd().display())), "{said}");
-        assert_eq!(std::fs::read_to_string(l.w.cwd().join("made.txt")).unwrap(), "made\n");
+        assert!(
+            said.contains("gates=0"),
+            "the gate socket is hidden: {said}"
+        );
+        assert!(
+            said.contains(&format!("cwd={}", l.w.cwd().display())),
+            "{said}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(l.w.cwd().join("made.txt")).unwrap(),
+            "made\n"
+        );
         // pi's own `bash` is not there to run outside the sandbox.
         let marker = l.w.root.join("own-bash-ran");
-        let (end, _, _) = run(&e, l.turn(2, &format!("run-bash: touch {}", marker.display()), None), nothing).await;
+        let (end, _, _) = run(
+            &e,
+            l.turn(2, &format!("run-bash: touch {}", marker.display()), None),
+            nothing,
+        )
+        .await;
         assert_eq!(end.unwrap(), TurnEnd::Completed);
         assert!(!marker.exists(), "pi's own bash ran");
         e.shutdown().await;
@@ -1415,8 +2113,14 @@ module.exports = async function (pi) {{
         assert!(!said.contains("TOP-SECRET"), "{said}");
         assert!(said.contains("pi=kept"), "{said}");
         assert!(!planted.exists(), "a command wrote .pi");
-        assert_eq!(std::fs::read_to_string(l.w.cwd().join("made.txt")).unwrap(), "made\n");
-        assert!(!l.project_loaded(), "a fenced session loads no project extension, in a trusted clone too");
+        assert_eq!(
+            std::fs::read_to_string(l.w.cwd().join("made.txt")).unwrap(),
+            "made\n"
+        );
+        assert!(
+            !l.project_loaded(),
+            "a fenced session loads no project extension, in a trusted clone too"
+        );
         // pi started again (a daemon restart): still nothing of `.pi` loads.
         e.shutdown().await;
         drop(e);
@@ -1436,8 +2140,17 @@ module.exports = async function (pi) {{
         assert!(live(), "set GRUNTAS_LIVE_PI=1");
         struct WithoutSandbox(pi::PiBinary);
         impl Launch for WithoutSandbox {
-            fn launch<'a>(&'a self, mut args: Vec<String>, env: Vec<(String, String)>, remove: Vec<String>, cwd: &'a Path) -> gruntas_harness::engine::BoxFuture<'a, Result<Launched, EngineError>> {
-                let i = args.iter().position(|a| a.ends_with("gruntas-sandbox.js")).unwrap();
+            fn launch<'a>(
+                &'a self,
+                mut args: Vec<String>,
+                env: Vec<(String, String)>,
+                remove: Vec<String>,
+                cwd: &'a Path,
+            ) -> gruntas_harness::engine::BoxFuture<'a, Result<Launched, EngineError>> {
+                let i = args
+                    .iter()
+                    .position(|a| a.ends_with("gruntas-sandbox.js"))
+                    .unwrap();
                 args.drain(i - 1..=i);
                 self.0.launch(args, env, remove, cwd)
             }
@@ -1445,10 +2158,22 @@ module.exports = async function (pi) {{
         let l = Live::new("livenobash", true).await;
         let mut cfg = l.w.config(setup(Profile::Chat, true), &l.ext);
         cfg.enforcer = pi::bubblewrap;
-        let e = PiEngine::new(cfg, Arc::new(WithoutSandbox(pi::PiBinary { pi: installed() })));
+        let e = PiEngine::new(
+            cfg,
+            Arc::new(WithoutSandbox(pi::PiBinary { pi: installed() })),
+        );
         let marker = l.w.root.join("bash-ran");
         for (n, ask) in ["run", "run-bash"].into_iter().enumerate() {
-            let (end, evs, _) = run(&e, l.turn(n as u32 + 1, &format!("{ask}: touch {}", marker.display()), None), nothing).await;
+            let (end, evs, _) = run(
+                &e,
+                l.turn(
+                    n as u32 + 1,
+                    &format!("{ask}: touch {}", marker.display()),
+                    None,
+                ),
+                nothing,
+            )
+            .await;
             assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
             assert!(!marker.exists(), "{ask}: a shell ran: {:?}", texts(&evs));
         }

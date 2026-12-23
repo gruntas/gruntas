@@ -491,7 +491,11 @@ impl SessionEnded {
 
     /// The `Pr` of an end that opens none.
     pub fn no_pr(&self) -> Pr {
-        if self.end == End::Done { Pr::NoChanges } else { Pr::NotDone }
+        if self.end == End::Done {
+            Pr::NoChanges
+        } else {
+            Pr::NotDone
+        }
     }
 }
 

@@ -22,8 +22,8 @@ use crate::connect::ProviderAuth;
 use crate::engine::EngineError;
 use crate::oauth::{LoginOrigin, Store};
 use crate::readiness::{self, Readiness};
-use gruntas_client::e2e::{unhex, DeviceId, DeviceKey};
-use gruntas_client::host_command::{refusal, HostAnswer, HostCommand};
+use gruntas_client::e2e::{DeviceId, DeviceKey, unhex};
+use gruntas_client::host_command::{HostAnswer, HostCommand, refusal};
 use gruntas_client::logins::{self, Entry, Kind};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -83,16 +83,38 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     // After an answer too large for one record, the next copy from the same
     // holder leaves out what an earlier copy installed, so the logins still
     // to come fit (R-LOGIN-8).
-    let more_to_come = std::fs::read_to_string(&rest).is_ok_and(|s| s.trim() == asked.holder.to_string());
+    let more_to_come =
+        std::fs::read_to_string(&rest).is_ok_and(|s| s.trim() == asked.holder.to_string());
     let here = here(p, more_to_come).map_err(CopyError::Other)?;
-    let have: Vec<String> = here.iter().filter(|(_, h)| matches!(h, Here::SignedIn | Here::Received)).map(|(n, _)| n.clone()).collect();
+    let have: Vec<String> = here
+        .iter()
+        .filter(|(_, h)| matches!(h, Here::SignedIn | Here::Received))
+        .map(|(n, _)| n.clone())
+        .collect();
     let id = crate::sync::fleet::command_id();
     let a = asked.asker;
-    let announced = crate::sync::god::Announced { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
+    let announced = crate::sync::god::Announced {
+        api: &a.api,
+        keys: &a.keys,
+        chain: &a.chain,
+        device: &a.device,
+    };
     // The Screens' "Kept (already signed in here)": the accounts signed in
     // here by the vendor's own CLI, which the holder is told to leave out.
-    let signed_in: Vec<String> = here.iter().filter(|(_, h)| matches!(h, Here::SignedIn)).map(|(n, _)| n.clone()).collect();
-    let answer = crate::sync::god::ask_as(&announced, &asked.holder, asked.holder_name, &HostCommand::Logins { have }, &id, wait(p)).map_err(|(code, why)| match code.as_str() {
+    let signed_in: Vec<String> = here
+        .iter()
+        .filter(|(_, h)| matches!(h, Here::SignedIn))
+        .map(|(n, _)| n.clone())
+        .collect();
+    let answer = crate::sync::god::ask_as(
+        &announced,
+        &asked.holder,
+        asked.holder_name,
+        &HostCommand::Logins { have },
+        &id,
+        wait(p),
+    )
+    .map_err(|(code, why)| match code.as_str() {
         "host_silent" => CopyError::Silent,
         "host_outdated" => CopyError::Outdated,
         "bad_answer" => CopyError::BadAnswer,
@@ -100,22 +122,49 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     })?;
     let sealed = match answer {
         HostAnswer::Logins { sealed } => sealed,
-        HostAnswer::Refused { code, .. } if code == refusal::UNKNOWN_COMMAND => return Err(CopyError::Outdated),
-        HostAnswer::Refused { code, message } => return Err(CopyError::Other(EngineError::new(&code, format!("{} refused: {}", printable(asked.holder_name), printable(&message))))),
+        HostAnswer::Refused { code, .. } if code == refusal::UNKNOWN_COMMAND => {
+            return Err(CopyError::Outdated);
+        }
+        HostAnswer::Refused { code, message } => {
+            return Err(CopyError::Other(EngineError::new(
+                &code,
+                format!(
+                    "{} refused: {}",
+                    printable(asked.holder_name),
+                    printable(&message)
+                ),
+            )));
+        }
         _ => return Err(CopyError::BadAnswer),
     };
     let sealed = unhex(&sealed).ok_or(CopyError::BadAnswer)?;
-    let opened = logins::open(&sealed, &id, asked.key, &asked.holder, &a.chain).map_err(|_| CopyError::BadAnswer)?;
-    let mut done = Copied { kept: signed_in, ..Copied::default() };
+    let opened = logins::open(&sealed, &id, asked.key, &asked.holder, &a.chain)
+        .map_err(|_| CopyError::BadAnswer)?;
+    let mut done = Copied {
+        kept: signed_in,
+        ..Copied::default()
+    };
     let mut kinds = BTreeMap::new();
     for entry in opened.entries {
         match entry {
             Entry::NotShared { account, reason } => done.not_copied.push((account, reason.into())),
-            Entry::Login { account, kind, login } => {
+            Entry::Login {
+                account,
+                kind,
+                login,
+            } => {
                 let how = match here.get(&account) {
                     None => Ok(Install::Create),
-                    Some(Here::Fill { account: a, signed_out }) if a.kind == kind => Ok(Install::Fill { home: a.home.clone(), signed_out: *signed_out }),
-                    Some(Here::Fill { .. }) => Err(format!("it is not a {} account here", kind.name())),
+                    Some(Here::Fill {
+                        account: a,
+                        signed_out,
+                    }) if a.kind == kind => Ok(Install::Fill {
+                        home: a.home.clone(),
+                        signed_out: *signed_out,
+                    }),
+                    Some(Here::Fill { .. }) => {
+                        Err(format!("it is not a {} account here", kind.name()))
+                    }
                     // A holder that did not leave it out: kept all the same
                     // (already named in kept).
                     Some(Here::SignedIn) => continue,
@@ -128,7 +177,9 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
                         kinds.insert(account.clone(), kind);
                         done.copied.push(CopiedAccount { account, fix: None });
                     }
-                    Err(why) => done.not_copied.push((account, NotCopied::NotInstalled(why))),
+                    Err(why) => done
+                        .not_copied
+                        .push((account, NotCopied::NotInstalled(why))),
                 }
             }
         }
@@ -143,7 +194,12 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     // hold it for good, and a re-shared token would never reach the Claude
     // accounts it leaves out (D8).
     let claude_installed = kinds.values().any(|k| *k == Kind::Claude);
-    if claude_installed && done.not_copied.iter().any(|(_, why)| *why == NotCopied::TooLarge) {
+    if claude_installed
+        && done
+            .not_copied
+            .iter()
+            .any(|(_, why)| *why == NotCopied::TooLarge)
+    {
         let _ = std::fs::write(&rest, asked.holder.to_string());
     } else {
         let _ = std::fs::remove_file(&rest);
@@ -152,8 +208,18 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
     // its login and says what it needs. A check that fails says nothing:
     // the logins are written, and the summary says so all the same.
     let names: Vec<&str> = done.copied.iter().map(|c| c.account.as_str()).collect();
-    let Ok(reports) = super::reports(p, &names) else { return Ok(done) };
-    let fixes: BTreeMap<String, Option<String>> = reports.into_iter().map(|r| (r.instance.clone(), fix_for(&r, kinds.get(&r.instance).copied(), asked.holder_name))).collect();
+    let Ok(reports) = super::reports(p, &names) else {
+        return Ok(done);
+    };
+    let fixes: BTreeMap<String, Option<String>> = reports
+        .into_iter()
+        .map(|r| {
+            (
+                r.instance.clone(),
+                fix_for(&r, kinds.get(&r.instance).copied(), asked.holder_name),
+            )
+        })
+        .collect();
     for c in &mut done.copied {
         c.fix = fixes.get(&c.account).cloned().flatten();
     }
@@ -169,7 +235,9 @@ pub fn copy(asked: &Copy<'_>) -> Result<Copied, CopyError> {
 fn fix_for(r: &readiness::Report, kind: Option<Kind>, holder: &str) -> Option<String> {
     match r.readiness {
         Readiness::Ready { .. } => None,
-        Readiness::NotSignedIn | Readiness::Expired if kind == Some(Kind::Claude) => Some(readiness::copied_token_refused(&r.instance, Some(&printable(holder)))),
+        Readiness::NotSignedIn | Readiness::Expired if kind == Some(Kind::Claude) => Some(
+            readiness::copied_token_refused(&r.instance, Some(&printable(holder))),
+        ),
         _ => r.fix.clone(),
     }
 }
@@ -183,7 +251,10 @@ pub fn not_built() -> String {
 /// does not know a `logins` command (R-LOGIN-13): what a target says needs
 /// updating.
 pub fn not_holding() -> HostAnswer {
-    HostAnswer::refused(refusal::UNKNOWN_COMMAND, "this machine does not know the command \"logins\". Upgrade gruntas on it")
+    HostAnswer::refused(
+        refusal::UNKNOWN_COMMAND,
+        "this machine does not know the command \"logins\". Upgrade gruntas on it",
+    )
 }
 
 /// How long this copy waits: `WAIT`, or in a debug build what a test names.
@@ -198,15 +269,25 @@ fn wait(p: &ProviderAuth<'_>) -> Duration {
 
 /// Where the lock and `REST` are: beside the credentials file.
 fn lock_dir(p: &ProviderAuth<'_>) -> std::path::PathBuf {
-    p.credentials.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf()
+    p.credentials
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."))
+        .to_path_buf()
 }
 
 /// The lock one copy holds while it runs: another is `Busy`.
 fn one_at_a_time(p: &ProviderAuth<'_>) -> Result<std::fs::File, CopyError> {
     let dir = lock_dir(p);
     let path = dir.join(LOCK);
-    let failed = |e: std::io::Error| CopyError::Other(EngineError::new("copy_unlockable", format!("{} could not be locked: {e}", path.display())));
-    gruntas_api::home::make(&dir).map_err(|e| CopyError::Other(EngineError::new("data_dir_unwritable", e)))?;
+    let failed = |e: std::io::Error| {
+        CopyError::Other(EngineError::new(
+            "copy_unlockable",
+            format!("{} could not be locked: {e}", path.display()),
+        ))
+    };
+    gruntas_api::home::make(&dir)
+        .map_err(|e| CopyError::Other(EngineError::new("data_dir_unwritable", e)))?;
     let mut o = std::fs::OpenOptions::new();
     o.create(true).truncate(false).write(true);
     #[cfg(unix)]
@@ -224,7 +305,12 @@ fn one_at_a_time(p: &ProviderAuth<'_>) -> Result<std::fs::File, CopyError> {
 /// as `providers list --check` bounds it. With `more_to_come`, one a copy
 /// installed is left out of the request rather than refreshed.
 fn here(p: &ProviderAuth<'_>, more_to_come: bool) -> Result<BTreeMap<String, Here>, EngineError> {
-    let received: Vec<String> = Store::new(p.credentials.clone()).logins()?.into_iter().filter(|(_, k)| k.origin == LoginOrigin::Received).map(|(a, _)| a).collect();
+    let received: Vec<String> = Store::new(p.credentials.clone())
+        .logins()?
+        .into_iter()
+        .filter(|(_, k)| k.origin == LoginOrigin::Received)
+        .map(|(a, _)| a)
+        .collect();
     let accounts = super::accounts(p)?;
     let names: Vec<&str> = accounts.iter().map(|a| a.name.as_str()).collect();
     let reports = super::reports(p, &names)?;
@@ -241,13 +327,26 @@ fn here(p: &ProviderAuth<'_>, more_to_come: bool) -> Result<BTreeMap<String, Her
                 // since signed the account in with Claude's own login: that
                 // login is kept by Claude Code, not in `logins`, and is
                 // left as it is.
-                _ if received.contains(&a.name) => Here::Fill { account: a.clone(), signed_out },
+                _ if received.contains(&a.name) => Here::Fill {
+                    account: a.clone(),
+                    signed_out,
+                },
                 Readiness::Ready { .. } => Here::SignedIn,
-                Readiness::NotSignedIn | Readiness::Expired => Here::Fill { account: a.clone(), signed_out },
-                Readiness::NotInstalled => Here::Untouched("its vendor CLI wasn't found here, so it is left as it is".into()),
-                Readiness::Unknown { reason } => Here::Untouched(format!("its sign-in check here did not answer ({}), so it is left as it is", printable(&reason))),
+                Readiness::NotSignedIn | Readiness::Expired => Here::Fill {
+                    account: a.clone(),
+                    signed_out,
+                },
+                Readiness::NotInstalled => Here::Untouched(
+                    "its vendor CLI wasn't found here, so it is left as it is".into(),
+                ),
+                Readiness::Unknown { reason } => Here::Untouched(format!(
+                    "its sign-in check here did not answer ({}), so it is left as it is",
+                    printable(&reason)
+                )),
                 // An account on an API key is not one a copy installs.
-                Readiness::KeyNotSet { .. } => Here::Untouched("it runs on an API key here, so it is left as it is".into()),
+                Readiness::KeyNotSet { .. } => {
+                    Here::Untouched("it runs on an API key here, so it is left as it is".into())
+                }
             };
             (a.name, what)
         })

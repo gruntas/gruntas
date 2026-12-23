@@ -34,7 +34,9 @@ pub fn reserve(cores: u32) -> (u32, u64) {
 
 /// `capacity` as an attended machine offers it: less the reserve, the
 /// cores never below one.
-pub fn reserved(mut capacity: gruntas_client::presence::Capacity) -> gruntas_client::presence::Capacity {
+pub fn reserved(
+    mut capacity: gruntas_client::presence::Capacity,
+) -> gruntas_client::presence::Capacity {
     let (cores, memory) = reserve(capacity.cores);
     capacity.cores = capacity.cores.saturating_sub(cores).max(1);
     capacity.free_memory = capacity.free_memory.saturating_sub(memory);
@@ -46,8 +48,15 @@ pub fn reserved(mut capacity: gruntas_client::presence::Capacity) -> gruntas_cli
 /// epoch) at `now_us`: none where nothing on the machine keeps them (an
 /// `IdleSinceHint` of 0), which is unknown, not active.
 pub fn idle_from_loginctl(text: &str, now_us: u64) -> Option<Duration> {
-    let value = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='));
-    let since: u64 = value("IdleSinceHint")?.trim().parse().ok().filter(|s| *s > 0)?;
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+    };
+    let since: u64 = value("IdleSinceHint")?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|s| *s > 0)?;
     match value("IdleHint")?.trim() {
         "yes" => Some(Duration::from_micros(now_us.saturating_sub(since))),
         "no" => Some(Duration::ZERO),
@@ -79,8 +88,19 @@ pub fn idle() -> Option<Duration> {
 fn idle_here() -> Option<Duration> {
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
-    let out = quick(&["loginctl", "show-user", &uid.to_string(), "-p", "IdleHint", "-p", "IdleSinceHint"])?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_micros() as u64;
+    let out = quick(&[
+        "loginctl",
+        "show-user",
+        &uid.to_string(),
+        "-p",
+        "IdleHint",
+        "-p",
+        "IdleSinceHint",
+    ])?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_micros() as u64;
     idle_from_loginctl(&out, now)
 }
 
@@ -104,7 +124,10 @@ fn idle_here() -> Option<Duration> {
     unsafe extern "system" {
         fn GetTickCount() -> u32;
     }
-    let mut info = LastInputInfo { size: std::mem::size_of::<LastInputInfo>() as u32, time: 0 };
+    let mut info = LastInputInfo {
+        size: std::mem::size_of::<LastInputInfo>() as u32,
+        time: 0,
+    };
     // SAFETY: `info` is a LASTINPUTINFO with its size set, as the call asks;
     // GetTickCount takes nothing.
     let (ok, now) = unsafe { (GetLastInputInfo(&mut info), GetTickCount()) };
@@ -122,13 +145,24 @@ fn quick(argv: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let (program, args) = argv.split_first()?;
-    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let began = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(s)) if s.success() => {
                 let mut out = String::new();
-                child.stdout.take()?.take(1 << 20).read_to_string(&mut out).ok()?;
+                child
+                    .stdout
+                    .take()?
+                    .take(1 << 20)
+                    .read_to_string(&mut out)
+                    .ok()?;
                 return Some(out);
             }
             Ok(Some(_)) | Err(_) => return None,
@@ -148,7 +182,12 @@ fn quick(argv: &[&str]) -> Option<String> {
 #[cfg(unix)]
 pub fn sessions_attended(daemon: &Path) -> bool {
     let registry = crate::daemon::registry::Registry::read(daemon);
-    registry.sessions().filter(|r| r.attendance != Some(crate::protocol::Attendance::Unattended)).filter_map(|r| r.transcript_path.as_deref()).filter_map(|t| std::fs::metadata(t).and_then(|m| m.modified()).ok()).any(|at| at.elapsed().is_ok_and(|d| d < ATTENDED_FOR))
+    registry
+        .sessions()
+        .filter(|r| r.attendance != Some(crate::protocol::Attendance::Unattended))
+        .filter_map(|r| r.transcript_path.as_deref())
+        .filter_map(|t| std::fs::metadata(t).and_then(|m| m.modified()).ok())
+        .any(|at| at.elapsed().is_ok_and(|d| d < ATTENDED_FOR))
 }
 
 /// No daemon keeps sessions off Unix.
@@ -236,15 +275,33 @@ mod tests {
     #[test]
     fn fl14_each_os_idle_reading_is_seam_tested() {
         let now = 1_790_000_000_000_000u64;
-        assert_eq!(idle_from_loginctl("IdleHint=yes\nIdleSinceHint=1789999940000000\n", now), Some(Duration::from_secs(60)));
-        assert_eq!(idle_from_loginctl("IdleHint=no\nIdleSinceHint=1789999000000000\n", now), Some(Duration::ZERO), "in use now");
-        assert_eq!(idle_from_loginctl("IdleHint=no\nIdleSinceHint=0\n", now), None, "nothing keeps the hint: unknown");
+        assert_eq!(
+            idle_from_loginctl("IdleHint=yes\nIdleSinceHint=1789999940000000\n", now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            idle_from_loginctl("IdleHint=no\nIdleSinceHint=1789999000000000\n", now),
+            Some(Duration::ZERO),
+            "in use now"
+        );
+        assert_eq!(
+            idle_from_loginctl("IdleHint=no\nIdleSinceHint=0\n", now),
+            None,
+            "nothing keeps the hint: unknown"
+        );
         assert_eq!(idle_from_loginctl("garbage", now), None);
         let ioreg = "    | |   \"HIDIdleTime\" = 4123456789\n    | |   \"HIDIdleTimeX\" = 1\n";
-        assert_eq!(idle_from_ioreg(ioreg), Some(Duration::from_nanos(4_123_456_789)));
+        assert_eq!(
+            idle_from_ioreg(ioreg),
+            Some(Duration::from_nanos(4_123_456_789))
+        );
         assert_eq!(idle_from_ioreg("no such key"), None);
         assert_eq!(idle_from_ticks(10_000, 4_000), Duration::from_secs(6));
-        assert_eq!(idle_from_ticks(1_000, u32::MAX - 999), Duration::from_secs(2), "across the wrap");
+        assert_eq!(
+            idle_from_ticks(1_000, u32::MAX - 999),
+            Duration::from_secs(2),
+            "across the wrap"
+        );
         // This machine's reading, whatever it is, is no error.
         let _ = idle();
     }
@@ -261,15 +318,32 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let transcript = dir.join("t.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
-        let reg = |attendance| crate::protocol::Registration { session_id: "s".into(), harness: crate::protocol::PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: Some(transcript.display().to_string()), attendance };
+        let reg = |attendance| crate::protocol::Registration {
+            session_id: "s".into(),
+            harness: crate::protocol::PluginHarness::Claude,
+            harness_pid: None,
+            config_home: None,
+            cwd: None,
+            repository: None,
+            transcript_path: Some(transcript.display().to_string()),
+            attendance,
+        };
         let mut r = crate::daemon::registry::Registry::default();
-        r.apply(&crate::protocol::Activity::Register(reg(Some(crate::protocol::Attendance::Unattended))));
+        r.apply(&crate::protocol::Activity::Register(reg(Some(
+            crate::protocol::Attendance::Unattended,
+        ))));
         r.save(&dir).unwrap();
-        assert!(!attended_by(None, Some(&dir)), "an unattended session is no person");
+        assert!(
+            !attended_by(None, Some(&dir)),
+            "an unattended session is no person"
+        );
         let mut r = crate::daemon::registry::Registry::default();
         r.apply(&crate::protocol::Activity::Register(reg(None)));
         r.save(&dir).unwrap();
-        assert!(attended_by(None, Some(&dir)), "an attended session that moved now");
+        assert!(
+            attended_by(None, Some(&dir)),
+            "an attended session that moved now"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -277,13 +351,35 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fl14_an_attended_machine_offers_less_and_reads_busy_sooner() {
-        assert_eq!((reserve(4), reserve(8)), ((1, RESERVE_MEMORY), (2, RESERVE_MEMORY)));
-        let c = gruntas_client::presence::Capacity { cores: 8, load_1m: 6.5, free_memory: 6 << 30, memory_pressure: None, build_slots: Default::default(), agent_slots: Default::default() };
-        assert_eq!(crate::sync::placement::busy(&c), None, "unattended, it has room");
+        assert_eq!(
+            (reserve(4), reserve(8)),
+            ((1, RESERVE_MEMORY), (2, RESERVE_MEMORY))
+        );
+        let c = gruntas_client::presence::Capacity {
+            cores: 8,
+            load_1m: 6.5,
+            free_memory: 6 << 30,
+            memory_pressure: None,
+            build_slots: Default::default(),
+            agent_slots: Default::default(),
+        };
+        assert_eq!(
+            crate::sync::placement::busy(&c),
+            None,
+            "unattended, it has room"
+        );
         let r = reserved(c);
         assert_eq!((r.cores, r.free_memory), (6, 2 << 30));
-        assert_eq!(crate::sync::placement::busy(&r).as_deref(), Some("load 6.5 on 6 cores"), "attended, it is busy");
-        assert_eq!(reserved(gruntas_client::presence::Capacity { cores: 1, ..c }).cores, 1, "never below one");
+        assert_eq!(
+            crate::sync::placement::busy(&r).as_deref(),
+            Some("load 6.5 on 6 cores"),
+            "attended, it is busy"
+        );
+        assert_eq!(
+            reserved(gruntas_client::presence::Capacity { cores: 1, ..c }).cores,
+            1,
+            "never below one"
+        );
     }
 
     /// FL14: a command set to the lowest priority starts at nice 19; one
@@ -297,7 +393,10 @@ mod tests {
             if low {
                 lowest(&mut cmd);
             }
-            String::from_utf8(cmd.output().unwrap().stdout).unwrap().trim().to_string()
+            String::from_utf8(cmd.output().unwrap().stdout)
+                .unwrap()
+                .trim()
+                .to_string()
         };
         assert_eq!(nice(true), "19");
         assert_ne!(nice(false), "19");

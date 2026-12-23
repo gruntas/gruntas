@@ -78,9 +78,24 @@ pub struct Harness {
 /// (pinned from each CLI's `--help`, and tried against a local source:
 /// Claude Code 2.1, Codex 0.175, pi 1.8).
 pub const HARNESSES: [Harness; 3] = [
-    Harness { bin: "claude", name: "Claude Code", bundle: "claude-code", added: "plugin added · new sessions pick it up" },
-    Harness { bin: "codex", name: "Codex", bundle: "codex", added: "plugin added" },
-    Harness { bin: "pi", name: "pi", bundle: "pi", added: "plugin added · new sessions pick it up" },
+    Harness {
+        bin: "claude",
+        name: "Claude Code",
+        bundle: "claude-code",
+        added: "plugin added · new sessions pick it up",
+    },
+    Harness {
+        bin: "codex",
+        name: "Codex",
+        bundle: "codex",
+        added: "plugin added",
+    },
+    Harness {
+        bin: "pi",
+        name: "pi",
+        bundle: "pi",
+        added: "plugin added · new sessions pick it up",
+    },
 ];
 
 /// Where a harness's plugin stands.
@@ -136,7 +151,11 @@ impl Harness {
     }
 
     fn list(&self) -> Args {
-        if self.bin == "pi" { args(&["list"]) } else { args(&["plugin", "list"]) }
+        if self.bin == "pi" {
+            args(&["list"])
+        } else {
+            args(&["plugin", "list"])
+        }
     }
 
     /// The commands that add the plugin from `from`, in order. Codex takes
@@ -146,9 +165,19 @@ impl Harness {
     pub fn add(&self, from: Source) -> Vec<Args> {
         let src = self.source(from);
         match (self.bin, from) {
-            ("claude", _) => vec![args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "install", PLUGIN])],
-            ("codex", Source::Remote) => vec![args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "add", PLUGIN])],
-            ("codex", Source::Local(_)) => vec![args(&["plugin", "marketplace", "remove", MARKETPLACE]), args(&["plugin", "marketplace", "add", &src]), args(&["plugin", "add", PLUGIN])],
+            ("claude", _) => vec![
+                args(&["plugin", "marketplace", "add", &src]),
+                args(&["plugin", "install", PLUGIN]),
+            ],
+            ("codex", Source::Remote) => vec![
+                args(&["plugin", "marketplace", "add", &src]),
+                args(&["plugin", "add", PLUGIN]),
+            ],
+            ("codex", Source::Local(_)) => vec![
+                args(&["plugin", "marketplace", "remove", MARKETPLACE]),
+                args(&["plugin", "marketplace", "add", &src]),
+                args(&["plugin", "add", PLUGIN]),
+            ],
             _ => vec![args(&["install", &src])],
         }
     }
@@ -158,8 +187,13 @@ impl Harness {
     /// plugin again is what takes the new copy into its cache.
     pub fn update(&self, from: Source) -> Vec<Args> {
         match (self.bin, from) {
-            ("claude", _) => vec![args(&["plugin", "marketplace", "update", MARKETPLACE]), args(&["plugin", "update", PLUGIN])],
-            ("codex", Source::Remote) => vec![args(&["plugin", "marketplace", "upgrade", MARKETPLACE])],
+            ("claude", _) => vec![
+                args(&["plugin", "marketplace", "update", MARKETPLACE]),
+                args(&["plugin", "update", PLUGIN]),
+            ],
+            ("codex", Source::Remote) => {
+                vec![args(&["plugin", "marketplace", "upgrade", MARKETPLACE])]
+            }
             ("codex", Source::Local(_)) => vec![args(&["plugin", "add", PLUGIN])],
             _ => vec![args(&["update", &self.source(from)])],
         }
@@ -177,7 +211,11 @@ impl Harness {
         let local = Source::Local(home);
         let src = self.source(local);
         match self.bin {
-            "claude" => [vec![args(&["plugin", "marketplace", "add", &src])], self.update(local)].concat(),
+            "claude" => [
+                vec![args(&["plugin", "marketplace", "add", &src])],
+                self.update(local),
+            ]
+            .concat(),
             "codex" => self.add(local),
             _ => vec![args(&["install", &src]), args(&["remove", NPM])],
         }
@@ -205,7 +243,11 @@ impl Harness {
         let mut said = String::new();
         for (i, a) in commands.iter().enumerate() {
             if i > 0 {
-                said.push_str(if tolerated(&commands[i - 1]) { "; " } else { " && " });
+                said.push_str(if tolerated(&commands[i - 1]) {
+                    "; "
+                } else {
+                    " && "
+                });
             }
             said.push_str(&format!("{prefix}{} {}", self.bin, a.join(" ")));
         }
@@ -215,13 +257,18 @@ impl Harness {
     /// The harness's binary on this machine's `PATH`.
     pub fn found(&self, env: &dyn Fn(&str) -> String) -> Option<PathBuf> {
         let path = env("PATH");
-        std::env::split_paths(&path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(self.bin)).find(|p| executable(p))
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(self.bin))
+            .find(|p| executable(p))
     }
 
     /// Whether the harness's own plugin list holds the gruntas plugin, and
     /// from where.
     pub fn standing(&self, here: &Here, from: Source, timeout: Duration) -> Standing {
-        let Some(bin) = self.found(here.env) else { return Standing::NoHarness };
+        let Some(bin) = self.found(here.env) else {
+            return Standing::NoHarness;
+        };
         match run(here, &bin, self.bin, &self.list(), timeout) {
             Ok(out) => self.read_list(&out, from),
             Err(_) => Standing::Unknown,
@@ -266,9 +313,13 @@ fn executable(p: &Path) -> bool {
 /// word of its own, and not marked `not installed` (Codex lists what its
 /// marketplaces offer beside what is installed).
 pub fn listed(out: &str, id: &str) -> bool {
-    out.lines().filter(|l| !l.contains("not installed")).any(|l| {
-        l.split_whitespace().any(|w| w.trim_matches(|c: char| !(c.is_alphanumeric() || "@:/-_.".contains(c))) == id)
-    })
+    out.lines()
+        .filter(|l| !l.contains("not installed"))
+        .any(|l| {
+            l.split_whitespace().any(|w| {
+                w.trim_matches(|c: char| !(c.is_alphanumeric() || "@:/-_.".contains(c))) == id
+            })
+        })
 }
 
 /// Whether a plugin list names the path `path`, whole, on a line not
@@ -276,14 +327,22 @@ pub fn listed(out: &str, id: &str) -> bool {
 /// hold spaces, so it is not looked for as a word.
 fn mentions(out: &str, path: &str) -> bool {
     let ends = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "()\"',".contains(c));
-    out.lines().filter(|l| !l.contains("not installed")).any(|l| l.match_indices(path).any(|(at, _)| ends(l[..at].chars().next_back()) && ends(l[at + path.len()..].chars().next())))
+    out.lines()
+        .filter(|l| !l.contains("not installed"))
+        .any(|l| {
+            l.match_indices(path).any(|(at, _)| {
+                ends(l[..at].chars().next_back()) && ends(l[at + path.len()..].chars().next())
+            })
+        })
 }
 
 /// Whether a command's failure leaves the step going on: removing Codex's
 /// `gruntas` marketplace on the way to adding the local one, when there is
 /// none to remove.
 fn tolerated(a: &Args) -> bool {
-    a.iter().map(String::as_str).eq(["plugin", "marketplace", "remove", MARKETPLACE])
+    a.iter()
+        .map(String::as_str)
+        .eq(["plugin", "marketplace", "remove", MARKETPLACE])
 }
 
 /// The words `run` fails with when the CLI ran out of time.
@@ -294,11 +353,20 @@ pub const OUT_OF_TIME: &str = "gruntas ran out of time for it";
 /// are not taken for the person's), with no stdin, and killed with every
 /// process it started at `timeout`: its stdout, or why it failed, in a few
 /// words.
-pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Duration) -> Result<String, String> {
+pub fn run(
+    here: &Here,
+    bin: &Path,
+    name: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
     (here.note)(&format!("{name} {}", args.join(" ")));
     let home = (here.env)("HOME");
     let mut c = Command::new(bin);
-    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // An exported token never reaches a plugin command.
     crate::claude::shared_login::clear(&mut c);
     if let Some((var, dir)) = here.on {
@@ -309,7 +377,9 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
-    let mut child = c.spawn().map_err(|e| format!("could not run {name}: {e}"))?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("could not run {name}: {e}"))?;
     // Read on threads of their own, and given up on after the deadline: a
     // process the CLI leaves behind may hold the pipes open.
     let drain = |mut r: Box<dyn std::io::Read + Send>| {
@@ -345,7 +415,13 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
     };
     // Output that never ends (a process left holding the pipe) is no answer:
     // an empty list read from it would be taken for a missing plugin.
-    let collect = |rx: std::sync::mpsc::Receiver<String>| rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1)));
+    let collect = |rx: std::sync::mpsc::Receiver<String>| {
+        rx.recv_timeout(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_secs(1)),
+        )
+    };
     let (Ok(out), Ok(err)) = (collect(out), collect(err)) else {
         // What it left holding the pipe is still in its group, so the group
         // id cannot have been reused.
@@ -355,7 +431,15 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
     if status.success() {
         return Ok(out);
     }
-    let said = err.lines().chain(out.lines()).map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect::<String>();
+    let said = err
+        .lines()
+        .chain(out.lines())
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect::<String>();
     Err(match (said.is_empty(), status.code()) {
         (false, _) => said,
         (true, Some(code)) => format!("{name} exited with {code}"),
@@ -368,11 +452,15 @@ pub fn run(here: &Here, bin: &Path, name: &str, args: &[String], timeout: Durati
 /// `hooks/list` reports for `gruntas@gruntas`, by plugin id and nothing
 /// else, are trusted through Codex's own config write, as the paste guard's
 /// is (`codex::Proc::trust_paste_guard`). A hook that is trusted, managed
-/// or disabled is left as it is: a disabled one stays disabled.
+/// or disabled is left as it is: a disabled one stays disabled. A Codex
+/// that lists none of them enabled has approved nothing, and says why.
 pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(), String> {
     use std::io::{BufRead as _, Write as _};
     let mut c = Command::new(bin);
-    c.args(["app-server", "--listen", "stdio://"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     crate::claude::shared_login::clear(&mut c);
     if let Some((var, dir)) = here.on {
         c.env(var, dir);
@@ -398,12 +486,24 @@ pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(
     let mut next = 0;
     let mut call = |method: &str, params: serde_json::Value| -> Result<serde_json::Value, String> {
         next += 1;
-        writeln!(stdin, "{}", serde_json::json!({"id": next, "method": method, "params": params})).map_err(|e| format!("codex app-server closed: {e}"))?;
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"id": next, "method": method, "params": params})
+        )
+        .map_err(|e| format!("codex app-server closed: {e}"))?;
         loop {
-            let line = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| format!("codex app-server did not answer {method}"))?;
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            let line = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| format!("codex app-server did not answer {method}"))?;
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
             if v["id"] == next && v.get("method").is_none() {
-                let result = v.get("result").cloned().ok_or_else(|| format!("codex app-server refused {method}"))?;
+                let result = v
+                    .get("result")
+                    .cloned()
+                    .ok_or_else(|| format!("codex app-server refused {method}"))?;
                 if method == "initialize" {
                     writeln!(stdin, r#"{{"method":"initialized"}}"#).map_err(|e| e.to_string())?;
                 }
@@ -412,9 +512,15 @@ pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(
         }
     };
     let done = (|| {
-        call("initialize", crate::codex::initialize_params(env!("CARGO_PKG_VERSION")))?;
-        let list = call("hooks/list", serde_json::json!({ "cwds": [if home.is_empty() { "." } else { &home }] }))?;
-        let state = own_hooks_to_trust(&list);
+        call(
+            "initialize",
+            crate::codex::initialize_params(env!("CARGO_PKG_VERSION")),
+        )?;
+        let list = call(
+            "hooks/list",
+            serde_json::json!({ "cwds": [if home.is_empty() { "." } else { &home }] }),
+        )?;
+        let state = own_hooks_to_trust(&list).ok_or("codex listed no gruntas hook to run")?;
         if state.is_empty() {
             return Ok(());
         }
@@ -426,14 +532,31 @@ pub fn trust_codex_hooks(here: &Here, bin: &Path, timeout: Duration) -> Result<(
     done
 }
 
-/// The `hooks.state` entries that trust what `hooks/list` reports as the
-/// gruntas plugin's, by id, and not yet trusted at their current hash.
-fn own_hooks_to_trust(list: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-    let hooks = list["data"].as_array().into_iter().flatten().flat_map(|d| d["hooks"].as_array().into_iter().flatten());
-    hooks
-        .filter(|h| h["source"] == "plugin" && h["pluginId"] == PLUGIN && h["enabled"] == true && matches!(h["trustStatus"].as_str(), Some("untrusted" | "modified")))
-        .filter_map(|h| Some((h["key"].as_str()?.to_string(), serde_json::json!({ "trusted_hash": h["currentHash"].as_str()? }))))
-        .collect()
+/// The `hooks.state` entries that trust the enabled hooks `hooks/list`
+/// reports as the gruntas plugin's, by id, not yet trusted at their current
+/// hash; `None` when it reports none of them enabled.
+fn own_hooks_to_trust(
+    list: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let hooks = list["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|d| d["hooks"].as_array().into_iter().flatten());
+    let ours: Vec<_> = hooks
+        .filter(|h| h["source"] == "plugin" && h["pluginId"] == PLUGIN && h["enabled"] == true)
+        .collect();
+    (!ours.is_empty()).then(|| {
+        ours.into_iter()
+            .filter(|h| !matches!(h["trustStatus"].as_str(), Some("trusted" | "managed")))
+            .filter_map(|h| {
+                Some((
+                    h["key"].as_str()?.to_string(),
+                    serde_json::json!({ "trusted_hash": h["currentHash"].as_str()? }),
+                ))
+            })
+            .collect()
+    })
 }
 
 /// SIGKILL to the child's process group (its own, from `process_group(0)`).
@@ -460,15 +583,25 @@ impl Default for Budget {
 
 impl Budget {
     pub fn left(&self, cap: Duration) -> Option<Duration> {
-        Some(self.0.saturating_duration_since(Instant::now()).min(cap)).filter(|d| *d >= Duration::from_secs(5))
+        Some(self.0.saturating_duration_since(Instant::now()).min(cap))
+            .filter(|d| *d >= Duration::from_secs(5))
     }
 
     /// `commands` run in order within the budget, stopping at the first
     /// that fails, but for one whose failure is `tolerated` and which did
     /// answer: the one that failed and why.
-    pub fn run_all<'c>(&self, here: &Here, bin: &Path, name: &str, commands: &'c [Args]) -> Result<(), (&'c Args, String)> {
+    pub fn run_all<'c>(
+        &self,
+        here: &Here,
+        bin: &Path,
+        name: &str,
+        commands: &'c [Args],
+    ) -> Result<(), (&'c Args, String)> {
         for a in commands {
-            match self.left(CHANGE_TIMEOUT).map_or_else(|| Err(OUT_OF_TIME.to_string()), |t| run(here, bin, name, a, t)) {
+            match self.left(CHANGE_TIMEOUT).map_or_else(
+                || Err(OUT_OF_TIME.to_string()),
+                |t| run(here, bin, name, a, t),
+            ) {
                 Ok(_) => {}
                 Err(e) if tolerated(a) && !e.contains(NO_ANSWER) && e != OUT_OF_TIME => {}
                 Err(e) => return Err((a, e)),
@@ -553,7 +686,10 @@ pub fn place(home: &Path, bin_dir: &Path, kept: &Kept, version: &str) -> Result<
     let path = bin_dir.join(&kept.path);
     let data = read_kept(&path)?;
     if sha256(&data) != kept.sha256 {
-        return Err(format!("{} does not match the SHA-256 the binary-state record gives it", path.display()));
+        return Err(format!(
+            "{} does not match the SHA-256 the binary-state record gives it",
+            path.display()
+        ));
     }
     place_bytes(home, &data, version)
 }
@@ -572,8 +708,14 @@ impl gruntas_api::autoupgrade::place::Placement for Placed {
 /// The plugin step a swap in `gruntas_api::autoupgrade::place` runs, for
 /// gruntas home `home`: `place`, with the bundles the record has staged.
 #[cfg(unix)]
-pub fn swap_step(home: &Path) -> impl Fn(&Path, &Kept, &str) -> Result<Box<dyn gruntas_api::autoupgrade::place::Placement>, String> + '_ {
-    move |bin_dir, kept, version| place(home, bin_dir, kept, version).map(|p| Box::new(p) as Box<dyn gruntas_api::autoupgrade::place::Placement>)
+pub fn swap_step(
+    home: &Path,
+) -> impl Fn(&Path, &Kept, &str) -> Result<Box<dyn gruntas_api::autoupgrade::place::Placement>, String>
++ '_ {
+    move |bin_dir, kept, version| {
+        place(home, bin_dir, kept, version)
+            .map(|p| Box::new(p) as Box<dyn gruntas_api::autoupgrade::place::Placement>)
+    }
 }
 
 /// A kept file's bytes: a regular file the user owns, never through a
@@ -583,8 +725,12 @@ fn read_kept(path: &Path) -> Result<Vec<u8>, String> {
     o.read(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
-    let f = o.open(path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
-    let meta = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    let f = o
+        .open(path)
+        .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -597,7 +743,8 @@ fn read_kept(path: &Path) -> Result<Vec<u8>, String> {
         return Err(format!("{} is not a regular file", path.display()));
     }
     let mut data = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(f, MOST), &mut data).map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(f, MOST), &mut data)
+        .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
     Ok(data)
 }
 
@@ -605,13 +752,17 @@ fn read_kept(path: &Path) -> Result<Vec<u8>, String> {
 /// bundles in place, then swapped in for them by rename.
 pub fn place_bytes(home: &Path, data: &[u8], version: &str) -> Result<Placed, String> {
     let root = dir(home);
-    let io = |e: std::io::Error| format!("the plugins could not be placed in {}: {e}", root.display());
+    let io =
+        |e: std::io::Error| format!("the plugins could not be placed in {}: {e}", root.display());
     std::fs::create_dir_all(&root).map_err(io)?;
     let lock = lock(&root)?;
     // Under the lock no other placement is under way, so anything left
     // aside is a crashed one's.
     for e in std::fs::read_dir(&root).map_err(io)?.flatten() {
-        if [".new-", ".old-", ".undone-"].iter().any(|p| e.file_name().to_string_lossy().starts_with(p)) {
+        if [".new-", ".old-", ".undone-"]
+            .iter()
+            .any(|p| e.file_name().to_string_lossy().starts_with(p))
+        {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -620,7 +771,9 @@ pub fn place_bytes(home: &Path, data: &[u8], version: &str) -> Result<Placed, St
         unpack(data, &new)?;
         for b in HARNESSES.map(|h| h.bundle) {
             if !new.join(b).is_dir() {
-                return Err(format!("the plugin archive of release v{version} holds no {b}/"));
+                return Err(format!(
+                    "the plugin archive of release v{version} holds no {b}/"
+                ));
             }
         }
         let marker = serde_json::json!({ "version": version, "sha256": sha256(data) });
@@ -658,7 +811,11 @@ pub fn place_bytes(home: &Path, data: &[u8], version: &str) -> Result<Placed, St
         let _ = std::fs::remove_dir_all(&new);
         return Err(io(e));
     }
-    Ok(Placed { home: home.to_path_buf(), before, _lock: lock })
+    Ok(Placed {
+        home: home.to_path_buf(),
+        before,
+        _lock: lock,
+    })
 }
 
 /// The managed directory's lock, so a swap and a person's `gruntas setup`
@@ -666,14 +823,29 @@ pub fn place_bytes(home: &Path, data: &[u8], version: &str) -> Result<Placed, St
 /// record's.
 fn lock(root: &Path) -> Result<std::fs::File, String> {
     let path = root.join(".lock");
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
     let until = Instant::now() + state::LOCK_WAIT;
     loop {
         match f.try_lock() {
             Ok(()) => return Ok(f),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
-            Err(std::fs::TryLockError::WouldBlock) => return Err(format!("another gruntas held {} for {} seconds", path.display(), state::LOCK_WAIT.as_secs())),
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{} could not be locked: {e}", path.display())),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "another gruntas held {} for {} seconds",
+                    path.display(),
+                    state::LOCK_WAIT.as_secs()
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("{} could not be locked: {e}", path.display()));
+            }
         }
     }
 }
@@ -681,8 +853,13 @@ fn lock(root: &Path) -> Result<std::fs::File, String> {
 /// A fresh directory in `root`, created exclusively, the owner's alone.
 fn fresh_dir(root: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     for attempt in 0..10_000u32 {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let path = root.join(format!("{prefix}{}", nanos.wrapping_add(attempt.wrapping_mul(7919)) ^ std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let path = root.join(format!(
+            "{prefix}{}",
+            nanos.wrapping_add(attempt.wrapping_mul(7919)) ^ std::process::id()
+        ));
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
@@ -705,8 +882,16 @@ fn unpack(data: &[u8], into: &Path) -> Result<(), String> {
     for entry in archive.entries().map_err(bad)? {
         let mut entry = entry.map_err(bad)?;
         let path = entry.path().map_err(bad)?.into_owned();
-        if path.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
-            return Err(format!("the plugin archive names {}, outside itself", path.display()));
+        if path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            return Err(format!(
+                "the plugin archive names {}, outside itself",
+                path.display()
+            ));
         }
         let kind = entry.header().entry_type();
         // A pax global header (`git archive` writes one) describes the
@@ -720,7 +905,10 @@ fn unpack(data: &[u8], into: &Path) -> Result<(), String> {
             continue;
         }
         if !kind.is_file() {
-            return Err(format!("the plugin archive holds {}, which is not a file or a directory", path.display()));
+            return Err(format!(
+                "the plugin archive holds {}, which is not a file or a directory",
+                path.display()
+            ));
         }
         total += entry.header().size().map_err(bad)?;
         if total > MOST {
@@ -734,7 +922,9 @@ fn unpack(data: &[u8], into: &Path) -> Result<(), String> {
         o.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, if exec { 0o755 } else { 0o644 });
-        let mut f = o.open(&to).map_err(|e| format!("{} could not be written: {e}", to.display()))?;
+        let mut f = o
+            .open(&to)
+            .map_err(|e| format!("{} could not be written: {e}", to.display()))?;
         std::io::copy(&mut entry, &mut f).map_err(bad)?;
     }
     Ok(())
@@ -742,7 +932,10 @@ fn unpack(data: &[u8], into: &Path) -> Result<(), String> {
 
 fn sha256(data: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The plugin bundle archive of release `version`, downloaded through
@@ -751,7 +944,11 @@ fn sha256(data: &[u8]) -> String {
 /// against it.
 pub fn fetch(seams: &Seams, version: &str) -> Result<Vec<u8>, String> {
     let signed = release::signed(seams, version)?;
-    let bundles = signed.metadata.plugins.as_ref().ok_or_else(|| format!("release v{version} carries no plugin bundle"))?;
+    let bundles = signed
+        .metadata
+        .plugins
+        .as_ref()
+        .ok_or_else(|| format!("release v{version} carries no plugin bundle"))?;
     let data = seams.source.fetch(version, &bundles.archive, MOST)?;
     signed.check(&bundles.archive, &data)?;
     Ok(data)
@@ -764,14 +961,27 @@ pub fn fetch(seams: &Seams, version: &str) -> Result<Vec<u8>, String> {
 /// caller may give up waiting on: nothing is placed but in its own
 /// thread). Answers whether it put them in place now, so the harnesses'
 /// copies are behind them.
-pub fn ensure(home: &Path, bin_dir: &Path, version: &str, download: &dyn Fn() -> Result<Vec<u8>, String>) -> Result<bool, String> {
+pub fn ensure(
+    home: &Path,
+    bin_dir: &Path,
+    version: &str,
+    download: &dyn Fn() -> Result<Vec<u8>, String>,
+) -> Result<bool, String> {
     if placed(home).as_deref() == Some(version) {
         return Ok(false);
     }
     // Read only where there is a record: the lock beside it is a file of
     // its own, and the binaries may sit where no gruntas should write.
-    if let Some(record) = state::BinaryState::path(bin_dir).exists().then(|| state::read(bin_dir).ok()).flatten() {
-        let kept = [&record.staged, &record.confirmed].into_iter().flatten().filter(|b| b.version == version).find_map(|b| b.plugins.clone());
+    if let Some(record) = state::BinaryState::path(bin_dir)
+        .exists()
+        .then(|| state::read(bin_dir).ok())
+        .flatten()
+    {
+        let kept = [&record.staged, &record.confirmed]
+            .into_iter()
+            .flatten()
+            .filter(|b| b.version == version)
+            .find_map(|b| b.plugins.clone());
         if let Some(Ok(p)) = kept.map(|k| place(home, bin_dir, &k, version)) {
             p.keep();
             return Ok(true);
@@ -803,8 +1013,17 @@ pub fn refresh_some(here: &Here, home: &Path, bins: &[&str]) -> Vec<String> {
     }
     let from = Source::Local(home);
     for h in HARNESSES.iter().filter(|h| bins.contains(&h.bin)) {
-        let Some(bin) = h.found(here.env) else { continue };
-        let not = |why: &str, commands: &[Args]| format!("{}: plugin not updated: {}. Try: {}", h.name, why.trim_end_matches('.'), h.by_hand(commands));
+        let Some(bin) = h.found(here.env) else {
+            continue;
+        };
+        let not = |why: &str, commands: &[Args]| {
+            format!(
+                "{}: plugin not updated: {}. Try: {}",
+                h.name,
+                why.trim_end_matches('.'),
+                h.by_hand(commands)
+            )
+        };
         let commands = match budget.left(LIST_TIMEOUT).map(|t| h.standing(here, from, t)) {
             None => {
                 lines.push(not(OUT_OF_TIME, &h.update(from)));
@@ -814,14 +1033,24 @@ pub fn refresh_some(here: &Here, home: &Path, bins: &[&str]) -> Vec<String> {
             Some(Standing::Remote) => h.switch(home),
             Some(Standing::Missing | Standing::NoHarness) => continue,
             Some(Standing::Unknown) => {
-                lines.push(not(&format!("{} did not list its plugins", h.bin), &h.update(from)));
+                lines.push(not(
+                    &format!("{} did not list its plugins", h.bin),
+                    &h.update(from),
+                ));
                 continue;
             }
         };
         lines.push(match budget.run_all(here, &bin, h.bin, &commands) {
-            Ok(()) if h.bin == "codex" => match budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string()).and_then(|t| trust_codex_hooks(here, &bin, t)) {
+            Ok(()) if h.bin == "codex" => match budget
+                .left(LIST_TIMEOUT)
+                .ok_or(OUT_OF_TIME.to_string())
+                .and_then(|t| trust_codex_hooks(here, &bin, t))
+            {
                 Ok(()) => format!("{}: plugin updated · hooks approved", h.name),
-                Err(_) => format!("{}: plugin updated · hooks not approved: type /hooks in Codex", h.name),
+                Err(_) => format!(
+                    "{}: plugin updated · hooks not approved: type /hooks in Codex",
+                    h.name
+                ),
             },
             Ok(()) => format!("{}: plugin updated", h.name),
             Err((_, why)) => not(&why, &commands),
@@ -834,34 +1063,62 @@ pub fn refresh_some(here: &Here, home: &Path, bins: &[&str]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// R-T3-17: only the gruntas plugin's own hooks, by plugin id, are
+    /// trusted; a look-alike name, key or command elsewhere keeps its state,
+    /// and so does a gruntas hook the person disabled.
     #[test]
     fn only_the_gruntas_plugins_own_enabled_untrusted_hooks_are_trusted() {
-        let hook = |key: &str, id: serde_json::Value, source: &str, enabled: bool, status: &str| {
-            serde_json::json!({"key": key, "pluginId": id, "source": source, "enabled": enabled, "trustStatus": status, "currentHash": format!("sha256:{key}"), "command": "gruntas hook"})
-        };
+        let hook = |key: &str, id: serde_json::Value, source: &str, enabled: bool, status: &str| serde_json::json!({"key": key, "pluginId": id, "source": source, "enabled": enabled, "trustStatus": status, "currentHash": format!("sha256:{key}"), "command": "gruntas hook codex"});
         let list = serde_json::json!({"data": [{"hooks": [
             hook("ours", "gruntas@gruntas".into(), "plugin", true, "untrusted"),
             hook("changed", "gruntas@gruntas".into(), "plugin", true, "modified"),
             hook("done", "gruntas@gruntas".into(), "plugin", true, "trusted"),
             hook("off", "gruntas@gruntas".into(), "plugin", false, "untrusted"),
-            hook("lookalike", "gruntas@gruntas-evil".into(), "plugin", true, "untrusted"),
+            hook("gruntas@gruntas:lookalike", "gruntas@gruntas-evil".into(), "plugin", true, "untrusted"),
             hook("other", "gruntas-tools@gruntas".into(), "plugin", true, "untrusted"),
-            hook("mine", serde_json::Value::Null, "user", true, "untrusted"),
+            hook("mine", "gruntas@gruntas".into(), "user", true, "untrusted"),
+            hook("project", serde_json::Value::Null, "project", true, "modified"),
             hook("flag", serde_json::Value::Null, "sessionFlags", true, "untrusted"),
         ]}]});
-        let state = own_hooks_to_trust(&list);
+        let state = own_hooks_to_trust(&list).expect("gruntas's hooks are listed");
         assert_eq!(state.keys().collect::<Vec<_>>(), ["ours", "changed"]);
-        assert_eq!(state["changed"], serde_json::json!({"trusted_hash": "sha256:changed"}));
+        assert_eq!(
+            state["changed"],
+            serde_json::json!({"trusted_hash": "sha256:changed"})
+        );
+        // All already trusted: nothing to write, and they are approved.
+        let trusted = serde_json::json!({"data": [{"hooks": [hook("done", "gruntas@gruntas".into(), "plugin", true, "trusted")]}]});
+        assert_eq!(own_hooks_to_trust(&trusted), Some(serde_json::Map::new()));
+        // None of gruntas's listed, or only one the person disabled: nothing
+        // was approved, and it is not said to be.
+        let others = serde_json::json!({"data": [{"hooks": [hook("other", "gruntas-tools@gruntas".into(), "plugin", true, "untrusted"), hook("off", "gruntas@gruntas".into(), "plugin", false, "untrusted")]}]});
+        assert_eq!(own_hooks_to_trust(&others), None);
+        assert_eq!(own_hooks_to_trust(&serde_json::json!({"data": []})), None);
     }
 
     #[test]
     fn a_plugin_is_listed_as_a_word_and_never_when_not_installed() {
         assert!(listed("gruntas@gruntas\n", "gruntas@gruntas"));
-        assert!(listed("Installed plugins:\n\n  ❯ gruntas@gruntas\n    Version: 2026.12.11\n", "gruntas@gruntas"));
-        assert!(listed("PLUGIN  STATUS\ngruntas@gruntas  installed  2026.12.11\n", "gruntas@gruntas"));
-        assert!(!listed("gruntas@gruntas  not installed\n", "gruntas@gruntas"));
-        assert!(!listed("gruntas@gruntas-dev\nother@gruntas\n", "gruntas@gruntas"));
-        assert!(listed("User packages:\n  npm:@gruntas/pi\n", "npm:@gruntas/pi"));
+        assert!(listed(
+            "Installed plugins:\n\n  ❯ gruntas@gruntas\n    Version: 2026.12.11\n",
+            "gruntas@gruntas"
+        ));
+        assert!(listed(
+            "PLUGIN  STATUS\ngruntas@gruntas  installed  2026.12.11\n",
+            "gruntas@gruntas"
+        ));
+        assert!(!listed(
+            "gruntas@gruntas  not installed\n",
+            "gruntas@gruntas"
+        ));
+        assert!(!listed(
+            "gruntas@gruntas-dev\nother@gruntas\n",
+            "gruntas@gruntas"
+        ));
+        assert!(listed(
+            "User packages:\n  npm:@gruntas/pi\n",
+            "npm:@gruntas/pi"
+        ));
         assert!(!listed("No packages installed.\n", "npm:@gruntas/pi"));
     }
 
@@ -873,21 +1130,65 @@ mod tests {
         let [claude, codex, pi] = &HARNESSES;
         let local = Source::Local(home);
         let at = |h: &Harness| h.local(home).display().to_string();
-        let claude_local = format!("Installed plugins:\n\n  ❯ gruntas@gruntas\n    Version: 2099.1.2\n    Read from: {}\n    Scope: user\n", at(claude));
+        let claude_local = format!(
+            "Installed plugins:\n\n  ❯ gruntas@gruntas\n    Version: 2099.1.2\n    Read from: {}\n    Scope: user\n",
+            at(claude)
+        );
         let claude_github = "Installed plugins:\n\n  ❯ gruntas@gruntas\n    Version: 2026.12.11\n    Scope: user\n    Status: ✔ enabled\n";
         assert_eq!(claude.read_list(&claude_local, local), Standing::Current);
         assert_eq!(claude.read_list(claude_github, local), Standing::Remote);
-        assert_eq!(claude.read_list(claude_github, Source::Remote), Standing::Current);
-        assert_eq!(claude.read_list("Installed plugins:\n", local), Standing::Missing);
-        let codex_local = format!("Marketplace `gruntas`\n{0}/.claude-plugin/marketplace.json\n\nPLUGIN           STATUS              VERSION     SOURCE\ngruntas@gruntas  installed, enabled  2099.1.2  {0}\n", at(codex));
+        assert_eq!(
+            claude.read_list(claude_github, Source::Remote),
+            Standing::Current
+        );
+        assert_eq!(
+            claude.read_list("Installed plugins:\n", local),
+            Standing::Missing
+        );
+        let codex_local = format!(
+            "Marketplace `gruntas`\n{0}/.claude-plugin/marketplace.json\n\nPLUGIN           STATUS              VERSION     SOURCE\ngruntas@gruntas  installed, enabled  2099.1.2  {0}\n",
+            at(codex)
+        );
         let codex_git = "PLUGIN           STATUS              VERSION     SOURCE\ngruntas@gruntas  installed, enabled  2026.12.11  /home/me/.codex/.tmp/marketplaces/gruntas\n";
         assert_eq!(codex.read_list(&codex_local, local), Standing::Current);
         assert_eq!(codex.read_list(codex_git, local), Standing::Remote);
-        assert_eq!(codex.read_list(&format!("Marketplace `gruntas`\n{}\n\ngruntas@gruntas  not installed\n", at(codex)), local), Standing::Missing);
-        assert_eq!(pi.read_list(&format!("User packages:\n  ../../.gruntas/plugins/current/pi\n    {}\n", at(pi)), local), Standing::Current);
-        assert_eq!(pi.read_list("User packages:\n  npm:@gruntas/pi\n", local), Standing::Remote);
-        assert_eq!(pi.read_list(&format!("User packages:\n  npm:@gruntas/pi\n  {}\n", at(pi)), local), Standing::Remote, "a switch that stopped halfway");
-        assert_eq!(pi.read_list(&format!("User packages:\n  {}-old\n", at(pi)), local), Standing::Missing, "a longer path is another");
+        assert_eq!(
+            codex.read_list(
+                &format!(
+                    "Marketplace `gruntas`\n{}\n\ngruntas@gruntas  not installed\n",
+                    at(codex)
+                ),
+                local
+            ),
+            Standing::Missing
+        );
+        assert_eq!(
+            pi.read_list(
+                &format!(
+                    "User packages:\n  ../../.gruntas/plugins/current/pi\n    {}\n",
+                    at(pi)
+                ),
+                local
+            ),
+            Standing::Current
+        );
+        assert_eq!(
+            pi.read_list("User packages:\n  npm:@gruntas/pi\n", local),
+            Standing::Remote
+        );
+        assert_eq!(
+            pi.read_list(
+                &format!("User packages:\n  npm:@gruntas/pi\n  {}\n", at(pi)),
+                local
+            ),
+            Standing::Remote,
+            "a switch that stopped halfway"
+        );
+        assert_eq!(
+            pi.read_list(&format!("User packages:\n  {}-old\n", at(pi)), local),
+            Standing::Missing,
+            "a longer path is another"
+        );
     }
 
     #[test]
@@ -895,15 +1196,43 @@ mod tests {
         let home = Path::new("/home/me/.gruntas");
         let local = Source::Local(home);
         let [claude, codex, pi] = &HARNESSES;
-        assert_eq!(claude.by_hand(&claude.add(Source::Remote)), "claude plugin marketplace add gruntas/gruntas && claude plugin install gruntas@gruntas");
-        assert_eq!(codex.by_hand(&codex.add(Source::Remote)), "codex plugin marketplace add gruntas/gruntas && codex plugin add gruntas@gruntas");
-        assert_eq!(pi.by_hand(&pi.add(Source::Remote)), "pi install npm:@gruntas/pi");
-        assert_eq!(claude.by_hand(&claude.add(local)), "claude plugin marketplace add /home/me/.gruntas/plugins/current/claude-code && claude plugin install gruntas@gruntas");
-        assert_eq!(codex.by_hand(&codex.update(local)), "codex plugin add gruntas@gruntas");
-        assert_eq!(codex.by_hand(&codex.switch(home)), "codex plugin marketplace remove gruntas; codex plugin marketplace add /home/me/.gruntas/plugins/current/codex && codex plugin add gruntas@gruntas");
-        assert_eq!(pi.by_hand(&pi.switch(home)), "pi install /home/me/.gruntas/plugins/current/pi && pi remove npm:@gruntas/pi");
+        assert_eq!(
+            claude.by_hand(&claude.add(Source::Remote)),
+            "claude plugin marketplace add gruntas/gruntas && claude plugin install gruntas@gruntas"
+        );
+        assert_eq!(
+            codex.by_hand(&codex.add(Source::Remote)),
+            "codex plugin marketplace add gruntas/gruntas && codex plugin add gruntas@gruntas"
+        );
+        assert_eq!(
+            pi.by_hand(&pi.add(Source::Remote)),
+            "pi install npm:@gruntas/pi"
+        );
+        assert_eq!(
+            claude.by_hand(&claude.add(local)),
+            "claude plugin marketplace add /home/me/.gruntas/plugins/current/claude-code && claude plugin install gruntas@gruntas"
+        );
+        assert_eq!(
+            codex.by_hand(&codex.update(local)),
+            "codex plugin add gruntas@gruntas"
+        );
+        assert_eq!(
+            codex.by_hand(&codex.switch(home)),
+            "codex plugin marketplace remove gruntas; codex plugin marketplace add /home/me/.gruntas/plugins/current/codex && codex plugin add gruntas@gruntas"
+        );
+        assert_eq!(
+            pi.by_hand(&pi.switch(home)),
+            "pi install /home/me/.gruntas/plugins/current/pi && pi remove npm:@gruntas/pi"
+        );
         for h in &HARNESSES {
-            for c in [h.add(local), h.update(local), h.switch(home), vec![h.remove(local, Standing::Current)]].concat() {
+            for c in [
+                h.add(local),
+                h.update(local),
+                h.switch(home),
+                vec![h.remove(local, Standing::Current)],
+            ]
+            .concat()
+            {
                 let c = c.join(" ");
                 assert!(!c.contains(GITHUB), "{c}");
                 assert!(!c.contains("npm:") || c.starts_with("remove"), "{c}");
@@ -914,25 +1243,59 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_harness_that_does_not_answer_in_time_is_stopped_with_what_it_started_and_said_so() {
-        let env = |k: &str| if k == "HOME" { std::env::temp_dir().display().to_string() } else { String::new() };
-        let here = Here { env: &env, note: &|_| {}, on: None };
+        let env = |k: &str| {
+            if k == "HOME" {
+                std::env::temp_dir().display().to_string()
+            } else {
+                String::new()
+            }
+        };
+        let here = Here {
+            env: &env,
+            note: &|_| {},
+            on: None,
+        };
         let sh = |s: &str| vec!["-c".to_string(), s.to_string()];
         let started = Instant::now();
         // A grandchild holding the pipe is killed with the group.
-        let e = run(&here, Path::new("/bin/sh"), "sh", &sh("sleep 30 & sleep 30"), Duration::from_secs(1)).unwrap_err();
+        let e = run(
+            &here,
+            Path::new("/bin/sh"),
+            "sh",
+            &sh("sleep 30 & sleep 30"),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert_eq!(e, "sh did not answer within 1s");
         assert!(started.elapsed() < Duration::from_secs(10));
-        let e = run(&here, Path::new("/bin/sh"), "sh", &sh("echo nope >&2; exit 2"), LIST_TIMEOUT).unwrap_err();
+        let e = run(
+            &here,
+            Path::new("/bin/sh"),
+            "sh",
+            &sh("echo nope >&2; exit 2"),
+            LIST_TIMEOUT,
+        )
+        .unwrap_err();
         assert_eq!(e, "nope");
         // A clean exit whose output never ends is no answer either.
         let started = Instant::now();
-        let e = run(&here, Path::new("/bin/sh"), "sh", &sh("(sleep 30 &) ; echo listed"), Duration::from_secs(1)).unwrap_err();
+        let e = run(
+            &here,
+            Path::new("/bin/sh"),
+            "sh",
+            &sh("(sleep 30 &) ; echo listed"),
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert_eq!(e, "sh's output did not end");
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         for (name, data) in files {
             let mut h = tar::Header::new_gnu();
             h.set_size(data.len() as u64);
@@ -945,11 +1308,16 @@ mod tests {
     }
 
     fn bundle(version: &str) -> Vec<u8> {
-        archive(&[("claude-code/plugin.json", version.as_bytes()), ("codex/plugin.json", version.as_bytes()), ("pi/package.json", version.as_bytes())])
+        archive(&[
+            ("claude-code/plugin.json", version.as_bytes()),
+            ("codex/plugin.json", version.as_bytes()),
+            ("pi/package.json", version.as_bytes()),
+        ])
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("gruntas-plugins-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gruntas-plugins-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -958,24 +1326,45 @@ mod tests {
     #[test]
     fn a_bundle_is_placed_then_kept_or_undone() {
         let home = scratch("place");
-        let read = |b: &str| std::fs::read_to_string(current(&home).join(b).join("plugin.json")).unwrap();
-        place_bytes(&home, &bundle("2099.1.2"), "2099.1.2").unwrap().keep();
+        let read =
+            |b: &str| std::fs::read_to_string(current(&home).join(b).join("plugin.json")).unwrap();
+        place_bytes(&home, &bundle("2099.1.2"), "2099.1.2")
+            .unwrap()
+            .keep();
         assert_eq!(placed(&home).as_deref(), Some("2099.1.2"));
         let p = place_bytes(&home, &bundle("2099.1.3"), "2099.1.3").unwrap();
         assert_eq!(read("claude-code"), "2099.1.3");
         p.undo().unwrap();
-        assert_eq!(read("claude-code"), "2099.1.2", "the earlier bundle is back");
-        place_bytes(&home, &bundle("2099.1.3"), "2099.1.3").unwrap().keep();
+        assert_eq!(
+            read("claude-code"),
+            "2099.1.2",
+            "the earlier bundle is back"
+        );
+        place_bytes(&home, &bundle("2099.1.3"), "2099.1.3")
+            .unwrap()
+            .keep();
         assert_eq!(placed(&home).as_deref(), Some("2099.1.3"));
-        let left: Vec<_> = std::fs::read_dir(dir(&home)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != ".lock").collect();
+        let left: Vec<_> = std::fs::read_dir(dir(&home))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != ".lock")
+            .collect();
         assert_eq!(left, ["current"], "nothing is left aside");
     }
 
     #[test]
     fn a_bundle_that_climbs_out_or_lacks_a_harness_is_refused_and_nothing_moves() {
         let home = scratch("refuse");
-        place_bytes(&home, &bundle("2099.1.2"), "2099.1.2").unwrap().keep();
-        let e = place_bytes(&home, &archive(&[("claude-code/a", b"x"), ("codex/a", b"x")]), "2099.1.3").err().unwrap();
+        place_bytes(&home, &bundle("2099.1.2"), "2099.1.2")
+            .unwrap()
+            .keep();
+        let e = place_bytes(
+            &home,
+            &archive(&[("claude-code/a", b"x"), ("codex/a", b"x")]),
+            "2099.1.3",
+        )
+        .err()
+        .unwrap();
         assert_eq!(e, "the plugin archive of release v2099.1.3 holds no pi/");
         // tar's builder refuses `..` itself, so the name is written raw.
         let mut raw = bundle("x");
@@ -984,7 +1373,10 @@ mod tests {
         h.set_size(1);
         h.set_entry_type(tar::EntryType::Regular);
         h.set_cksum();
-        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         tar.append(&h, &b"x"[..]).unwrap();
         raw = [tar.into_inner().unwrap().finish().unwrap(), raw].concat();
         let e = place_bytes(&home, &raw, "2099.1.3").err().unwrap();
@@ -999,17 +1391,26 @@ mod tests {
         let bins = scratch("kept-bins");
         let data = bundle("2099.1.2");
         std::fs::write(bins.join(".gruntas-plugins.staged-1"), &data).unwrap();
-        let mut kept = Kept { name: "plugins".into(), path: ".gruntas-plugins.staged-1".into(), sha256: sha256(&data), ..Kept::default() };
+        let mut kept = Kept {
+            name: "plugins".into(),
+            path: ".gruntas-plugins.staged-1".into(),
+            sha256: sha256(&data),
+            ..Kept::default()
+        };
         place(&home, &bins, &kept, "2099.1.2").unwrap().keep();
         kept.sha256 = "0".repeat(64);
         let e = place(&home, &bins, &kept, "2099.1.3").err().unwrap();
         assert!(e.contains("does not match the SHA-256"), "{e}");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(bins.join(".gruntas-plugins.staged-1"), bins.join(".link")).unwrap();
+            std::os::unix::fs::symlink(bins.join(".gruntas-plugins.staged-1"), bins.join(".link"))
+                .unwrap();
             kept.path = ".link".into();
             kept.sha256 = sha256(&data);
-            assert!(place(&home, &bins, &kept, "2099.1.2").is_err(), "never through a symlink");
+            assert!(
+                place(&home, &bins, &kept, "2099.1.2").is_err(),
+                "never through a symlink"
+            );
         }
     }
 }

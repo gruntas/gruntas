@@ -59,7 +59,13 @@ mod tests {
 
     #[test]
     fn a_welcome_round_trips_and_nothing_else_reads() {
-        let w = Welcome { inviter: [1; 32], head: Head { seq: 3, hash: [2; 32] } };
+        let w = Welcome {
+            inviter: [1; 32],
+            head: Head {
+                seq: 3,
+                hash: [2; 32],
+            },
+        };
         let b = w.encode();
         assert_eq!(Welcome::decode(&b), Some(w));
         assert_eq!(Welcome::decode(&b[..b.len() - 1]), None);

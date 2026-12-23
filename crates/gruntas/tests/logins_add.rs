@@ -21,7 +21,7 @@ mod pty;
 
 use device_list::People;
 use gruntas_client::device_chain::{Chain, SignedEntry};
-use gruntas_client::e2e::{unhex, AccountKey, DeviceId};
+use gruntas_client::e2e::{AccountKey, DeviceId, unhex};
 use gruntas_client::host_command::{self, HostCommand};
 use gruntas_client::keystore::Keystore;
 use gruntas_client::logins::Login;
@@ -34,8 +34,8 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "krowk_sk_logins_add_00000000000000000000";
@@ -88,10 +88,22 @@ fn home(root: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(home.join(".gruntas")).unwrap();
     for (bin, text) in [("claude", fake_claude(root)), ("codex", fake_codex(root))] {
         std::fs::write(home.join("bin").join(bin), text).unwrap();
-        std::fs::set_permissions(home.join("bin").join(bin), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            home.join("bin").join(bin),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
     }
-    std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/setup/fake-ssh"), home.join("bin/ssh")).unwrap();
-    std::fs::write(home.join(".gruntas/config.json"), "{\"server\": {\"declined\": true}}\n").unwrap();
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/setup/fake-ssh"),
+        home.join("bin/ssh"),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".gruntas/config.json"),
+        "{\"server\": {\"declined\": true}}\n",
+    )
+    .unwrap();
     home
 }
 
@@ -100,7 +112,10 @@ fn gruntas(home: &Path, api: &str, name: &str, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
     c.args(args)
         .env_clear()
-        .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", home.join("bin").display()),
+        )
         .env("HOME", home)
         .env("TERM", "xterm-256color")
         .env("GRUNTAS_NO_UPDATE_CHECK", "1")
@@ -119,12 +134,24 @@ fn gruntas(home: &Path, api: &str, name: &str, args: &[&str]) -> Command {
 
 /// `home` signed in with its own key of the person's.
 fn signs_in(home: &Path, api: &str, name: &str) {
-    let out = gruntas(home, api, name, &["login", "--token", &device_list::key(TOKEN, name)]).stdin(Stdio::null()).output().unwrap();
+    let out = gruntas(
+        home,
+        api,
+        name,
+        &["login", "--token", &device_list::key(TOKEN, name)],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
     assert!(out.status.success(), "{}", said(&out));
 }
 
 fn said(o: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 /// What the laptop holds: a Claude account and its shared token when
@@ -143,10 +170,21 @@ fn accounts(home: &Path, token: bool) {
         "codex:work": { "kind": "codex-app-server", "codexHome": work },
     });
     if token {
-        instances["claude:herder"] = serde_json::json!({ "kind": "claude-code", "configDir": herder });
-        gruntas_harness::oauth::Store::new(home.join(".gruntas/credentials.json")).save_login("claude:herder", &Login::new(CLAUDE_LOGIN.into()), gruntas_harness::oauth::LoginOrigin::Made).unwrap();
+        instances["claude:herder"] =
+            serde_json::json!({ "kind": "claude-code", "configDir": herder });
+        gruntas_harness::oauth::Store::new(home.join(".gruntas/credentials.json"))
+            .save_login(
+                "claude:herder",
+                &Login::new(CLAUDE_LOGIN.into()),
+                gruntas_harness::oauth::LoginOrigin::Made,
+            )
+            .unwrap();
     }
-    std::fs::write(home.join(".gruntas/config.json"), serde_json::to_string_pretty(&serde_json::json!({ "instances": instances })).unwrap()).unwrap();
+    std::fs::write(
+        home.join(".gruntas/config.json"),
+        serde_json::to_string_pretty(&serde_json::json!({ "instances": instances })).unwrap(),
+    )
+    .unwrap();
 }
 
 /// The person's laptop: on their list, its accounts held, and, while it
@@ -191,10 +229,22 @@ impl Laptop {
                 })
             }
         };
-        let introductions = Introductions::with_timing(Box::new(build), Timing { poll: Duration::from_millis(50), wait: WAIT });
+        let introductions = Introductions::with_timing(
+            Box::new(build),
+            Timing {
+                poll: Duration::from_millis(50),
+                wait: WAIT,
+            },
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (introductions, stop, home, keys, client) = (introductions.clone(), stop.clone(), home.clone(), keys.clone(), client.clone());
+            let (introductions, stop, home, keys, client) = (
+                introductions.clone(),
+                stop.clone(),
+                home.clone(),
+                keys.clone(),
+                client.clone(),
+            );
             let me = device.id();
             std::thread::spawn(move || {
                 let mut answered = 0;
@@ -214,7 +264,13 @@ impl Laptop {
                 answered
             })
         };
-        Laptop { home, keys, introductions, stop, thread: Some(thread) }
+        Laptop {
+            home,
+            keys,
+            introductions,
+            stop,
+            thread: Some(thread),
+        }
     }
 
     /// The code the laptop shows for a pairing other than `not`.
@@ -248,7 +304,16 @@ impl Drop for Laptop {
 
 /// The person's list as the registry has it now.
 fn entries(client: &gruntas_api::Client) -> Vec<SignedEntry> {
-    client.device_list_all().unwrap().entries.iter().map(|e| SignedEntry::from_parts(unhex(&e.entry).unwrap(), &unhex(&e.signatures).unwrap()).unwrap()).collect()
+    client
+        .device_list_all()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| {
+            SignedEntry::from_parts(unhex(&e.entry).unwrap(), &unhex(&e.signatures).unwrap())
+                .unwrap()
+        })
+        .collect()
 }
 
 /// The same, verified.
@@ -257,8 +322,19 @@ fn listed(client: &gruntas_api::Client) -> Chain {
 }
 
 /// One `logins` command, answered as the laptop's daemon answers it.
-fn answer(client: &Arc<gruntas_api::Client>, home: &Path, keys: &Keystore, me: DeviceId, c: &gruntas_api::sync::DeliveredCommand) {
-    let a = Announcer { api: client.clone(), keys: keys.user_keys().unwrap().unwrap(), chain: listed(client), device: me };
+fn answer(
+    client: &Arc<gruntas_api::Client>,
+    home: &Path,
+    keys: &Keystore,
+    me: DeviceId,
+    c: &gruntas_api::sync::DeliveredCommand,
+) {
+    let a = Announcer {
+        api: client.clone(),
+        keys: keys.user_keys().unwrap().unwrap(),
+        chain: listed(client),
+        device: me,
+    };
     let from = DeviceId::parse(&c.from).unwrap();
     let gruntas_home = home.join(".gruntas");
     let home = home.to_path_buf();
@@ -267,13 +343,42 @@ fn answer(client: &Arc<gruntas_api::Client>, home: &Path, keys: &Keystore, me: D
         "PATH" => home.join("bin").display().to_string(),
         _ => String::new(),
     };
-    let provider = ProviderAuth { config: gruntas_home.join("config.json"), credentials: gruntas_home.join("credentials.json"), env: &env };
-    let answer = match host_command::open_command(&c.sealed, &c.id, &from, &a.device, &a.keys, &a.chain, gruntas_client::remote::Remote::Steer).unwrap() {
-        Ok(HostCommand::Logins { have }) => holder::answer(&provider, &a, &keys.signing_key().unwrap(), &c.id, &from, &have),
+    let provider = ProviderAuth {
+        config: gruntas_home.join("config.json"),
+        credentials: gruntas_home.join("credentials.json"),
+        env: &env,
+    };
+    let answer = match host_command::open_command(
+        &c.sealed,
+        &c.id,
+        &from,
+        &a.device,
+        &a.keys,
+        &a.chain,
+        gruntas_client::remote::Remote::Steer,
+    )
+    .unwrap()
+    {
+        Ok(HostCommand::Logins { have }) => holder::answer(
+            &provider,
+            &a,
+            &keys.signing_key().unwrap(),
+            &c.id,
+            &from,
+            &have,
+        ),
         Ok(other) => panic!("not a logins command: {other:?}"),
         Err(refused) => refused,
     };
-    let (sealed, record) = host_command::seal_answer_or_record(&answer, &c.id, &a.device, &from, &a.keys, a.chain.generation()).unwrap();
+    let (sealed, record) = host_command::seal_answer_or_record(
+        &answer,
+        &c.id,
+        &a.device,
+        &from,
+        &a.keys,
+        a.chain.generation(),
+    )
+    .unwrap();
     if let Some(record) = record {
         a.api.put_answer_record(&c.id, &record).unwrap();
     }
@@ -286,7 +391,11 @@ fn new_machine(root: &Path, api: &str, name: &str) -> PathBuf {
     let home = home(root, name);
     signs_in(&home, api, name);
     // Signed in, with its join owed, as setup's sign-in step leaves it.
-    std::fs::write(home.join(".gruntas/first-run.json"), "{\"pending\": true, \"always_on_asked\": true}\n").unwrap();
+    std::fs::write(
+        home.join(".gruntas/first-run.json"),
+        "{\"pending\": true, \"always_on_asked\": true}\n",
+    )
+    .unwrap();
     home
 }
 
@@ -297,16 +406,31 @@ fn asked(t: &pty::Pty, question: &str) -> usize {
 
 /// The accounts `home` has defined in its config.
 fn defined(home: &Path) -> Vec<String> {
-    let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join(".gruntas/config.json")).unwrap()).unwrap();
-    config["instances"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(".gruntas/config.json")).unwrap())
+            .unwrap();
+    config["instances"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn on_list(api: &str, name: &str) -> bool {
-    listed(&gruntas_api::Client::new(api, &device_list::key(TOKEN, "laptop"))).devices().iter().any(|d| d.name == name)
+    listed(&gruntas_api::Client::new(
+        api,
+        &device_list::key(TOKEN, "laptop"),
+    ))
+    .devices()
+    .iter()
+    .any(|d| d.name == name)
 }
 
 fn says(t: &pty::Pty, needle: &str) {
-    assert!(t.wait_for(needle, WAIT).is_some(), "{needle:?} not shown: {:?}", t.text());
+    assert!(
+        t.wait_for(needle, WAIT).is_some(),
+        "{needle:?} not shown: {:?}",
+        t.text()
+    );
 }
 
 /// Types `keys` once what came before has settled.
@@ -317,7 +441,13 @@ fn types(t: &mut pty::Pty, keys: &[u8]) {
 
 /// `gruntas sync join` at a terminal on `home`, the laptop's code typed at
 /// its prompt and the server question declined, up to D7's question.
-fn joins_at_a_terminal(laptop: &Laptop, home: &Path, api: &str, name: &str, not: Option<&str>) -> (pty::Pty, String) {
+fn joins_at_a_terminal(
+    laptop: &Laptop,
+    home: &Path,
+    api: &str,
+    name: &str,
+    not: Option<&str>,
+) -> (pty::Pty, String) {
     let mut t = pty::Pty::spawn(gruntas(home, api, name, &["sync", "join"]), 200, 50);
     says(&t, "'laptop' is showing a code for this machine");
     let (pairing, code) = laptop.code(not);
@@ -335,22 +465,37 @@ fn joins_at_a_terminal(laptop: &Laptop, home: &Path, api: &str, name: &str, not:
 #[test]
 fn lc05_setup_by_code_asks_and_copies_on_yes() {
     let root = root("ask");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, true, true);
 
     // "n": joined, and nothing copied.
     let desk = new_machine(&root, &api, "desk");
     let (mut t, pairing) = joins_at_a_terminal(&laptop, &desk, &api, "desk", None);
-    assert!(t.screen().contains(&format!("? {ASKED} [Y/n]")), "{}", t.screen());
+    assert!(
+        t.screen().contains(&format!("? {ASKED} [Y/n]")),
+        "{}",
+        t.screen()
+    );
     types(&mut t, b"n\r");
     let status = t.wait(WAIT).expect("gruntas ended");
     let text = t.text();
     println!("n:\n{text}");
     assert!(status.success(), "{text:?}");
     assert_eq!(asked(&t, ASKED), 1, "asked once: {}", t.screen());
-    assert!(!text.contains("Copied from") && !text.contains("Couldn't copy"), "{text:?}");
-    assert!(defined(&desk).is_empty(), "nothing copied: {:?}", defined(&desk));
+    assert!(
+        !text.contains("Copied from") && !text.contains("Couldn't copy"),
+        "{text:?}"
+    );
+    assert!(
+        defined(&desk).is_empty(),
+        "nothing copied: {:?}",
+        defined(&desk)
+    );
     assert!(on_list(&api, "desk"));
 
     // Enter: the copy runs, and its summary is printed.
@@ -363,12 +508,20 @@ fn lc05_setup_by_code_asks_and_copies_on_yes() {
     println!("Enter:\n{text}");
     assert!(status.success(), "{text:?}");
     assert_eq!(asked(&t, ASKED), 1, "asked once: {}", t.screen());
-    for line in ["Copied from laptop: claude:herder, codex:work", "Not copied: claude:trip1 isn't shared yet; run gruntas providers share on laptop"] {
+    for line in [
+        "Copied from laptop: claude:herder, codex:work",
+        "Not copied: claude:trip1 isn't shared yet; run gruntas providers share on laptop",
+    ] {
         assert!(text.contains(line), "{line:?} in {text:?}");
     }
     assert_eq!(defined(&studio), ["claude:herder", "codex:work"]);
-    let kept = gruntas_harness::oauth::Store::new(studio.join(".gruntas/credentials.json")).logins().unwrap();
-    assert_eq!(kept["claude:herder"].login.expose(), CLAUDE_LOGIN.as_bytes());
+    let kept = gruntas_harness::oauth::Store::new(studio.join(".gruntas/credentials.json"))
+        .logins()
+        .unwrap();
+    assert_eq!(
+        kept["claude:herder"].login.expose(),
+        CLAUDE_LOGIN.as_bytes()
+    );
     for secret in [CLAUDE_LOGIN, "codex-login-add-0001"] {
         assert!(!text.contains(secret), "a login on the terminal");
     }
@@ -387,7 +540,13 @@ fn lc05_setup_by_code_asks_and_copies_on_yes() {
 
 /// `gruntas setup` on `home` off a terminal, the line `code` piped in when
 /// there is one.
-fn setup_off_terminal(home: &Path, api: &str, name: &str, code: Option<&str>, copy_wait: Option<&str>) -> Output {
+fn setup_off_terminal(
+    home: &Path,
+    api: &str,
+    name: &str,
+    code: Option<&str>,
+    copy_wait: Option<&str>,
+) -> Output {
     let mut c = gruntas(home, api, name, &["setup", "--format", "human"]);
     if code.is_some() {
         c.arg("--code-stdin");
@@ -395,7 +554,9 @@ fn setup_off_terminal(home: &Path, api: &str, name: &str, code: Option<&str>, co
     if let Some(s) = copy_wait {
         c.env("GRUNTAS_TEST_COPY_WAIT", s);
     }
-    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     if let Some(code) = code {
@@ -407,12 +568,26 @@ fn setup_off_terminal(home: &Path, api: &str, name: &str, code: Option<&str>, co
 
 /// `gruntas setup` off a terminal on a new machine: first it has the
 /// laptop show a code, then joins with the code piped in.
-fn joins_off_terminal(laptop: &Laptop, root: &Path, api: &str, name: &str, copy_wait: Option<&str>) -> (PathBuf, Output) {
+fn joins_off_terminal(
+    laptop: &Laptop,
+    root: &Path,
+    api: &str,
+    name: &str,
+    copy_wait: Option<&str>,
+) -> (PathBuf, Output) {
     let home = new_machine(root, api, name);
     let first = setup_off_terminal(&home, api, name, None, None);
-    assert_eq!(first.status.code(), Some(3), "waits on the code: {}", said(&first));
+    assert_eq!(
+        first.status.code(),
+        Some(3),
+        "waits on the code: {}",
+        said(&first)
+    );
     let (_, code) = laptop.code(None);
-    (home.clone(), setup_off_terminal(&home, api, name, Some(&code), copy_wait))
+    (
+        home.clone(),
+        setup_off_terminal(&home, api, name, Some(&code), copy_wait),
+    )
 }
 
 /// D7, R-LOGIN-12: with no terminal (`gruntas setup --code-stdin`, as an
@@ -422,34 +597,77 @@ fn joins_off_terminal(laptop: &Laptop, root: &Path, api: &str, name: &str, copy_
 #[test]
 fn lc05_setup_with_no_terminal_copies_without_asking() {
     let root = root("stdin");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, false, true);
     let journey = root.join("journey.log");
     let (desk, out) = {
         let home = new_machine(&root, &api, "desk");
         let first = setup_off_terminal(&home, &api, "desk", None, None);
-        assert_eq!(first.status.code(), Some(3), "waits on the code: {}", said(&first));
+        assert_eq!(
+            first.status.code(),
+            Some(3),
+            "waits on the code: {}",
+            said(&first)
+        );
         let (_, code) = laptop.code(None);
-        let mut c = gruntas(&home, &api, "desk", &["setup", "--code-stdin", "--format", "human"]);
-        c.env("GRUNTAS_TEST_JOURNEY_LOG", &journey).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut c = gruntas(
+            &home,
+            &api,
+            "desk",
+            &["setup", "--code-stdin", "--format", "human"],
+        );
+        c.env("GRUNTAS_TEST_JOURNEY_LOG", &journey)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{code}\n").as_bytes())
+            .unwrap();
         (home, child.wait_with_output().unwrap())
     };
     let text = said(&out);
     println!("{text}");
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.contains("Joined as 'desk'"), "{text}");
-    assert!(!text.contains("Copy your accounts"), "no question off a terminal: {text}");
+    assert!(
+        !text.contains("Copy your accounts"),
+        "no question off a terminal: {text}"
+    );
     let questions = std::fs::read_to_string(&journey).unwrap_or_default();
-    assert!(!questions.contains("Copy your accounts"), "no question asked: {questions}");
+    assert!(
+        !questions.contains("Copy your accounts"),
+        "no question asked: {questions}"
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("Copied from laptop: codex:work\n"), "{text}");
-    assert!(stdout.contains("Not copied: claude:trip1 isn't shared yet; run gruntas providers share on laptop\n"), "the share hint: {text}");
+    assert!(
+        stdout.contains("Copied from laptop: codex:work\n"),
+        "{text}"
+    );
+    assert!(
+        stdout.contains(
+            "Not copied: claude:trip1 isn't shared yet; run gruntas providers share on laptop\n"
+        ),
+        "the share hint: {text}"
+    );
     assert_eq!(defined(&desk), ["codex:work"]);
-    assert_eq!(std::fs::read_to_string(desk.join(".gruntas/accounts/codex-work").join(login_file())).unwrap(), CODEX_LOGIN);
-    assert!(!text.contains("codex-login-add-0001"), "a login in what was said");
+    assert_eq!(
+        std::fs::read_to_string(desk.join(".gruntas/accounts/codex-work").join(login_file()))
+            .unwrap(),
+        CODEX_LOGIN
+    );
+    assert!(
+        !text.contains("codex-login-add-0001"),
+        "a login in what was said"
+    );
     assert_eq!(laptop.stops(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -463,7 +681,10 @@ fn adds_studio(laptop: &Laptop, root: &Path, api: &str, args: &[&str]) -> (PathB
     let mut c = gruntas(&laptop.home, api, "laptop", &all);
     c.env("FAKE_SSH_REMOTE_HOME", &studio)
         .env("FAKE_SSH_REMOTE_NAME", "studio")
-        .env("FAKE_SSH_REMOTE_PATH", format!("{}:/usr/bin:/bin", studio.join("bin").display()))
+        .env(
+            "FAKE_SSH_REMOTE_PATH",
+            format!("{}:/usr/bin:/bin", studio.join("bin").display()),
+        )
         .env("FAKE_SSH_LOG", root.join("ssh.log"))
         .env("GRUNTAS_TEST_VERSION", "2026.12.14");
     (studio, c)
@@ -482,13 +703,25 @@ fn attended(home: &Path) {
     };
     let dir = gruntas_harness::daemon::dir(&env).unwrap();
     let mut registry = Registry::read(&dir);
-    registry.apply(&Activity::Register(Registration { session_id: "s-attended".into(), harness: PluginHarness::Claude, harness_pid: Some(std::process::id()), config_home: None, cwd: None, repository: None, transcript_path: None, attendance: Some(Attendance::Attended) }));
+    registry.apply(&Activity::Register(Registration {
+        session_id: "s-attended".into(),
+        harness: PluginHarness::Claude,
+        harness_pid: Some(std::process::id()),
+        config_home: None,
+        cwd: None,
+        repository: None,
+        transcript_path: None,
+        attendance: Some(Attendance::Attended),
+    }));
     registry.save(&dir).unwrap();
 }
 
 /// Whether B was asked to copy over the ssh.
 fn copied_over_ssh(root: &Path) -> bool {
-    std::fs::read_to_string(root.join("ssh.log")).unwrap_or_default().lines().any(|l| l.starts_with("argv ") && l.contains("providers copy --from"))
+    std::fs::read_to_string(root.join("ssh.log"))
+        .unwrap_or_default()
+        .lines()
+        .any(|l| l.starts_with("argv ") && l.contains("providers copy --from"))
 }
 
 /// R-LOGIN-12: way A asks on A's terminal and, on a yes, runs `gruntas
@@ -498,7 +731,11 @@ fn copied_over_ssh(root: &Path) -> bool {
 #[test]
 fn lc05_way_a_asks_on_a_and_copies_on_b() {
     let root = root("waya");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, true, true);
     signs_in(&laptop.home, &api, "laptop");
@@ -510,20 +747,37 @@ fn lc05_way_a_asks_on_a_and_copies_on_b() {
     let screen = t.screen();
     let before = &screen[..screen.find(asked).unwrap()];
     assert!(before.starts_with("✓ gruntas installed on studio\n✓ 'studio' joined your machines. It came through your ssh.\n"), "{before}");
-    assert!(!before.contains("Copied") && !before.contains("Couldn't copy"), "{before:?}");
+    assert!(
+        !before.contains("Copied") && !before.contains("Couldn't copy"),
+        "{before:?}"
+    );
     types(&mut t, b"\r");
     says(&t, "Copied from laptop:");
     let status = t.wait(WAIT).expect("gruntas ended");
     let text = t.text();
     println!("{text}");
     assert!(status.success(), "{text:?}");
-    assert_eq!(t.screen().lines().filter(|l| l.contains(asked)).count(), 1, "{}", t.screen());
+    assert_eq!(
+        t.screen().lines().filter(|l| l.contains(asked)).count(),
+        1,
+        "{}",
+        t.screen()
+    );
     // B's summary, each line under B's name: "here" in it is B.
-    assert!(text.contains("studio: Copied from laptop: claude:herder, codex:work"), "{text:?}");
+    assert!(
+        text.contains("studio: Copied from laptop: claude:herder, codex:work"),
+        "{text:?}"
+    );
     // On B, over the same ssh.
     let ssh = std::fs::read_to_string(root.join("ssh.log")).unwrap();
     let id = laptop.keys.device().unwrap().unwrap().id().to_string();
-    assert!(ssh.lines().any(|l| l.starts_with("argv ") && l.contains("-- studio sh -c") && l.contains("providers copy --from") && l.contains(&id)), "{ssh}");
+    assert!(
+        ssh.lines().any(|l| l.starts_with("argv ")
+            && l.contains("-- studio sh -c")
+            && l.contains("providers copy --from")
+            && l.contains(&id)),
+        "{ssh}"
+    );
     assert_eq!(defined(&studio), ["claude:herder", "codex:work"]);
     assert_eq!(laptop.stops(), 1);
     let _ = std::fs::remove_dir_all(&root);
@@ -534,7 +788,11 @@ fn lc05_way_a_asks_on_a_and_copies_on_b() {
 #[test]
 fn lc05_a_failed_copy_leaves_the_machine_added() {
     let root = root("fails");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     // It opens the pairing, and answers no `logins` command.
     let laptop = Laptop::new(&root, &api, true, false);
@@ -553,7 +811,13 @@ fn lc05_a_failed_copy_leaves_the_machine_added() {
         "{text}"
     );
     assert!(on_list(&api, "desk"));
-    assert!(Keystore::new(&desk.join(".gruntas")).user_keys().unwrap().is_some(), "joined, holding the user key");
+    assert!(
+        Keystore::new(&desk.join(".gruntas"))
+            .user_keys()
+            .unwrap()
+            .is_some(),
+        "joined, holding the user key"
+    );
     assert!(defined(&desk).is_empty(), "nothing written");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -562,7 +826,11 @@ fn lc05_a_failed_copy_leaves_the_machine_added() {
 #[test]
 fn lc05_way_a_no_copies_nothing() {
     let root = root("wayan");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, true, true);
     signs_in(&laptop.home, &api, "laptop");
@@ -573,7 +841,10 @@ fn lc05_way_a_no_copies_nothing() {
     let status = t.wait(WAIT).expect("gruntas ended");
     let text = t.text();
     assert!(status.success(), "{text:?}");
-    assert!(!text.contains("Copied") && !text.contains("Couldn't copy"), "{text:?}");
+    assert!(
+        !text.contains("Copied") && !text.contains("Couldn't copy"),
+        "{text:?}"
+    );
     assert!(!copied_over_ssh(&root), "no copy on B");
     assert!(defined(&studio).is_empty());
     assert!(on_list(&api, "studio"));
@@ -586,7 +857,11 @@ fn lc05_way_a_no_copies_nothing() {
 #[test]
 fn lc05_way_a_off_a_terminal_copies_without_asking() {
     let root = root("wayaoff");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, true, true);
     signs_in(&laptop.home, &api, "laptop");
@@ -597,14 +872,22 @@ fn lc05_way_a_off_a_terminal_copies_without_asking() {
     println!("{text}");
     assert!(out.status.success(), "{text}");
     assert!(!text.contains("Copy your accounts"), "no question: {text}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("studio: Copied from laptop: claude:herder, codex:work\n"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("studio: Copied from laptop: claude:herder, codex:work\n"),
+        "{text}"
+    );
     assert_eq!(defined(&studio), ["claude:herder", "codex:work"]);
     assert!(copied_over_ssh(&root));
     assert_eq!(laptop.stops(), 1);
     let _ = std::fs::remove_dir_all(&root);
 
     let root = self::root("wayajson");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, true, true);
     signs_in(&laptop.home, &api, "laptop");
@@ -614,9 +897,14 @@ fn lc05_way_a_off_a_terminal_copies_without_asking() {
     let text = said(&out);
     println!("{text}");
     assert!(out.status.success(), "{text}");
-    let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("stdout is JSON alone ({e}): {text}"));
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("stdout is JSON alone ({e}): {text}"));
     assert!(data.to_string().contains("\"studio\""), "{data}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("studio: Copied from laptop: claude:herder, codex:work\n"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("studio: Copied from laptop: claude:herder, codex:work\n"),
+        "{text}"
+    );
     assert_eq!(defined(&studio), ["claude:herder", "codex:work"]);
     assert_eq!(laptop.stops(), 1);
     let _ = std::fs::remove_dir_all(&root);
@@ -627,14 +915,22 @@ fn lc05_way_a_off_a_terminal_copies_without_asking() {
 #[test]
 fn lc05_way_a_failed_copy_says_to_try_again_on_b() {
     let root = root("wayafail");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     // It answers no `logins` command.
     let laptop = Laptop::new(&root, &api, true, false);
     signs_in(&laptop.home, &api, "laptop");
     attended(&laptop.home);
     let (studio, mut c) = adds_studio(&laptop, &root, &api, &["--format", "human"]);
-    let out = c.env("GRUNTAS_TEST_COPY_WAIT", "1").stdin(Stdio::null()).output().unwrap();
+    let out = c
+        .env("GRUNTAS_TEST_COPY_WAIT", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     let text = said(&out);
     println!("{text}");
     assert!(out.status.success(), "the add stands: {text}");
@@ -647,7 +943,10 @@ fn lc05_way_a_failed_copy_says_to_try_again_on_b() {
         ),
         "{text}"
     );
-    assert!(!text.contains("\n    gruntas providers copy"), "not a command for this machine: {text}");
+    assert!(
+        !text.contains("\n    gruntas providers copy"),
+        "not a command for this machine: {text}"
+    );
     assert!(on_list(&api, "studio"));
     assert!(defined(&studio).is_empty());
     let _ = std::fs::remove_dir_all(&root);
@@ -658,27 +957,51 @@ fn lc05_way_a_failed_copy_says_to_try_again_on_b() {
 #[test]
 fn lc05_setup_json_keeps_stdout_json() {
     let root = root("json");
-    let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), Default::default()).unwrap();
+    let registry = gruntas_devregistry::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let api = format!("{}/v1", registry.url());
     let laptop = Laptop::new(&root, &api, true, true);
     let home = new_machine(&root, &api, "desk");
     let first = setup_off_terminal(&home, &api, "desk", None, None);
-    assert_eq!(first.status.code(), Some(3), "waits on the code: {}", said(&first));
+    assert_eq!(
+        first.status.code(),
+        Some(3),
+        "waits on the code: {}",
+        said(&first)
+    );
     let (_, code) = laptop.code(None);
     let mut c = gruntas(&home, &api, "desk", &["setup", "--code-stdin", "--json"]);
-    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(format!("{code}\n").as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{code}\n").as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     let text = said(&out);
     println!("{text}");
     assert!(out.status.success(), "{text}");
     // Its events, one JSON object a line, and nothing else.
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|e| panic!("stdout is JSON alone ({e}): {text}"));
+        serde_json::from_str::<serde_json::Value>(line)
+            .unwrap_or_else(|e| panic!("stdout is JSON alone ({e}): {text}"));
     }
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("Copied from"), "{text}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Copied from laptop: claude:herder, codex:work\n"), "{text}");
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("Copied from"),
+        "{text}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Copied from laptop: claude:herder, codex:work\n"),
+        "{text}"
+    );
     assert_eq!(defined(&home), ["claude:herder", "codex:work"]);
     assert_eq!(laptop.stops(), 1);
     let _ = std::fs::remove_dir_all(&root);

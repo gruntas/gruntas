@@ -66,7 +66,9 @@ pub struct Ticket {
 }
 
 fn workspace_ok(w: &str) -> bool {
-    (1..=64).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    (1..=64).contains(&w.len())
+        && w.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 impl Ticket {
@@ -105,7 +107,10 @@ pub struct Refused {
 }
 
 fn bad(m: impl Into<String>) -> Refused {
-    Refused { code: "bad_ticket", message: m.into() }
+    Refused {
+        code: "bad_ticket",
+        message: m.into(),
+    }
 }
 
 /// Reads and checks a ticket: its layout strictly, its signature under the
@@ -118,8 +123,17 @@ pub fn verify(hex: &str, keys: &[([u8; 8], [u8; 32])], now: u64) -> Result<Ticke
 
 /// `verify` with its lifetime cap and skew given: the production values,
 /// or shortened ones for a test of the idle-forget invariant.
-pub fn verify_within(hex: &str, keys: &[([u8; 8], [u8; 32])], now: u64, max_lifetime: u64, skew: u64) -> Result<Ticket, Refused> {
-    let raw = (hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| e2e::unhex(&hex.to_ascii_lowercase())).flatten().ok_or_else(|| bad("the ticket is not hex"))?;
+pub fn verify_within(
+    hex: &str,
+    keys: &[([u8; 8], [u8; 32])],
+    now: u64,
+    max_lifetime: u64,
+    skew: u64,
+) -> Result<Ticket, Refused> {
+    let raw = (hex.len().is_multiple_of(2) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| e2e::unhex(&hex.to_ascii_lowercase()))
+        .flatten()
+        .ok_or_else(|| bad("the ticket is not hex"))?;
     if raw.len() < FIXED + 1 + 64 {
         return Err(bad("the ticket is shorter than its layout"));
     }
@@ -139,28 +153,52 @@ pub fn verify_within(hex: &str, keys: &[([u8; 8], [u8; 32])], now: u64, max_life
         fence: u64_at(75),
         iat: u64_at(83),
         exp: u64_at(91),
-        workspace: String::from_utf8(body[FIXED..].to_vec()).map_err(|_| bad("the ticket's workspace is not text"))?,
+        workspace: String::from_utf8(body[FIXED..].to_vec())
+            .map_err(|_| bad("the ticket's workspace is not text"))?,
     };
     if body[0] != VERSION {
         return Err(bad(format!("ticket version {} is not {VERSION}", body[0])));
     }
-    if ![RELAY_ROLE_HOST, RELAY_ROLE_VIEWER].contains(&t.role) || ![ENV_PRODUCTION, ENV_DEVELOPMENT].contains(&t.env) {
+    if ![RELAY_ROLE_HOST, RELAY_ROLE_VIEWER].contains(&t.role)
+        || ![ENV_PRODUCTION, ENV_DEVELOPMENT].contains(&t.env)
+    {
         return Err(bad("the ticket names no role or env the relay knows"));
     }
-    if (t.role == RELAY_ROLE_VIEWER && t.fence != 0) || t.fence > MAX_JSON_INT || t.iat > MAX_JSON_INT || t.exp > MAX_JSON_INT || t.exp <= t.iat || t.exp - t.iat > max_lifetime || !workspace_ok(&t.workspace) {
+    if (t.role == RELAY_ROLE_VIEWER && t.fence != 0)
+        || t.fence > MAX_JSON_INT
+        || t.iat > MAX_JSON_INT
+        || t.exp > MAX_JSON_INT
+        || t.exp <= t.iat
+        || t.exp - t.iat > max_lifetime
+        || !workspace_ok(&t.workspace)
+    {
         return Err(bad("the ticket's fields are out of range"));
     }
-    let key = keys.iter().find(|(kid, _)| *kid == t.kid).map(|(_, k)| k).ok_or_else(|| bad(format!("no registry key {} signs tickets here", e2e::hex(&t.kid))))?;
-    let key = VerifyingKey::from_bytes(key).map_err(|_| bad("the registry key is not an Ed25519 key"))?;
+    let key = keys
+        .iter()
+        .find(|(kid, _)| *kid == t.kid)
+        .map(|(_, k)| k)
+        .ok_or_else(|| {
+            bad(format!(
+                "no registry key {} signs tickets here",
+                e2e::hex(&t.kid)
+            ))
+        })?;
+    let key =
+        VerifyingKey::from_bytes(key).map_err(|_| bad("the registry key is not an Ed25519 key"))?;
     let sig = ed25519_dalek::Signature::from_bytes(sig.try_into().expect("64"));
-    key.verify_strict(&[LABEL, body].concat(), &sig).map_err(|_| bad("the ticket's signature is not the registry's"))?;
+    key.verify_strict(&[LABEL, body].concat(), &sig)
+        .map_err(|_| bad("the ticket's signature is not the registry's"))?;
     // Not yet valid, or expired. The last test, an expiry further from now
     // than a lifetime and the skew, follows from the other two with the
     // lifetime cap above; it stays as the statement of the bound the
     // idle-forget invariant rests on (relay.md → Tickets), should either
     // of the others ever change.
     if now >= t.exp || t.iat > now + skew || t.exp > now + max_lifetime + skew {
-        return Err(Refused { code: "ticket_expired", message: "the ticket has expired, or is not yet valid".into() });
+        return Err(Refused {
+            code: "ticket_expired",
+            message: "the ticket has expired, or is not yet valid".into(),
+        });
     }
     Ok(t)
 }
@@ -168,8 +206,12 @@ pub fn verify_within(hex: &str, keys: &[([u8; 8], [u8; 32])], now: u64, max_life
 /// One of the registry's ticket keys, `"<16 hex kid>": "<64 hex key>"`,
 /// read strictly.
 pub fn parse_key(kid: &str, key: &str) -> Result<([u8; 8], [u8; 32]), String> {
-    let k: [u8; 8] = e2e::unhex(kid).and_then(|b| b.try_into().ok()).ok_or_else(|| format!("ticket kid {kid:?} is not 16 hex characters"))?;
-    let p: [u8; 32] = e2e::unhex(key).and_then(|b| b.try_into().ok()).ok_or_else(|| format!("ticket key {kid} is not 64 hex characters"))?;
+    let k: [u8; 8] = e2e::unhex(kid)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| format!("ticket kid {kid:?} is not 16 hex characters"))?;
+    let p: [u8; 32] = e2e::unhex(key)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| format!("ticket key {kid} is not 64 hex characters"))?;
     Ok((k, p))
 }
 
@@ -178,11 +220,25 @@ mod tests {
     use super::*;
 
     fn ticket() -> Ticket {
-        Ticket { kid: [1, 2, 3, 4, 5, 6, 7, 8], role: RELAY_ROLE_HOST, env: ENV_PRODUCTION, session: [9; 16], device: [7; 16], signing_key: [5; 32], fence: 4, iat: 1_000, exp: 1_300, workspace: "ws_test".into() }
+        Ticket {
+            kid: [1, 2, 3, 4, 5, 6, 7, 8],
+            role: RELAY_ROLE_HOST,
+            env: ENV_PRODUCTION,
+            session: [9; 16],
+            device: [7; 16],
+            signing_key: [5; 32],
+            fence: 4,
+            iat: 1_000,
+            exp: 1_300,
+            workspace: "ws_test".into(),
+        }
     }
 
     fn keys() -> Vec<([u8; 8], [u8; 32])> {
-        vec![([1, 2, 3, 4, 5, 6, 7, 8], SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes())]
+        vec![(
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes(),
+        )]
     }
 
     /// R-RELAY-1: a ticket verifies under its kid's key, within its life,
@@ -191,15 +247,76 @@ mod tests {
     fn r_relay_1_a_ticket_verifies_and_every_altered_one_is_refused() {
         let wire = ticket().sign(&[1; 32]);
         assert_eq!(verify(&wire, &keys(), 1_100).unwrap(), ticket());
-        assert_eq!(verify(&wire, &keys(), 1_300).unwrap_err().code, "ticket_expired");
-        assert_eq!(verify(&ticket().sign(&[2; 32]), &keys(), 1_100).unwrap_err().code, "bad_ticket", "another key under the right kid");
-        assert_eq!(verify(&Ticket { kid: [0; 8], ..ticket() }.sign(&[1; 32]), &keys(), 1_100).unwrap_err().code, "bad_ticket", "an unknown kid");
-        assert_eq!(verify(&wire[..wire.len() - 2], &keys(), 1_100).unwrap_err().code, "bad_ticket", "truncated");
+        assert_eq!(
+            verify(&wire, &keys(), 1_300).unwrap_err().code,
+            "ticket_expired"
+        );
+        assert_eq!(
+            verify(&ticket().sign(&[2; 32]), &keys(), 1_100)
+                .unwrap_err()
+                .code,
+            "bad_ticket",
+            "another key under the right kid"
+        );
+        assert_eq!(
+            verify(
+                &Ticket {
+                    kid: [0; 8],
+                    ..ticket()
+                }
+                .sign(&[1; 32]),
+                &keys(),
+                1_100
+            )
+            .unwrap_err()
+            .code,
+            "bad_ticket",
+            "an unknown kid"
+        );
+        assert_eq!(
+            verify(&wire[..wire.len() - 2], &keys(), 1_100)
+                .unwrap_err()
+                .code,
+            "bad_ticket",
+            "truncated"
+        );
         let mut flipped = e2e::unhex(&wire).unwrap();
         flipped[80] ^= 1;
-        assert_eq!(verify(&e2e::hex(&flipped), &keys(), 1_100).unwrap_err().code, "bad_ticket", "a field changed after signing");
-        for t in [Ticket { role: 3, ..ticket() }, Ticket { env: 0, ..ticket() }, Ticket { role: RELAY_ROLE_VIEWER, ..ticket() }, Ticket { exp: 1_301, ..ticket() }, Ticket { workspace: "ws a".into(), ..ticket() }, Ticket { fence: 1 << 53, ..ticket() }] {
-            assert_eq!(verify(&t.sign(&[1; 32]), &keys(), 1_100).unwrap_err().code, "bad_ticket", "{t:?}");
+        assert_eq!(
+            verify(&e2e::hex(&flipped), &keys(), 1_100)
+                .unwrap_err()
+                .code,
+            "bad_ticket",
+            "a field changed after signing"
+        );
+        for t in [
+            Ticket {
+                role: 3,
+                ..ticket()
+            },
+            Ticket { env: 0, ..ticket() },
+            Ticket {
+                role: RELAY_ROLE_VIEWER,
+                ..ticket()
+            },
+            Ticket {
+                exp: 1_301,
+                ..ticket()
+            },
+            Ticket {
+                workspace: "ws a".into(),
+                ..ticket()
+            },
+            Ticket {
+                fence: 1 << 53,
+                ..ticket()
+            },
+        ] {
+            assert_eq!(
+                verify(&t.sign(&[1; 32]), &keys(), 1_100).unwrap_err().code,
+                "bad_ticket",
+                "{t:?}"
+            );
         }
     }
 
@@ -212,19 +329,41 @@ mod tests {
     fn r_relay_1_the_registrys_ticket_is_this_layout() {
         use sha2::{Digest, Sha256};
         const GOLDEN: &str = include_str!("../tests/fixtures/relay_ticket.golden");
-        assert_eq!(e2e::hex(&Sha256::digest(GOLDEN.as_bytes())), "0676411b37dc8cf591afacfb4f8df02462f9e6a10042ef71ac0c59f9383d5b55", "relay.md's recorded golden");
+        assert_eq!(
+            e2e::hex(&Sha256::digest(GOLDEN.as_bytes())),
+            "0676411b37dc8cf591afacfb4f8df02462f9e6a10042ef71ac0c59f9383d5b55",
+            "relay.md's recorded golden"
+        );
         let field = |name: &str| {
-            let at = GOLDEN.find(&format!("\"{name}\"")).unwrap_or_else(|| panic!("the golden names {name}"));
+            let at = GOLDEN
+                .find(&format!("\"{name}\""))
+                .unwrap_or_else(|| panic!("the golden names {name}"));
             let rest = GOLDEN[at..].split_once(':').unwrap().1.trim_start();
-            rest.trim_start_matches('"').split(['"', ',', '\n']).next().unwrap().trim().to_string()
+            rest.trim_start_matches('"')
+                .split(['"', ',', '\n'])
+                .next()
+                .unwrap()
+                .trim()
+                .to_string()
         };
         let wire = field("ticket");
         let seed: [u8; 32] = e2e::unhex(&field("seed")).unwrap().try_into().unwrap();
         let kid: [u8; 8] = e2e::unhex(&field("kid")).unwrap().try_into().unwrap();
-        let keys = vec![(kid, SigningKey::from_bytes(&seed).verifying_key().to_bytes())];
+        let keys = vec![(
+            kid,
+            SigningKey::from_bytes(&seed).verifying_key().to_bytes(),
+        )];
         let iat: u64 = field("iat").parse().unwrap();
         let t = verify(&wire, &keys, iat + 100).unwrap();
-        assert_eq!((t.role, t.env, t.fence, t.workspace.clone()), (RELAY_ROLE_HOST, ENV_PRODUCTION, field("fence").parse().unwrap(), field("workspace")));
+        assert_eq!(
+            (t.role, t.env, t.fence, t.workspace.clone()),
+            (
+                RELAY_ROLE_HOST,
+                ENV_PRODUCTION,
+                field("fence").parse().unwrap(),
+                field("workspace")
+            )
+        );
         assert_eq!(e2e::hex(&t.device), field("device"));
         assert_eq!(t.sign(&seed), wire);
     }

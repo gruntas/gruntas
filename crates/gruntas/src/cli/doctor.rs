@@ -5,27 +5,42 @@ use super::health::{self, Check, Lookup};
 use super::workspace::resolve_workspace;
 use super::{Ctx, VERSION};
 use crate::output::Format;
-use gruntas_api::creds::{self, TOKEN_SOURCE_NONE};
 use gruntas_api::Client;
-use serde_json::{json, Map, Value};
-
+use gruntas_api::creds::{self, TOKEN_SOURCE_NONE};
+use serde_json::{Map, Value, json};
 
 pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     // D6: the repairs come first, so the checks below say how it is after.
     #[cfg(all(feature = "harness", unix))]
     let repaired = repaired(ctx);
     let resolved = resolve_workspace(ctx);
-    let ws = resolved.as_ref().map(|(w, _)| w.clone()).unwrap_or_default();
-    let client = Client::new(&gruntas_api::base_url_for(ctx.f.dev, ctx.io.env), &creds::read_token(ctx.io.env, &ws));
+    let ws = resolved
+        .as_ref()
+        .map(|(w, _)| w.clone())
+        .unwrap_or_default();
+    let client = Client::new(
+        &gruntas_api::base_url_for(ctx.f.dev, ctx.io.env),
+        &creds::read_token(ctx.io.env, &ws),
+    );
 
     let mut report = Map::new();
     report.insert("version".into(), json!(VERSION));
-    report.insert("runtime".into(), json!(format!("rust {}/{}", std::env::consts::OS, std::env::consts::ARCH)));
+    report.insert(
+        "runtime".into(),
+        json!(format!(
+            "rust {}/{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )),
+    );
     report.insert("api".into(), json!(client.base_url));
     report.insert("registry".into(), json!(registry_mode(ctx, &client)));
     report.insert("api_status".into(), json!(probe(&client)));
     report.insert("authenticated".into(), json!(client.authenticated()));
-    report.insert("token_source".into(), json!(creds::token_source(ctx.io.env, &ws)));
+    report.insert(
+        "token_source".into(),
+        json!(creds::token_source(ctx.io.env, &ws)),
+    );
     let signed_in = client.authenticated();
     let verified = signed_in.then(|| client.verify_key());
     report.insert("key".into(), json!(key_summary(&verified)));
@@ -61,7 +76,10 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
     #[cfg(not(feature = "harness"))]
     report.insert("providers".into(), providers_check(ctx));
     report.insert("sandbox".into(), sandbox_check(ctx));
-    report.insert("context".into(), serde_json::to_value(crate::runctx::detect(ctx.io.env)).expect("context serializes"));
+    report.insert(
+        "context".into(),
+        serde_json::to_value(crate::runctx::detect(ctx.io.env)).expect("context serializes"),
+    );
     let checks = all_checks(ctx, &report, signed_in, &verified, accounts_ready);
     let failing = checks.iter().filter(|c| c["status"] == "fail").count();
     report.insert("checks".into(), Value::Array(checks));
@@ -87,51 +105,93 @@ pub(crate) fn doctor(ctx: &mut Ctx) -> Result<(), gruntas_api::Error> {
         };
         #[cfg(not(all(feature = "harness", unix)))]
         let name = super::machine::host_name();
-        let text = if ctx.f.detail { human(&report, &name, ctx.colour) } else { screen(&report, &name, ctx.colour).join("\n") };
+        let text = if ctx.f.detail {
+            human(&report, &name, ctx.colour)
+        } else {
+            screen(&report, &name, ctx.colour).join("\n")
+        };
         let _ = writeln!(ctx.io.stdout, "{text}");
     }
     // Exits non-zero exactly when a check failed: a warning is worth knowing,
     // and is no failure.
     match failing {
         0 => Ok(()),
-        n => Err(crate::output::problem::Problem::new("doctor_failed", if n == 1 { "1 check failed".to_string() } else { format!("{n} checks failed") }).into()),
+        n => Err(crate::output::problem::Problem::new(
+            "doctor_failed",
+            if n == 1 {
+                "1 check failed".to_string()
+            } else {
+                format!("{n} checks failed")
+            },
+        )
+        .into()),
     }
 }
 
 /// Every check, in the order of importance, each as `name`, `status`,
 /// `message` and — for anything that did not pass — the `fix`.
-fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified: &Option<Result<gruntas_api::types::Key, gruntas_api::Error>>, accounts_ready: Option<bool>) -> Vec<Value> {
+fn all_checks(
+    ctx: &Ctx,
+    report: &Map<String, Value>,
+    signed_in: bool,
+    verified: &Option<Result<gruntas_api::types::Key, gruntas_api::Error>>,
+    accounts_ready: Option<bool>,
+) -> Vec<Value> {
     let lookup = match verified {
         None => Lookup::Unchecked,
-        Some(Ok(k)) => Lookup::Ok { email: k.email.clone(), workspace: k.workspace.clone() },
+        Some(Ok(k)) => Lookup::Ok {
+            email: k.email.clone(),
+            workspace: k.workspace.clone(),
+        },
         // A key is bad when the registry says so; any other answer (down,
         // slow, rate-limited) leaves it neither good nor bad.
         Some(Err(e)) if matches!(e.status, 401 | 403) => Lookup::Rejected(e.code()),
         Some(Err(_)) => Lookup::Offline,
     };
     let (mut ours, machine) = health::local(ctx, signed_in, &lookup, accounts_ready);
-    let plan = verified.as_ref().and_then(|v| v.as_ref().ok()).map(|k| k.plan.as_str());
-    ours.extend([health::trusted(&health::trust_here(ctx)), health::recovery_kit(&machine), health::plan(plan, &machine)]);
+    let plan = verified
+        .as_ref()
+        .and_then(|v| v.as_ref().ok())
+        .map(|k| k.plan.as_str());
+    ours.extend([
+        health::trusted(&health::trust_here(ctx)),
+        health::recovery_kit(&machine),
+        health::plan(plan, &machine),
+    ]);
     // FL15: why heavy commands run uncapped, where they do (the build that
     // runs them).
     #[cfg(feature = "harness")]
     {
-        let max = super::prompt::load_instances().ok().and_then(|c| c.builds.max_memory).as_deref().and_then(gruntas_harness::memcap::parse);
-        ours.push(health::memory_cap(gruntas_harness::memcap::unavailable(), gruntas_harness::children::memory_bytes().map(|total| gruntas_harness::memcap::cap(total, max))));
+        let max = super::prompt::load_instances()
+            .ok()
+            .and_then(|c| c.builds.max_memory)
+            .as_deref()
+            .and_then(gruntas_harness::memcap::parse);
+        ours.push(health::memory_cap(
+            gruntas_harness::memcap::unavailable(),
+            gruntas_harness::children::memory_bytes()
+                .map(|total| gruntas_harness::memcap::cap(total, max)),
+        ));
     }
     let mut out: Vec<Value> = ours.iter().map(Check::json).collect();
     // The older checks, which carry a `hint` for the fix.
-    let mut older = ["providers", "store", "pricing", "rollover", "sandbox"].into_iter().filter_map(|k| report.get(k)).map(|c| {
-        let mut c = c.clone();
-        if c["status"] != "pass"
-            && let Some(hint) = c.get("hint").cloned()
-        {
-            c["fix"] = hint;
-        }
-        c
-    });
+    let mut older = ["providers", "store", "pricing", "rollover", "sandbox"]
+        .into_iter()
+        .filter_map(|k| report.get(k))
+        .map(|c| {
+            let mut c = c.clone();
+            if c["status"] != "pass"
+                && let Some(hint) = c.get("hint").cloned()
+            {
+                c["fix"] = hint;
+            }
+            c
+        });
     // The models come before this directory's trust, the rest after.
-    let at = out.iter().position(|c| c["name"] == "trust").unwrap_or(out.len());
+    let at = out
+        .iter()
+        .position(|c| c["name"] == "trust")
+        .unwrap_or(out.len());
     out.splice(at..at, older.next());
     out.extend(older);
     #[cfg(feature = "harness")]
@@ -150,7 +210,8 @@ fn project_check(ctx: &Ctx) -> Option<Value> {
     let dir = gruntas_harness::daemon::dir(ctx.io.env).ok()?;
     let cwd = std::env::current_dir().ok()?;
     gruntas_client::project::cached(&cwd).project()?;
-    let (message, fix) = gruntas_harness::sync::projects::moved(&dir, super::store_lists().as_ref(), &cwd)?;
+    let (message, fix) =
+        gruntas_harness::sync::projects::moved(&dir, super::store_lists().as_ref(), &cwd)?;
     Some(json!({ "name": "project_origin", "status": "warn", "message": message, "fix": fix }))
 }
 
@@ -159,7 +220,7 @@ fn project_check(ctx: &Ctx) -> Option<Value> {
 /// (R-ONB-7). A missing plugin is a warning, never a failure.
 #[cfg(feature = "harness")]
 fn plugin_checks(ctx: &Ctx) -> Vec<Value> {
-    use super::plugins::{standing, Standing, HARNESSES};
+    use super::plugins::{HARNESSES, Standing, standing};
     HARNESSES
         .iter()
         .filter(|h| !matches!(h.bin, "claude" | "codex"))
@@ -179,13 +240,21 @@ fn plugin_checks(ctx: &Ctx) -> Vec<Value> {
 fn fix_of(fix: &str) -> (String, String) {
     let fix = fix.trim();
     // A command alone: gruntas's, or the one tool it names.
-    let tools = ["gruntas ", "git ", "sudo ", "codex", "claude", "npm ", "brew "];
-    if tools.iter().any(|t| fix.starts_with(t)) && !fix.contains(['`', ';', ',']) && !fix.contains(". ") {
+    let tools = [
+        "gruntas ", "git ", "sudo ", "codex", "claude", "npm ", "brew ",
+    ];
+    if tools.iter().any(|t| fix.starts_with(t))
+        && !fix.contains(['`', ';', ','])
+        && !fix.contains(". ")
+    {
         return (String::new(), fix.to_string());
     }
     // A fix that is under each row, or a block to add: --detail has it.
     if under_the_check(fix) {
-        return ("See it under the check".to_string(), "gruntas doctor --detail".to_string());
+        return (
+            "See it under the check".to_string(),
+            "gruntas doctor --detail".to_string(),
+        );
     }
     // A gruntas command said in prose, with no backticks: from "gruntas"
     // to the end of its clause.
@@ -193,30 +262,56 @@ fn fix_of(fix: &str) -> (String, String) {
         && let Some(at) = fix.find("gruntas ")
     {
         let cmd = &fix[at..];
-        let end = [". ", ", or ", ", then ", "; "].iter().filter_map(|sep| cmd.find(sep)).min().unwrap_or(cmd.len());
-        let said = fix[..at].trim_end_matches(|c: char| c == ':' || c == ',' || c.is_whitespace()).trim_end_matches(" run").trim().to_string();
+        let end = [". ", ", or ", ", then ", "; "]
+            .iter()
+            .filter_map(|sep| cmd.find(sep))
+            .min()
+            .unwrap_or(cmd.len());
+        let said = fix[..at]
+            .trim_end_matches(|c: char| c == ':' || c == ',' || c.is_whitespace())
+            .trim_end_matches(" run")
+            .trim()
+            .to_string();
         return (said, cmd[..end].trim_end_matches('.').to_string());
     }
     let lines = crate::output::fix::fix_lines(fix);
-    let cmd = lines.iter().map(|l| l.cmd.clone()).find(|c| !c.is_empty()).unwrap_or_default();
-    let said = lines.first().map(|l| l.say.trim_end_matches('.').to_string()).unwrap_or_default();
+    let cmd = lines
+        .iter()
+        .map(|l| l.cmd.clone())
+        .find(|c| !c.is_empty())
+        .unwrap_or_default();
+    let said = lines
+        .first()
+        .map(|l| l.say.trim_end_matches('.').to_string())
+        .unwrap_or_default();
     (said, cmd)
 }
 
 /// Whether a fix lives under its check (a row each, a block to add), which
 /// only `--detail` shows.
 fn under_the_check(fix: &str) -> bool {
-    ["under each", "this block", "each ✗ line", "below"].iter().any(|w| fix.contains(w))
+    ["under each", "this block", "each ✗ line", "below"]
+        .iter()
+        .any(|w| fix.contains(w))
 }
 
 /// A check that passed with something to look at: `(what to look at, its
 /// command)`. An installed server that is not well is a pass in the JSON
 /// (as `always_on` was); a person reads it as one to look at.
 fn passed_but(message: &str) -> Option<(String, Option<String>)> {
-    let rest = message.strip_prefix("The server is installed, but")?.trim_start_matches(':').trim();
+    let rest = message
+        .strip_prefix("The server is installed, but")?
+        .trim_start_matches(':')
+        .trim();
     // Its command, where the message ends on one.
-    match rest.rfind(": gruntas ").or_else(|| rest.rfind(", gruntas ")) {
-        Some(at) => Some((rest[..at].to_string(), Some(rest[at + 2..].trim_end_matches('.').to_string()))),
+    match rest
+        .rfind(": gruntas ")
+        .or_else(|| rest.rfind(", gruntas "))
+    {
+        Some(at) => Some((
+            rest[..at].to_string(),
+            Some(rest[at + 2..].trim_end_matches('.').to_string()),
+        )),
         None => Some((rest.to_string(), None)),
     }
 }
@@ -227,15 +322,30 @@ fn passed_but(message: &str) -> Option<(String, Option<String>)> {
 /// repair, what still needs the person, and the one `→`. Every check with
 /// its fix is `--detail`.
 fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<String> {
-    use crate::output::ui::{facts, hint_lines, Glyph};
-    let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    let checks: Vec<&Value> = report.get("checks").and_then(Value::as_array).into_iter().flatten().collect();
+    use crate::output::ui::{Glyph, facts, hint_lines};
+    let text = |c: &Value, k: &str| {
+        c.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let checks: Vec<&Value> = report
+        .get("checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
     let sentence = |s: String| crate::output::fix::capitalised(s.trim_end_matches('.'));
     // One line a check: what it says first, within the line (--detail has it whole).
     let cut_any = std::cell::Cell::new(false);
     let one_line = |s: String| {
         let whole = s.clone();
-        let cut = [": ", " ("].iter().filter_map(|sep| s.find(sep)).filter(|i| *i > 20).min().unwrap_or(s.len());
+        let cut = [": ", " ("]
+            .iter()
+            .filter_map(|sep| s.find(sep))
+            .filter(|i| *i > 20)
+            .min()
+            .unwrap_or(s.len());
         let mut s = s[..cut].to_string();
         while s.chars().count() > 66 {
             match s.rfind(", ") {
@@ -251,59 +361,137 @@ fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<Strin
         }
         sentence(s)
     };
-    let mut lines = vec![facts(colour, &[machine.to_string(), format!("gruntas {}", report.get("version").and_then(Value::as_str).unwrap_or_default())]), String::new()];
+    let mut lines = vec![
+        facts(
+            colour,
+            &[
+                machine.to_string(),
+                format!(
+                    "gruntas {}",
+                    report
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                ),
+            ],
+        ),
+        String::new(),
+    ];
     let fixing = report.get("fixed").and_then(Value::as_array);
     if let Some(fixed) = fixing {
         for f in fixed.iter().filter_map(Value::as_str) {
-            lines.push(format!("{} {}", Glyph::Ok.paint(colour), sentence(f.to_string())));
+            lines.push(format!(
+                "{} {}",
+                Glyph::Ok.paint(colour),
+                sentence(f.to_string())
+            ));
         }
-        let left: Vec<&str> = report.get("left").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        let left: Vec<&str> = report
+            .get("left")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         if fixed.is_empty() && left.is_empty() {
-            lines.push(format!("{} Nothing to fix: the server needs no repair", Glyph::Ok.paint(colour)));
+            lines.push(format!(
+                "{} Nothing to fix: the server needs no repair",
+                Glyph::Ok.paint(colour)
+            ));
         }
         for l in left {
             // Left alone on purpose is to look at; the rest needs the person.
-            let glyph = if l.contains("as you left it") || l.contains("next command") { Glyph::Warn } else { Glyph::Fail };
-            lines.push(format!("{} {}", glyph.paint(colour), sentence(l.to_string())));
+            let glyph = if l.contains("as you left it") || l.contains("next command") {
+                Glyph::Warn
+            } else {
+                Glyph::Fail
+            };
+            lines.push(format!(
+                "{} {}",
+                glyph.paint(colour),
+                sentence(l.to_string())
+            ));
         }
     }
     // What to say: each failure, then each thing to look at, with its fix
     // as `(said, command)`; a passed-but check among the latter.
     let mut said: Vec<(Glyph, String, (String, String))> = Vec::new();
     for c in checks.iter().filter(|c| c["status"] == "fail") {
-        said.push((Glyph::Fail, one_line(text(c, "message")), fix_of(&text(c, "fix"))));
+        said.push((
+            Glyph::Fail,
+            one_line(text(c, "message")),
+            fix_of(&text(c, "fix")),
+        ));
     }
     for c in &checks {
         match (c["status"].as_str(), passed_but(&text(c, "message"))) {
-            (Some("warn"), _) => said.push((Glyph::Warn, one_line(text(c, "message")), fix_of(&text(c, "fix")))),
-            (Some("pass"), Some((what, cmd))) => said.push((Glyph::Warn, one_line(what), (String::new(), cmd.unwrap_or_default()))),
+            (Some("warn"), _) => said.push((
+                Glyph::Warn,
+                one_line(text(c, "message")),
+                fix_of(&text(c, "fix")),
+            )),
+            (Some("pass"), Some((what, cmd))) => said.push((
+                Glyph::Warn,
+                one_line(what),
+                (String::new(), cmd.unwrap_or_default()),
+            )),
             _ => {}
         }
     }
     for (glyph, line, _) in &said {
         lines.push(format!("{} {line}", glyph.paint(colour)));
     }
-    let passed = checks.iter().filter(|c| c["status"] == "pass" && passed_but(&text(c, "message")).is_none()).count();
+    let passed = checks
+        .iter()
+        .filter(|c| c["status"] == "pass" && passed_but(&text(c, "message")).is_none())
+        .count();
     if passed > 0 {
         let other = if said.is_empty() { "" } else { " other" };
-        lines.push(format!("{} {passed}{other} check{} passed", Glyph::Ok.paint(colour), if passed == 1 { "" } else { "s" }));
+        lines.push(format!(
+            "{} {passed}{other} check{} passed",
+            Glyph::Ok.paint(colour),
+            if passed == 1 { "" } else { "s" }
+        ));
     }
     if let Some(repair) = report.get("repair").and_then(Value::as_str) {
-        lines.push(format!("{} {}", Glyph::Warn.paint(colour), sentence(repair.to_string())));
+        lines.push(format!(
+            "{} {}",
+            Glyph::Warn.paint(colour),
+            sentence(repair.to_string())
+        ));
     }
     // This shell reads the accounts otherwise than the server (A14).
     for c in checks.iter().filter(|c| !text(c, "note").is_empty()) {
-        lines.push(crate::output::paint(colour, crate::output::DIM, &format!("  {}", text(c, "note"))));
+        lines.push(crate::output::paint(
+            colour,
+            crate::output::DIM,
+            &format!("  {}", text(c, "note")),
+        ));
     }
     if cut_any.get() {
-        lines.push(crate::output::paint(colour, crate::output::DIM, "  In full: gruntas doctor --detail"));
+        lines.push(crate::output::paint(
+            colour,
+            crate::output::DIM,
+            "  In full: gruntas doctor --detail",
+        ));
     }
     // The one next action: the first fix said, a failure's before a look's.
-    if let Some((_, _, (fix_said, cmd))) = said.iter().find(|(_, _, (s, c))| !s.is_empty() || !c.is_empty()) {
-        let needs_you = if fixing.is_some() { "This one needs you" } else { "Fix it" };
+    if let Some((_, _, (fix_said, cmd))) = said
+        .iter()
+        .find(|(_, _, (s, c))| !s.is_empty() || !c.is_empty())
+    {
+        let needs_you = if fixing.is_some() {
+            "This one needs you"
+        } else {
+            "Fix it"
+        };
         lines.push(String::new());
         if cmd.is_empty() {
-            lines.push(format!("{} {needs_you}: {}", crate::output::paint(colour, crate::output::BOLD, "→"), sentence(fix_said.clone())));
+            lines.push(format!(
+                "{} {needs_you}: {}",
+                crate::output::paint(colour, crate::output::BOLD, "→"),
+                sentence(fix_said.clone())
+            ));
         } else {
             let label = match (fix_said.is_empty(), fixing.is_some()) {
                 (true, _) => needs_you.to_string(),
@@ -319,8 +507,8 @@ fn screen(report: &Map<String, Value>, machine: &str, colour: bool) -> Vec<Strin
 /// The report for a person: the facts as a table, then each check with a
 /// mark for how it went and, when it did not pass, what fixes it.
 fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
-    use crate::output::ui::{facts, Glyph};
-    use crate::output::{paint, DIM};
+    use crate::output::ui::{Glyph, facts};
+    use crate::output::{DIM, paint};
     const FACTS: [(&str, &str); 12] = [
         ("version", "Version"),
         ("runtime", "Runtime"),
@@ -335,7 +523,22 @@ fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
         ("credentials", "Credentials"),
         ("config", "Config"),
     ];
-    let mut lines = vec![facts(colour, &[machine.to_string(), format!("gruntas {}", report.get("version").and_then(Value::as_str).unwrap_or_default())]), String::new()];
+    let mut lines = vec![
+        facts(
+            colour,
+            &[
+                machine.to_string(),
+                format!(
+                    "gruntas {}",
+                    report
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                ),
+            ],
+        ),
+        String::new(),
+    ];
     let pairs = FACTS.iter().filter_map(|(k, label)| {
         let v = match report.get(*k)? {
             Value::String(s) => s.clone(),
@@ -346,12 +549,27 @@ fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
         Some((label.to_string(), v))
     });
     let mut pairs: Vec<(String, String)> = pairs.collect();
-    if let Some(Value::Object(context)) = report.get("context").filter(|c| c.as_object().is_some_and(|m| !m.is_empty())) {
-        let said: Vec<String> = context.iter().map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect();
+    if let Some(Value::Object(context)) = report
+        .get("context")
+        .filter(|c| c.as_object().is_some_and(|m| !m.is_empty()))
+    {
+        let said: Vec<String> = context
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{k}={}",
+                    v.as_str().map_or_else(|| v.to_string(), str::to_string)
+                )
+            })
+            .collect();
         pairs.push(("Detected".into(), said.join(" · ")));
     }
     // Values wrapped under themselves, within the line.
-    let w = pairs.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+    let w = pairs
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(0);
     for (k, v) in &pairs {
         let first = format!("  {k}{}   ", " ".repeat(w - k.chars().count()));
         let hang = " ".repeat(first.chars().count());
@@ -364,17 +582,44 @@ fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
         "warn" => Glyph::Warn.paint(colour),
         _ => Glyph::Fail.paint(colour),
     };
-    for check in report.get("checks").and_then(Value::as_array).into_iter().flatten() {
+    for check in report
+        .get("checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let text = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
         // Passed with something to look at is a `!`: a ✓ never says "but".
-        let status = if text("status") == "pass" && passed_but(text("message")).is_some() { "warn" } else { text("status") };
-        lines.extend(crate::output::ui::wrap(&crate::output::fix::capitalised(text("message")), 72, &format!("{} ", mark(status)), "  "));
+        let status = if text("status") == "pass" && passed_but(text("message")).is_some() {
+            "warn"
+        } else {
+            text("status")
+        };
+        lines.extend(crate::output::ui::wrap(
+            &crate::output::fix::capitalised(text("message")),
+            72,
+            &format!("{} ", mark(status)),
+            "  ",
+        ));
         // Under one that did not pass: its fix, and the settings to add.
         if text("status") != "pass" && !text("fix").is_empty() {
             // Here the fix is shown under its check: said whole.
-            let (said, cmd) = if under_the_check(text("fix")) { (text("fix").to_string(), String::new()) } else { fix_of(text("fix")) };
+            let (said, cmd) = if under_the_check(text("fix")) {
+                (text("fix").to_string(), String::new())
+            } else {
+                fix_of(text("fix"))
+            };
             if !said.is_empty() {
-                lines.extend(crate::output::ui::wrap(&crate::output::fix::capitalised(&said), 72, "  ", "  ").into_iter().map(|l| paint(colour, DIM, &l)));
+                lines.extend(
+                    crate::output::ui::wrap(
+                        &crate::output::fix::capitalised(&said),
+                        72,
+                        "  ",
+                        "  ",
+                    )
+                    .into_iter()
+                    .map(|l| paint(colour, DIM, &l)),
+                );
             }
             if !cmd.is_empty() {
                 lines.push(format!("    {cmd}"));
@@ -390,9 +635,25 @@ fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
         }
         for row in check["rows"].as_array().into_iter().flatten() {
             let part = |k: &str| row[k].as_str().unwrap_or_default();
-            let accounts: Vec<&str> = row["accounts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let accounts = if accounts.is_empty() { String::new() } else { format!(" ({})", accounts.join(", ")) };
-            lines.push(format!("  {} {}{accounts}: plugin {} · MCP server {} · hooks {}", part("agent"), part("home"), part("plugin"), part("mcp"), part("hooks")));
+            let accounts: Vec<&str> = row["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let accounts = if accounts.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", accounts.join(", "))
+            };
+            lines.push(format!(
+                "  {} {}{accounts}: plugin {} · MCP server {} · hooks {}",
+                part("agent"),
+                part("home"),
+                part("plugin"),
+                part("mcp"),
+                part("hooks")
+            ));
             if !part("fix").is_empty() {
                 lines.push(format!("    {}", part("fix")));
             }
@@ -401,12 +662,29 @@ fn human(report: &Map<String, Value>, machine: &str, colour: bool) -> String {
     // `--fix`: what it repaired, and what it left and why.
     if let Some(fixed) = report.get("fixed").and_then(Value::as_array) {
         lines.push(String::new());
-        let left: Vec<&str> = report.get("left").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        let left: Vec<&str> = report
+            .get("left")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         if fixed.is_empty() && left.is_empty() {
-            lines.push(format!("{} Nothing to fix: the server needs no repair", Glyph::Ok.paint(colour)));
+            lines.push(format!(
+                "{} Nothing to fix: the server needs no repair",
+                Glyph::Ok.paint(colour)
+            ));
         }
-        lines.extend(fixed.iter().filter_map(Value::as_str).map(|f| format!("{} Fixed: {f}", Glyph::Ok.paint(colour))));
-        lines.extend(left.iter().map(|l| format!("{} {l}", Glyph::Warn.paint(colour))));
+        lines.extend(
+            fixed
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|f| format!("{} Fixed: {f}", Glyph::Ok.paint(colour))),
+        );
+        lines.extend(
+            left.iter()
+                .map(|l| format!("{} {l}", Glyph::Warn.paint(colour))),
+        );
     }
     if let Some(repair) = report.get("repair").and_then(Value::as_str) {
         lines.push(String::new());
@@ -442,7 +720,9 @@ fn pricing_check(ctx: &Ctx) -> Value {
     };
     let mut v = json!({ "name": "pricing", "status": status, "message": fresh.describe(now) });
     if status == "warn" {
-        v["hint"] = json!("run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day");
+        v["hint"] = json!(
+            "run gruntas pricing refresh, or gruntas sessions sync, which refreshes prices once a day"
+        );
     }
     if let Some(d) = fresh.age_days(now) {
         v["age_days"] = json!(d);
@@ -457,7 +737,11 @@ fn pricing_check(_: &Ctx) -> Value {
 
 /// The accounts as `status::reports` reads them.
 #[cfg(feature = "harness")]
-type Reports = (gruntas_harness::instances::InstancesConfig, gruntas_harness::instances::Registry, Vec<gruntas_harness::readiness::Report>);
+type Reports = (
+    gruntas_harness::instances::InstancesConfig,
+    gruntas_harness::instances::Registry,
+    Vec<gruntas_harness::readiness::Report>,
+);
 
 /// Whether any provider instance can run a turn here, by the readiness
 /// check `gruntas providers list --check` prints — each instance's state, and the command
@@ -469,14 +753,28 @@ fn providers_check(reports: &Result<Reports, gruntas_api::Error>) -> Value {
         Ok((_, _, r)) => r,
         Err(e) => return json!({ "name": "providers", "status": "warn", "message": e.fix() }),
     };
-    let ready: Vec<&str> = reports.iter().filter(|r| r.readiness.is_ready()).map(|r| r.instance.as_str()).collect();
+    let ready: Vec<&str> = reports
+        .iter()
+        .filter(|r| r.readiness.is_ready())
+        .map(|r| r.instance.as_str())
+        .collect();
     let message = match ready.as_slice() {
         [] => format!("none of {} instances is ready", reports.len()),
-        r => format!("{} of {} instances ready: {}", r.len(), reports.len(), r.join(", ")),
+        r => format!(
+            "{} of {} instances ready: {}",
+            r.len(),
+            reports.len(),
+            r.join(", ")
+        ),
     };
-    let states: Map<String, Value> = reports.iter().map(|r| (r.instance.clone(), json!(r.readiness.state()))).collect();
+    let states: Map<String, Value> = reports
+        .iter()
+        .map(|r| (r.instance.clone(), json!(r.readiness.state())))
+        .collect();
     let mut v = json!({ "name": "providers", "status": if ready.is_empty() { "warn" } else { "pass" }, "message": message, "instances": states });
-    v["hint"] = json!("run gruntas connect to add one, or gruntas providers list --check for where each key or login comes from");
+    v["hint"] = json!(
+        "run gruntas connect to add one, or gruntas providers list --check for where each key or login comes from"
+    );
     v
 }
 
@@ -510,7 +808,9 @@ fn sandbox_check(ctx: &Ctx) -> Value {
     if cfg!(not(unix)) {
         return skip("Claude Code's sandbox does not run on this platform");
     }
-    let Ok(home) = gruntas_api::home::resolve(ctx.io.env) else { return skip("there is no gruntas home to keep agents out of") };
+    let Ok(home) = gruntas_api::home::resolve(ctx.io.env) else {
+        return skip("there is no gruntas home to keep agents out of");
+    };
     let homes = claude_homes(ctx);
     if homes.is_empty() {
         return skip("there is no Claude config home to check");
@@ -521,7 +821,9 @@ fn sandbox_check(ctx: &Ctx) -> Value {
         .map(|dir| {
             let path = dir.join("settings.json");
             let gaps = match std::fs::read(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => sandbox_gaps(&Value::Null, &home, &user_home, dir),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    sandbox_gaps(&Value::Null, &home, &user_home, dir)
+                }
                 Err(e) => vec![format!("unreadable: {e}")],
                 Ok(raw) => match serde_json::from_slice::<Value>(&raw) {
                     Ok(v) => sandbox_gaps(&v, &home, &user_home, dir),
@@ -531,7 +833,23 @@ fn sandbox_check(ctx: &Ctx) -> Value {
             json!({ "path": path.display().to_string(), "gaps": gaps })
         })
         .collect();
-    let lacking: Vec<String> = settings.iter().filter(|s| s["gaps"].as_array().is_some_and(|g| !g.is_empty())).map(|s| format!("{} ({})", s["path"].as_str().unwrap_or_default(), s["gaps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))).collect();
+    let lacking: Vec<String> = settings
+        .iter()
+        .filter(|s| s["gaps"].as_array().is_some_and(|g| !g.is_empty()))
+        .map(|s| {
+            format!(
+                "{} ({})",
+                s["path"].as_str().unwrap_or_default(),
+                s["gaps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+        .collect();
     if lacking.is_empty() {
         let n = settings.len();
         return json!({ "name": "sandbox", "status": "pass", "message": format!("the sandbox block keeps agents out of {} in {}", home.display(), if n == 1 { "the one Claude settings file".to_string() } else { format!("all {n} Claude settings files") }), "settings": settings });
@@ -557,7 +875,12 @@ fn claude_homes(ctx: &Ctx) -> Vec<std::path::PathBuf> {
     #[cfg(feature = "harness")]
     if let Ok(cfg) = super::prompt::load_instances() {
         let reg = gruntas_harness::instances::Registry::resolve(&cfg, ctx.io.env);
-        homes.extend(reg.instances.values().filter(|i| i.wire_api == gruntas_harness::protocol::WireApi::ClaudeCode).filter_map(|i| i.backend.as_ref()?.home.clone()));
+        homes.extend(
+            reg.instances
+                .values()
+                .filter(|i| i.wire_api == gruntas_harness::protocol::WireApi::ClaudeCode)
+                .filter_map(|i| i.backend.as_ref()?.home.clone()),
+        );
     }
     let mut seen = std::collections::HashSet::new();
     homes.retain(|h| seen.insert(h.clone()));
@@ -579,12 +902,21 @@ fn sandbox_block(home: &std::path::Path) -> Value {
 /// What `settings` lacks of `sandbox_block`, a phrase each; none when it
 /// carries all of it. A path may name the home absolutely, with Claude's
 /// `//`, or under `~/`.
-fn sandbox_gaps(settings: &Value, home: &std::path::Path, user_home: &str, dir: &std::path::Path) -> Vec<String> {
+fn sandbox_gaps(
+    settings: &Value,
+    home: &std::path::Path,
+    user_home: &str,
+    dir: &std::path::Path,
+) -> Vec<String> {
     // The directory an entry names; a rule's must end in `/**`, and its
     // `/path` is relative to the settings file, so it names none here.
     let path_of = |entry: &str, rule: bool| -> Option<std::path::PathBuf> {
         let e = entry.trim();
-        let e = if rule { e.strip_suffix("/**")? } else { e.trim_end_matches("/**") };
+        let e = if rule {
+            e.strip_suffix("/**")?
+        } else {
+            e.trim_end_matches("/**")
+        };
         // `/`, `//` and `/**` are the root.
         let e = match e.trim_end_matches('/') {
             "" if e.starts_with('/') || entry.trim().starts_with('/') => "/",
@@ -609,7 +941,8 @@ fn sandbox_gaps(settings: &Value, home: &std::path::Path, user_home: &str, dir: 
     let within = |entry: &str| {
         path_of(entry, false).or_else(|| {
             let e = entry.trim();
-            (!e.is_empty() && !e.starts_with('~')).then(|| gruntas_api::home::lexical(&dir.join(e.trim_end_matches("/**"))))
+            (!e.is_empty() && !e.starts_with('~'))
+                .then(|| gruntas_api::home::lexical(&dir.join(e.trim_end_matches("/**"))))
         })
     };
     let names_home = |entry: &str, rule: bool| path_of(entry, rule).is_some_and(|p| p == home);
@@ -624,14 +957,33 @@ fn sandbox_gaps(settings: &Value, home: &std::path::Path, user_home: &str, dir: 
     if sandbox["allowUnsandboxedCommands"] != false {
         gaps.push("unsandboxed commands allowed".into());
     }
-    if !sandbox["filesystem"]["denyRead"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|p| names_home(p, false)) {
+    if !sandbox["filesystem"]["denyRead"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|p| names_home(p, false))
+    {
         gaps.push("the gruntas home not in filesystem.denyRead".into());
     }
     // allowRead wins over denyRead where they meet.
-    if sandbox["filesystem"]["allowRead"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(within).any(|p| home.starts_with(&p) || p.starts_with(home)) {
+    if sandbox["filesystem"]["allowRead"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(within)
+        .any(|p| home.starts_with(&p) || p.starts_with(home))
+    {
         gaps.push("filesystem.allowRead opens the gruntas home again".into());
     }
-    let denied = settings["permissions"]["deny"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|r| r.trim().strip_prefix("Read(")?.strip_suffix(')')).any(|p| names_home(p, true));
+    let denied = settings["permissions"]["deny"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|r| r.trim().strip_prefix("Read(")?.strip_suffix(')'))
+        .any(|p| names_home(p, true));
     if !denied {
         gaps.push("no Read deny rule for the gruntas home".into());
     }
@@ -655,7 +1007,12 @@ fn probe(client: &Client) -> String {
         Ok(s) if s.service.is_empty() => "reachable, but not a gruntas registry".into(),
         Ok(s) => format!("reachable ({}, {})", s.service, s.versions.join(" ")),
         Err(e) if e.status != 0 => format!("reachable (HTTP {}): {}", e.status, e.code()),
-        Err(e) => match e.body.get("detail").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+        Err(e) => match e
+            .body
+            .get("detail")
+            .and_then(Value::as_str)
+            .filter(|d| !d.is_empty())
+        {
             Some(detail) => format!("unreachable ({}) {detail}", e.code()),
             None => format!("unreachable: {}", e.code()),
         },
@@ -678,10 +1035,14 @@ fn workspace_summary(ctx: &Ctx, resolved: &Result<(String, String), gruntas_api:
     };
     if !ws.is_empty() {
         if creds::read_token(ctx.io.env, ws).is_empty() {
-            return format!("{ws} ({source}): but no key is stored for it, so every command here fails");
+            return format!(
+                "{ws} ({source}): but no key is stored for it, so every command here fails"
+            );
         }
         if !ctx.env("GRUNTAS_TOKEN").is_empty() {
-            return format!("{ws} ({source}): but GRUNTAS_TOKEN is set and wins; uploads land wherever that key acts, and gruntas whoami names it");
+            return format!(
+                "{ws} ({source}): but GRUNTAS_TOKEN is set and wins; uploads land wherever that key acts, and gruntas whoami names it"
+            );
         }
         return format!("{ws} ({source})");
     }
@@ -695,7 +1056,13 @@ fn workspace_summary(ctx: &Ctx, resolved: &Result<(String, String), gruntas_api:
 }
 
 fn config_summary() -> String {
-    let existing = |p: std::path::PathBuf| if p.exists() { p.display().to_string() } else { format!("{} (absent)", p.display()) };
+    let existing = |p: std::path::PathBuf| {
+        if p.exists() {
+            p.display().to_string()
+        } else {
+            format!("{} (absent)", p.display())
+        }
+    };
     let mut parts = vec![match crate::config::global_path() {
         Ok(p) => format!("global {}", existing(p)),
         Err(_) => "global (no home directory)".into(),
@@ -723,23 +1090,47 @@ struct Repairs {
 /// be, asked or not, and the person is sent to a terminal.
 #[cfg(all(feature = "harness", unix))]
 fn repaired(ctx: &mut Ctx) -> Option<Result<Repairs, ()>> {
-    let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return None };
+    let Ok(home) = gruntas_api::home::dir(ctx.io.env) else {
+        return None;
+    };
     // A file of this process's own, made and taken away again.
     let probe = home.join(format!(".doctor-{}", std::process::id()));
-    let writable = std::fs::OpenOptions::new().create_new(true).write(true).open(&probe).is_ok();
+    let writable = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+        .is_ok();
     let _ = std::fs::remove_file(&probe);
     if !writable {
         // A sandbox may hide the home, which then reads as no directory.
-        let absent = matches!(std::fs::metadata(&home), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let absent =
+            matches!(std::fs::metadata(&home), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         return (!absent).then_some(Err(()));
     }
     if !ctx.f.fix {
         return None;
     }
     let r = fix(ctx);
-    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"].iter().map(|k| ctx.env(k)).find(|s| !s.trim().is_empty()).unwrap_or_else(|| "none".into());
-    let said = |v: &[String]| if v.is_empty() { "nothing".to_string() } else { v.join("; ") };
-    log(ctx, &format!("gruntas doctor --fix (session {session}): fixed {}; left {}", said(&r.fixed), said(&r.left)));
+    let session = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID"]
+        .iter()
+        .map(|k| ctx.env(k))
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "none".into());
+    let said = |v: &[String]| {
+        if v.is_empty() {
+            "nothing".to_string()
+        } else {
+            v.join("; ")
+        }
+    };
+    log(
+        ctx,
+        &format!(
+            "gruntas doctor --fix (session {session}): fixed {}; left {}",
+            said(&r.fixed),
+            said(&r.left)
+        ),
+    );
     Some(Ok(r))
 }
 
@@ -748,7 +1139,10 @@ fn repaired(ctx: &mut Ctx) -> Option<Result<Repairs, ()>> {
 pub(crate) fn log(ctx: &Ctx, line: &str) {
     use std::io::Write;
     if let Ok(path) = super::host::log_path(ctx)
-        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
     {
         let _ = writeln!(f, "{} {line}", jiff::Timestamp::now());
     }
@@ -758,15 +1152,26 @@ pub(crate) fn log(ctx: &Ctx, line: &str) {
 /// process lives, the sessions it keeps (`status.json`), which a server
 /// too busy to answer still has.
 #[cfg(all(feature = "harness", unix))]
-fn turns_run(ctx: &Ctx, running: Option<&gruntas_harness::protocol::HostStatus>, state: Option<&gruntas_harness::daemon::state::ServerState>, mismatched: bool) -> bool {
+fn turns_run(
+    ctx: &Ctx,
+    running: Option<&gruntas_harness::protocol::HostStatus>,
+    state: Option<&gruntas_harness::daemon::state::ServerState>,
+    mismatched: bool,
+) -> bool {
     use gruntas_harness::daemon;
     if let Some(d) = running {
         return d.sessions.iter().any(|s| s.running);
     }
     // One on another protocol runs, though it answers nothing, and is old
     // enough that it may never have written `server.json`.
-    let lives = mismatched || state.is_some_and(|s| s.answering && s.pid.is_some_and(daemon::registry::alive));
-    lives && daemon::dir(ctx.io.env).is_ok_and(|dir| daemon::tasks::Tasks::read(&dir).tasks().any(|t| t.status.state == gruntas_client::status::TaskState::Working))
+    let lives = mismatched
+        || state.is_some_and(|s| s.answering && s.pid.is_some_and(daemon::registry::alive));
+    lives
+        && daemon::dir(ctx.io.env).is_ok_and(|dir| {
+            daemon::tasks::Tasks::read(&dir)
+                .tasks()
+                .any(|t| t.status.state == gruntas_client::status::TaskState::Working)
+        })
 }
 
 /// Why the answering server `pid` is unseen by the person's other machines
@@ -774,11 +1179,23 @@ fn turns_run(ctx: &Ctx, running: Option<&gruntas_harness::protocol::HostStatus>,
 /// it is seen, or when the refusal is one no restart changes (sync off, no
 /// plan, a network or registry down: `not_the_releases`), which is said.
 #[cfg(all(feature = "harness", unix))]
-fn silent(state: Option<&gruntas_harness::daemon::state::ServerState>, pid: u32) -> Result<bool, String> {
+fn silent(
+    state: Option<&gruntas_harness::daemon::state::ServerState>,
+    pid: u32,
+) -> Result<bool, String> {
     use gruntas_harness::daemon::state::Unseen;
-    let Some(unseen) = state.filter(|s| s.pid == Some(pid)).and_then(|s| s.unseen(jiff::Timestamp::now().as_millisecond())) else { return Ok(false) };
+    let Some(unseen) = state
+        .filter(|s| s.pid == Some(pid))
+        .and_then(|s| s.unseen(jiff::Timestamp::now().as_millisecond()))
+    else {
+        return Ok(false);
+    };
     match unseen {
-        Unseen::Refused(e) if e.not_the_releases() => Err(format!("{}: {}, a restart would not change that", super::health::NOT_VISIBLE, e.message)),
+        Unseen::Refused(e) if e.not_the_releases() => Err(format!(
+            "{}: {}, a restart would not change that",
+            super::health::NOT_VISIBLE,
+            e.message
+        )),
         _ => Ok(true),
     }
 }
@@ -788,7 +1205,9 @@ fn silent(state: Option<&gruntas_harness::daemon::state::ServerState>, pid: u32)
 /// `SuccessfulExit`), or that names no `exe`.
 #[cfg(all(feature = "harness", unix))]
 fn outdated(text: &str, exe: &std::path::Path) -> bool {
-    text.contains("Restart=on-failure") || text.contains("SuccessfulExit") || !text.contains(&exe.display().to_string())
+    text.contains("Restart=on-failure")
+        || text.contains("SuccessfulExit")
+        || !text.contains(&exe.display().to_string())
 }
 
 /// The binary the service file names, and its version, when it is not
@@ -805,7 +1224,8 @@ fn kept(text: &str, exe: &std::path::Path) -> Option<(std::path::PathBuf, String
         return None;
     }
     let version = version_of(&named, KEPT_WITHIN)?;
-    (!version.is_empty() && !gruntas_harness::daemon::older(&version, super::VERSION)).then_some((named, version))
+    (!version.is_empty() && !gruntas_harness::daemon::older(&version, super::VERSION))
+        .then_some((named, version))
 }
 
 /// How long `kept` waits for a binary's `--version`.
@@ -816,7 +1236,13 @@ const KEPT_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(all(feature = "harness", unix))]
 fn version_of(bin: &std::path::Path, limit: std::time::Duration) -> Option<String> {
     use std::io::Read;
-    let mut child = std::process::Command::new(bin).arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut child = std::process::Command::new(bin)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
     let mut out = child.stdout.take()?;
     // Read on a thread: a child of its own may hold the pipe past its exit.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -829,7 +1255,9 @@ fn version_of(bin: &std::path::Path, limit: std::time::Duration) -> Option<Strin
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -837,7 +1265,9 @@ fn version_of(bin: &std::path::Path, limit: std::time::Duration) -> Option<Strin
             }
         }
     };
-    let said = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok()?;
+    let said = rx
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .ok()?;
     status.success().then(|| said.trim().to_string())
 }
 
@@ -851,9 +1281,12 @@ fn version_of(bin: &std::path::Path, limit: std::time::Duration) -> Option<Strin
 fn fix(ctx: &mut Ctx) -> Repairs {
     use gruntas_harness::daemon::{self, service, state as server_state};
     let mut r = Repairs::default();
-    let state = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h));
+    let state = gruntas_api::home::dir(ctx.io.env)
+        .ok()
+        .and_then(|h| server_state::read(&h));
     if super::server::declined() || state.as_ref().is_some_and(|s| s.off.is_some()) {
-        r.left.push("The server is off, as you left it. To start it: gruntas server start".into());
+        r.left
+            .push("The server is off, as you left it. To start it: gruntas server start".into());
         return r;
     }
     let asked = daemon::status(ctx.io.env, super::VERSION);
@@ -862,13 +1295,19 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     let mismatched = matches!(&asked, Err(e) if e.code == "protocol_mismatch");
     let running = asked.ok().flatten();
     if turns_run(ctx, running.as_ref(), state.as_ref(), mismatched) {
-        r.left.push("The server is running turns, so it was left as it is. Run this again once they finish".into());
+        r.left.push(
+            "The server is running turns, so it was left as it is. Run this again once they finish"
+                .into(),
+        );
         return r;
     }
     // This binary's version as `server status` reads it: a test build's
     // stamp included (an auto-upgrade fixture's release).
     let here = super::running_version();
-    let stale = running.as_ref().filter(|d| d.gruntas_version != here).map(|d| d.gruntas_version.clone());
+    let stale = running
+        .as_ref()
+        .filter(|d| d.gruntas_version != here)
+        .map(|d| d.gruntas_version.clone());
     // Only an older release's server is stale: a newer one, or one whose
     // version does not compare (a prerelease, a build), is left as it is.
     if let Some(v) = stale.as_ref().filter(|v| !daemon::older(v, &here)) {
@@ -884,37 +1323,57 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         None => false,
     };
     let platform = service::Platform::here();
-    let file = service::path(platform, ctx.io.env).ok().filter(|f| f.is_file());
+    let file = service::path(platform, ctx.io.env)
+        .ok()
+        .filter(|f| f.is_file());
     let Some(file) = file else {
         // No service: a server started to stay (an edge case's yes, or the
         // `@reboot` line's), started again the same way. One started on
         // demand is started again by the next command, as it was.
-        let crashed = state.as_ref().is_some_and(|s| s.crashed(daemon::registry::alive));
+        let crashed = state
+            .as_ref()
+            .is_some_and(|s| s.crashed(daemon::registry::alive));
         let stays = super::host::detached_on(ctx.io.env) || super::server_on::edge(ctx).is_some();
-        let on_demand = !stays || running.as_ref().is_some_and(|d| d.mode.as_deref() == Some("on_demand"));
+        let on_demand = !stays
+            || running
+                .as_ref()
+                .is_some_and(|d| d.mode.as_deref() == Some("on_demand"));
         if mismatched {
             r.left.push("The server runs an older gruntas this one cannot reach; it runs this one once it next exits".into());
             return r;
         }
         if running.is_none() && !(crashed && stays) {
-            r.left.push(if crashed { "The server ran on demand: the next gruntas command starts it again".into() } else { "The server is not installed. To install it: gruntas server install".into() });
+            r.left.push(if crashed {
+                "The server ran on demand: the next gruntas command starts it again".into()
+            } else {
+                "The server is not installed. To install it: gruntas server install".into()
+            });
             return r;
         }
         if stale.is_some() || silent {
             if let Err(e) = daemon::stop(ctx.io.env, super::VERSION, true) {
-                r.left.push(format!("The server was not restarted: {}", e.message));
+                r.left
+                    .push(format!("The server was not restarted: {}", e.message));
                 return r;
             }
             if on_demand {
-                r.fixed.push("stopped the server, and the next gruntas command starts it again".into());
+                r.fixed.push(
+                    "stopped the server, and the next gruntas command starts it again".into(),
+                );
                 return r;
             }
         } else if running.is_some() {
             return r;
         }
         match super::server_on::stay(ctx) {
-            Ok(()) => r.fixed.push(if running.is_some() { "restarted the server, which re-arms its announcing".into() } else { "started the server again".into() }),
-            Err(e) => r.left.push(format!("The server did not start: {}", e.fix())),
+            Ok(()) => r.fixed.push(if running.is_some() {
+                "restarted the server, which re-arms its announcing".into()
+            } else {
+                "started the server again".into()
+            }),
+            Err(e) => r
+                .left
+                .push(format!("The server did not start: {}", e.fix())),
         }
         return r;
     };
@@ -924,7 +1383,10 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     let login = service::for_login(&text);
     let other = kept(&text, &exe);
     if let Some((named, v)) = &other {
-        r.left.push(format!("The service runs {} (gruntas {v}), so it was not pointed at this one", named.display()));
+        r.left.push(format!(
+            "The service runs {} (gruntas {v}), so it was not pointed at this one",
+            named.display()
+        ));
     }
     let old = other.is_none() && outdated(&text, &exe);
     let unloaded = !super::server_on::loaded(ctx);
@@ -933,10 +1395,16 @@ fn fix(ctx: &mut Ctx) -> Repairs {
     }
     if mismatched {
         // SAFETY: getuid has no preconditions and cannot fail.
-        let _ = super::host::ran(ctx.io.env, &service::stop(platform, unsafe { libc::getuid() }));
+        let _ = super::host::ran(
+            ctx.io.env,
+            &service::stop(platform, unsafe { libc::getuid() }),
+        );
         // One the service did not start (on demand, detached) outlives
         // that: the pid its record names, which runs no turn (above).
-        if let Some(pid) = state.as_ref().and_then(|s| s.pid).filter(|p| daemon::registry::alive(*p))
+        if let Some(pid) = state
+            .as_ref()
+            .and_then(|s| s.pid)
+            .filter(|p| daemon::registry::alive(*p))
             && let Ok(pid) = libc::pid_t::try_from(pid)
         {
             // SAFETY: kill sends a signal and has no memory effects.
@@ -950,34 +1418,63 @@ fn fix(ctx: &mut Ctx) -> Repairs {
         && (stale.is_some() || silent)
         && let Err(e) = daemon::stop(ctx.io.env, super::VERSION, true)
     {
-        r.left.push(format!("The server was not restarted: {}", e.message));
+        r.left
+            .push(format!("The server was not restarted: {}", e.message));
         return r;
     }
     // Another binary's service is started as it is, through its manager.
     let up = match other {
         Some(_) if unloaded => super::server_on::register(ctx),
         // SAFETY: getuid has no preconditions and cannot fail.
-        Some(_) if !super::host::ran(ctx.io.env, &service::start(platform, unsafe { libc::getuid() })) => Err(gruntas_api::fail("service_failed", "its service manager did not start it")),
+        Some(_)
+            if !super::host::ran(
+                ctx.io.env,
+                &service::start(platform, unsafe { libc::getuid() }),
+            ) =>
+        {
+            Err(gruntas_api::fail(
+                "service_failed",
+                "its service manager did not start it",
+            ))
+        }
         Some(_) => Ok(()),
         None => super::server_on::bring_up(ctx, login),
     };
     match up {
         Ok(()) => {
             if old {
-                r.fixed.push(format!("rewrote the service from {}, so it restarts after any exit you didn't ask for", exe.display()));
+                r.fixed.push(format!(
+                    "rewrote the service from {}, so it restarts after any exit you didn't ask for",
+                    exe.display()
+                ));
             }
             if unloaded {
-                r.fixed.push(format!("registered the service again with {}", if platform == service::Platform::Launchd { "launchd" } else { "systemd" }));
+                r.fixed.push(format!(
+                    "registered the service again with {}",
+                    if platform == service::Platform::Launchd {
+                        "launchd"
+                    } else {
+                        "systemd"
+                    }
+                ));
             }
             match (&stale, silent, running.is_some()) {
-                _ if mismatched => r.fixed.push(format!("restarted the server, from an older gruntas on {here}")),
-                (Some(v), ..) => r.fixed.push(format!("restarted the server, from gruntas {v} on {here}")),
-                (None, true, _) => r.fixed.push("restarted the server, which re-arms its announcing".into()),
+                _ if mismatched => r.fixed.push(format!(
+                    "restarted the server, from an older gruntas on {here}"
+                )),
+                (Some(v), ..) => r
+                    .fixed
+                    .push(format!("restarted the server, from gruntas {v} on {here}")),
+                (None, true, _) => r
+                    .fixed
+                    .push("restarted the server, which re-arms its announcing".into()),
                 (None, false, false) => r.fixed.push("started the server again".into()),
                 _ => {}
             }
         }
-        Err(e) => r.left.push(format!("The server did not come back: {}", e.fix())),
+        Err(e) => r
+            .left
+            .push(format!("The server did not come back: {}", e.fix())),
     }
     r
 }
@@ -993,14 +1490,29 @@ mod tests {
         use serde_json::json;
         // One line after another (the repairs' own test reads this file for
         // the words a repair must never call).
-        let lines_of = |l: Vec<String>| l.iter().fold(String::new(), |a, x| if a.is_empty() { x.clone() } else { a + "\n" + x });
+        let lines_of = |l: Vec<String>| {
+            l.iter().fold(String::new(), |a, x| {
+                if a.is_empty() {
+                    x.clone()
+                } else {
+                    a + "\n" + x
+                }
+            })
+        };
         let golden = |name: &str, text: &str| {
-            let file = std::path::PathBuf::from(format!("{}/tests/fixtures/screens/{name}.txt", env!("CARGO_MANIFEST_DIR")));
+            let file = std::path::PathBuf::from(format!(
+                "{}/tests/fixtures/screens/{name}.txt",
+                env!("CARGO_MANIFEST_DIR")
+            ));
             let text = format!("{text}\n");
             if std::env::var_os("GRUNTAS_BLESS").is_some() {
                 std::fs::write(&file, &text).unwrap();
             }
-            assert_eq!(text, std::fs::read_to_string(&file).unwrap_or_default(), "{name} changed (GRUNTAS_BLESS=1 rewrites it)");
+            assert_eq!(
+                text,
+                std::fs::read_to_string(&file).unwrap_or_default(),
+                "{name} changed (GRUNTAS_BLESS=1 rewrites it)"
+            );
         };
         let mut checks = vec![
             json!({"name": "trust", "status": "fail", "message": "~/code/app is not trusted, or something in it that can run code changed", "fix": "gruntas trust"}),
@@ -1009,14 +1521,44 @@ mod tests {
         ];
         checks.extend((0..10).map(|i| json!({"name": format!("ok{i}"), "status": "pass", "message": format!("check {i} passed")})));
         let report: Map<String, Value> = serde_json::from_value(json!({"version": "2026.12.26", "runtime": "rust linux/x86_64", "api": "https://api.gruntas.com/v1", "registry": "production", "authenticated": true, "checks": checks})).unwrap();
-        golden("doctor", &format!("$ gruntas doctor\n{}", lines_of(screen(&report, "primevise-arch", false))));
-        golden("doctor.colour", &format!("$ gruntas doctor\n{}", lines_of(screen(&report, "primevise-arch", true))));
-        golden("list-doctor-detail", &format!("$ gruntas doctor --detail\n{}", human(&report, "primevise-arch", false)));
+        golden(
+            "doctor",
+            &format!(
+                "$ gruntas doctor\n{}",
+                lines_of(screen(&report, "primevise-arch", false))
+            ),
+        );
+        golden(
+            "doctor.colour",
+            &format!(
+                "$ gruntas doctor\n{}",
+                lines_of(screen(&report, "primevise-arch", true))
+            ),
+        );
+        golden(
+            "list-doctor-detail",
+            &format!(
+                "$ gruntas doctor --detail\n{}",
+                human(&report, "primevise-arch", false)
+            ),
+        );
         let mut fixed = report.clone();
-        fixed.insert("fixed".into(), json!(["restarted the server on 2026.12.26", "the server announced, seen by mbp-m3 and mbp-x86"]));
+        fixed.insert(
+            "fixed".into(),
+            json!([
+                "restarted the server on 2026.12.26",
+                "the server announced, seen by mbp-m3 and mbp-x86"
+            ]),
+        );
         fixed.insert("left".into(), json!([]));
         fixed["checks"] = json!([checks[0].clone()]);
-        golden("doctor-fix", &format!("$ gruntas doctor --fix\n{}", lines_of(screen(&fixed, "primevise-arch", false))));
+        golden(
+            "doctor-fix",
+            &format!(
+                "$ gruntas doctor --fix\n{}",
+                lines_of(screen(&fixed, "primevise-arch", false))
+            ),
+        );
     }
     use std::path::Path;
 
@@ -1026,7 +1568,8 @@ mod tests {
     #[test]
     fn r_onb2_6_kept_asks_only_gruntas_and_not_for_long() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().display().to_string() + &format!("/gruntas-onb2-6-kept-{}", std::process::id());
+        let dir = std::env::temp_dir().display().to_string()
+            + &format!("/gruntas-onb2-6-kept-{}", std::process::id());
         let script = |name: &str, body: &str| {
             let p = std::path::PathBuf::from(format!("{dir}/{name}"));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1037,13 +1580,23 @@ mod tests {
         let unit = |p: &Path| format!("ExecStart={} server run\n", p.display());
         let me = Path::new("/elsewhere/gruntas");
         let newer = script("newer/gruntas", "echo 2099.1.0");
-        assert_eq!(kept(&unit(&newer), me), Some((newer.clone(), "2099.1.0".to_string())));
+        assert_eq!(
+            kept(&unit(&newer), me),
+            Some((newer.clone(), "2099.1.0".to_string()))
+        );
         let wrapper = script("run-gruntas", "echo 2099.1.0");
         assert_eq!(kept(&unit(&wrapper), me), None, "a wrapper is never run");
         let hangs = script("hangs/gruntas", "sleep 30");
         let t = std::time::Instant::now();
-        assert_eq!(version_of(&hangs, std::time::Duration::from_millis(300)), None);
-        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!(
+            version_of(&hangs, std::time::Duration::from_millis(300)),
+            None
+        );
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            t.elapsed()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1053,19 +1606,28 @@ mod tests {
     #[test]
     fn the_launcher_carries_the_block_doctor_asks_for() {
         let home = Path::new("/u/me/.gruntas");
-        assert_eq!(gruntas_harness::launch::claude_sandbox(&[home.to_path_buf()]), sandbox_block(home));
+        assert_eq!(
+            gruntas_harness::launch::claude_sandbox(&[home.to_path_buf()]),
+            sandbox_block(home)
+        );
     }
 
     #[test]
     fn kt07_the_sandbox_block_is_found_however_the_home_is_spelled_and_each_gap_is_named() {
         let home = Path::new("/u/me/.gruntas");
         let claude = Path::new("/u/me/.claude");
-        assert_eq!(sandbox_gaps(&sandbox_block(home), home, "/u/me", claude), Vec::<String>::new());
+        assert_eq!(
+            sandbox_gaps(&sandbox_block(home), home, "/u/me", claude),
+            Vec::<String>::new()
+        );
         let tilde = json!({
             "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": { "denyRead": ["~/.gruntas/"] } },
             "permissions": { "deny": ["Bash(rm:*)", "Read(~/.gruntas/**)"] },
         });
-        assert_eq!(sandbox_gaps(&tilde, home, "/u/me", claude), Vec::<String>::new());
+        assert_eq!(
+            sandbox_gaps(&tilde, home, "/u/me", claude),
+            Vec::<String>::new()
+        );
         assert_eq!(sandbox_gaps(&Value::Null, home, "/u/me", claude).len(), 5);
         // Unsandboxed commands are allowed unless refused; a rule's `/path`
         // is relative to its settings file; another directory is not the home.
@@ -1073,14 +1635,42 @@ mod tests {
             "sandbox": { "enabled": true, "failIfUnavailable": true, "filesystem": { "denyRead": ["/u/me/.gruntas-old"] } },
             "permissions": { "deny": ["Read(/u/me/.gruntas/**)", "Read(//u/me/.gruntas)"] },
         });
-        assert_eq!(sandbox_gaps(&half, home, "/u/me", claude), ["unsandboxed commands allowed", "the gruntas home not in filesystem.denyRead", "no Read deny rule for the gruntas home"]);
-        assert_eq!(sandbox_block(home)["permissions"]["deny"][0], "Read(//u/me/.gruntas/**)");
+        assert_eq!(
+            sandbox_gaps(&half, home, "/u/me", claude),
+            [
+                "unsandboxed commands allowed",
+                "the gruntas home not in filesystem.denyRead",
+                "no Read deny rule for the gruntas home"
+            ]
+        );
+        assert_eq!(
+            sandbox_block(home)["permissions"]["deny"][0],
+            "Read(//u/me/.gruntas/**)"
+        );
         // allowRead wins over denyRead: the home, a directory above it or one
         // in it opens it again; another does not.
-        for (opened, entry) in [(true, "~"), (true, "/u/me/.gruntas/accounts"), (true, "//u/"), (true, "//"), (true, "/**"), (true, ".."), (true, "../.gruntas/sessions"), (true, "~/.."), (true, "/u/me/.claude/.."), (false, "./projects"), (false, "/u/me/src"), (false, "~/.gruntas-old")] {
+        for (opened, entry) in [
+            (true, "~"),
+            (true, "/u/me/.gruntas/accounts"),
+            (true, "//u/"),
+            (true, "//"),
+            (true, "/**"),
+            (true, ".."),
+            (true, "../.gruntas/sessions"),
+            (true, "~/.."),
+            (true, "/u/me/.claude/.."),
+            (false, "./projects"),
+            (false, "/u/me/src"),
+            (false, "~/.gruntas-old"),
+        ] {
             let mut s = sandbox_block(home);
             s["sandbox"]["filesystem"]["allowRead"] = json!([entry]);
-            assert_eq!(sandbox_gaps(&s, home, "/u/me", claude) == ["filesystem.allowRead opens the gruntas home again"], opened, "{entry}");
+            assert_eq!(
+                sandbox_gaps(&s, home, "/u/me", claude)
+                    == ["filesystem.allowRead opens the gruntas home again"],
+                opened,
+                "{entry}"
+            );
         }
         // HOME=/ keeps `~` meaning the root.
         let root = Path::new("/.gruntas");

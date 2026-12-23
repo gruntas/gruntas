@@ -97,12 +97,12 @@
 //! (`Record::verified`), and keeps what it took, so a registry that rolls
 //! the record back or withholds it takes away nothing a machine has seen.
 
-use crate::approval::{self, framed, hash32, Approval, ApprovalKey, ApprovalKeys, Listed};
+pub use crate::add_link::key_hash;
+use crate::approval::{self, Approval, ApprovalKey, ApprovalKeys, Listed, framed, hash32};
 use crate::device_chain::{Chain, Kind};
 use crate::e2e::{self, DeviceId, Label, SigningKey, SigningPublic};
 use crate::host_command;
 use crate::pairing::{Expected, Paired, PairingCode, PeerKind};
-pub use crate::add_link::key_hash;
 use crate::remote::Remote;
 use crate::user_key::UserKeys;
 use schemars::JsonSchema;
@@ -184,9 +184,13 @@ fn text(what: &str, s: &str, max: usize) -> Result<(), String> {
 }
 
 fn timestamp(what: &str, t: &str) -> Result<jiff::Timestamp, String> {
-    let at: jiff::Timestamp = t.parse().map_err(|_| format!("{what} {t:?} is not an RFC 3339 time"))?;
+    let at: jiff::Timestamp = t
+        .parse()
+        .map_err(|_| format!("{what} {t:?} is not an RFC 3339 time"))?;
     if at.to_string() != t {
-        return Err(format!("{what} {t:?} is not a time in its one UTC spelling ({at})"));
+        return Err(format!(
+            "{what} {t:?} is not a time in its one UTC spelling ({at})"
+        ));
     }
     Ok(at)
 }
@@ -198,12 +202,16 @@ impl AddMachine {
         if !host_command::slug_shaped(&self.request) {
             return Err("the request is 1 to 64 letters, digits, _ and -".into());
         }
-        let key = crate::add_link::KeyHash::parse(&self.key_hash).ok_or("the key hash is the link's 16 symbols of lowercase base32")?;
+        let key = crate::add_link::KeyHash::parse(&self.key_hash)
+            .ok_or("the key hash is the link's 16 symbols of lowercase base32")?;
         text("the name", &self.name, crate::pairing::MAX_NAME)?;
         // A name a command line would read as a flag, or that names
         // another machine once trimmed, is never signed on (B03's review).
         if self.name.starts_with('-') || self.name.trim() != self.name {
-            return Err("the name starts with a letter or digit, not - or a space, and ends with no space".into());
+            return Err(
+                "the name starts with a letter or digit, not - or a space, and ends with no space"
+                    .into(),
+            );
         }
         text("the OS", &self.os, crate::pairing::MAX_OS)?;
         let expires = timestamp("the expiry", &self.expires)?;
@@ -238,23 +246,41 @@ impl AddMachine {
             return Err("only a machine is added by a link".into());
         }
         let signature = key.sign_add(&self.message()?)?;
-        Ok(Approval { key: e2e::hex(&key.public()), signature: e2e::hex(&signature) })
+        Ok(Approval {
+            key: e2e::hex(&key.public()),
+            signature: e2e::hex(&signature),
+        })
     }
 }
 
 /// The machine on `chain` with this id, as its hex names it.
 fn machine<'c>(chain: &'c Chain, hex: &str) -> Option<&'c crate::device_chain::Device> {
     let id = DeviceId::parse(hex).filter(|d| d.to_string() == hex)?;
-    chain.devices().iter().find(|d| d.id() == id && d.kind == Kind::Device)
+    chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == id && d.kind == Kind::Device)
 }
 
 /// Whether the machine `hex` on `chain` signed `message` (`signature` in hex).
-fn signed_by_machine(chain: &Chain, hex: &str, signature: &str, message: impl FnOnce(&DeviceId) -> Vec<u8>) -> bool {
+fn signed_by_machine(
+    chain: &Chain,
+    hex: &str,
+    signature: &str,
+    message: impl FnOnce(&DeviceId) -> Vec<u8>,
+) -> bool {
     machine(chain, hex).is_some_and(|m| signed_by(&m.signing, &m.id(), signature, message))
 }
 
-fn signed_by(key: &SigningPublic, id: &DeviceId, signature: &str, message: impl FnOnce(&DeviceId) -> Vec<u8>) -> bool {
-    let Some(sig) = e2e::unhex(signature).filter(|s| e2e::hex(s) == signature) else { return false };
+fn signed_by(
+    key: &SigningPublic,
+    id: &DeviceId,
+    signature: &str,
+    message: impl FnOnce(&DeviceId) -> Vec<u8>,
+) -> bool {
+    let Some(sig) = e2e::unhex(signature).filter(|s| e2e::hex(s) == signature) else {
+        return false;
+    };
     key.verify_add_machine(&sig, &message(id)).is_ok()
 }
 
@@ -276,7 +302,14 @@ pub struct Pin {
 
 /// `LABEL_PIN ‖ machine (16) ‖ browser (16) ‖ fingerprint (16) ‖ person`.
 fn pin_message(person: &str, machine: &DeviceId, device: &DeviceId, fingerprint: &[u8]) -> Vec<u8> {
-    [LABEL_PIN, &machine.0, &device.0, fingerprint, person.as_bytes()].concat()
+    [
+        LABEL_PIN,
+        &machine.0,
+        &device.0,
+        fingerprint,
+        person.as_bytes(),
+    ]
+    .concat()
 }
 
 /// Why a machine may pin a browser's approval key.
@@ -295,7 +328,13 @@ pub enum PinWitness<'a> {
 /// pairing of the person's own devices (never a workspace invite, whose
 /// binding names the inviting admin), and only the key that pairing
 /// carried, so a key read off the record alone is never pinned unasked.
-pub fn pin(person: &str, machine: &DeviceId, signing: &SigningKey, listed: &Listed, witness: PinWitness<'_>) -> Result<Pin, String> {
+pub fn pin(
+    person: &str,
+    machine: &DeviceId,
+    signing: &SigningKey,
+    listed: &Listed,
+    witness: PinWitness<'_>,
+) -> Result<Pin, String> {
     if let PinWitness::Paired(p) = witness
         && (p.binding().kind != PeerKind::SamePersonDevice
             || p.member().is_some()
@@ -307,9 +346,18 @@ pub fn pin(person: &str, machine: &DeviceId, signing: &SigningKey, listed: &List
     {
         return Err("a machine pins only a browser it paired itself".into());
     }
-    let fp = e2e::unhex(&listed.fingerprint).filter(|f| f.len() == 16).ok_or("the fingerprint is not 16 bytes of hex")?;
-    let signature = signing.sign_add_machine(&pin_message(person, machine, &listed.device, &fp)).map_err(|e| e.0)?;
-    Ok(Pin { machine: machine.to_string(), device: listed.device.to_string(), fingerprint: listed.fingerprint.clone(), signature: e2e::hex(&signature) })
+    let fp = e2e::unhex(&listed.fingerprint)
+        .filter(|f| f.len() == 16)
+        .ok_or("the fingerprint is not 16 bytes of hex")?;
+    let signature = signing
+        .sign_add_machine(&pin_message(person, machine, &listed.device, &fp))
+        .map_err(|e| e.0)?;
+    Ok(Pin {
+        machine: machine.to_string(),
+        device: listed.device.to_string(),
+        fingerprint: listed.fingerprint.clone(),
+        signature: e2e::hex(&signature),
+    })
 }
 
 /// Where a machine keeps the pins it signed at a browser's pairing, in its
@@ -325,7 +373,9 @@ impl Pin {
     /// does not read. A pin read here still counts only where it verifies
     /// (`Pins::approvers`).
     pub fn read(value: Option<&serde_json::Value>) -> Vec<Pin> {
-        value.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+        value
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
     }
 
     /// The pins kept, for a writer to add one to: none when absent, and an
@@ -334,7 +384,8 @@ impl Pin {
     pub fn read_kept(value: Option<&serde_json::Value>) -> Result<Vec<Pin>, String> {
         match value {
             None => Ok(Vec::new()),
-            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("the pins kept don't read: {e}")),
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|e| format!("the pins kept don't read: {e}")),
         }
     }
 }
@@ -356,9 +407,15 @@ impl Pins<'_> {
             .filter(|l| {
                 let device = l.device.to_string();
                 let fp = e2e::unhex(&l.fingerprint).unwrap_or_default();
-                self.terminal.iter().any(|p| p.device == device && p.fingerprint == l.fingerprint)
+                self.terminal
+                    .iter()
+                    .any(|p| p.device == device && p.fingerprint == l.fingerprint)
                     || self.signed.iter().any(|p| {
-                        p.device == device && p.fingerprint == l.fingerprint && signed_by_machine(chain, &p.machine, &p.signature, |m| pin_message(person, m, &l.device, &fp))
+                        p.device == device
+                            && p.fingerprint == l.fingerprint
+                            && signed_by_machine(chain, &p.machine, &p.signature, |m| {
+                                pin_message(person, m, &l.device, &fp)
+                            })
                     })
             })
             .collect()
@@ -368,8 +425,20 @@ impl Pins<'_> {
 impl Pin {
     /// Whether a machine on `chain` now signed this pin, for a browser on it.
     pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
-        let (Some(device), Some(fp)) = (id(&self.device), e2e::unhex(&self.fingerprint).filter(|f| f.len() == 16 && e2e::hex(f) == self.fingerprint)) else { return false };
-        chain.devices().iter().any(|d| d.id() == device && d.kind == Kind::Browser) && signed_by_machine(chain, &self.machine, &self.signature, |m| pin_message(person, m, &device, &fp))
+        let (Some(device), Some(fp)) = (
+            id(&self.device),
+            e2e::unhex(&self.fingerprint)
+                .filter(|f| f.len() == 16 && e2e::hex(f) == self.fingerprint),
+        ) else {
+            return false;
+        };
+        chain
+            .devices()
+            .iter()
+            .any(|d| d.id() == device && d.kind == Kind::Browser)
+            && signed_by_machine(chain, &self.machine, &self.signature, |m| {
+                pin_message(person, m, &device, &fp)
+            })
     }
 }
 
@@ -393,7 +462,20 @@ impl Record {
     /// What of it verifies on `chain` for `person`: pins by a machine on it
     /// for a browser on it, and lock-mode records by a machine on it.
     pub fn verified(&self, person: &str, chain: &Chain) -> Record {
-        Record { pins: self.pins.iter().filter(|p| p.verifies(person, chain)).cloned().collect(), locks: self.locks.iter().filter(|l| l.verifies(person, chain)).cloned().collect() }
+        Record {
+            pins: self
+                .pins
+                .iter()
+                .filter(|p| p.verifies(person, chain))
+                .cloned()
+                .collect(),
+            locks: self
+                .locks
+                .iter()
+                .filter(|l| l.verifies(person, chain))
+                .cloned()
+                .collect(),
+        }
     }
 
     /// The record as sealed to `person`, its writer's signature unread:
@@ -403,20 +485,33 @@ impl Record {
     /// `revision`, the row's: an old record served under a higher number
     /// does not open, so a reader's floor is never raised by the
     /// registry's word alone.
-    pub fn open(sealed: &[u8], person: &str, revision: u64, keys: &UserKeys) -> Result<Record, String> {
-        use crate::assistant::{Body as _, SignedRecord, MAX_SEALED};
+    pub fn open(
+        sealed: &[u8],
+        person: &str,
+        revision: u64,
+        keys: &UserKeys,
+    ) -> Result<Record, String> {
+        use crate::assistant::{Body as _, MAX_SEALED, SignedRecord};
         if sealed.len() > MAX_SEALED {
             return Err(format!("the approver pins are over {MAX_SEALED} bytes"));
         }
-        let plain = Zeroizing::new(e2e::open_from_person(sealed, Label::ApproverPins, person.as_bytes(), keys).map_err(|e| e.0)?);
-        let signed: SignedRecord = serde_json::from_slice(&plain).map_err(|_| "the approver pins do not read".to_string())?;
+        let plain = Zeroizing::new(
+            e2e::open_from_person(sealed, Label::ApproverPins, person.as_bytes(), keys)
+                .map_err(|e| e.0)?,
+        );
+        let signed: SignedRecord = serde_json::from_slice(&plain)
+            .map_err(|_| "the approver pins do not read".to_string())?;
         if signed.kind != crate::assistant::RecordKind::ApproverPins || signed.person != person {
             return Err("it is another record than this person's approver pins".into());
         }
         if signed.revision != revision {
-            return Err(format!("the approver pins were sealed at revision {}, and are served as revision {revision}", signed.revision));
+            return Err(format!(
+                "the approver pins were sealed at revision {}, and are served as revision {revision}",
+                signed.revision
+            ));
         }
-        let record: Record = serde_json::from_str(&signed.body).map_err(|_| "the approver pins do not read".to_string())?;
+        let record: Record = serde_json::from_str(&signed.body)
+            .map_err(|_| "the approver pins do not read".to_string())?;
         record.check().map_err(|e| e.to_string())?;
         Ok(record)
     }
@@ -436,12 +531,19 @@ impl Record {
             Some(d) if chain.devices().iter().any(|x| x.id() == d) => Some(true),
             _ => None,
         };
-        let pins = self.pins.iter().filter(|p| match (state(&p.machine), state(&p.device)) {
-            (Some(false), _) | (_, Some(false)) => false,
-            (Some(true), Some(true)) => p.verifies(person, chain),
-            _ => true,
-        });
-        let sure: Vec<&LockMode> = self.locks.iter().filter(|l| l.verifies(person, chain)).collect();
+        let pins = self
+            .pins
+            .iter()
+            .filter(|p| match (state(&p.machine), state(&p.device)) {
+                (Some(false), _) | (_, Some(false)) => false,
+                (Some(true), Some(true)) => p.verifies(person, chain),
+                _ => true,
+            });
+        let sure: Vec<&LockMode> = self
+            .locks
+            .iter()
+            .filter(|l| l.verifies(person, chain))
+            .collect();
         let mut keep: Vec<&LockMode> = Vec::new();
         // The locks an unlock may lift: each machine's highest own lock,
         // and the highest carry of each machine named.
@@ -450,33 +552,65 @@ impl Record {
         signers.sort_unstable();
         signers.dedup();
         for m in &signers {
-            keep.extend(sure.iter().copied().filter(|l| l.machine == *m).max_by_key(|l| l.seq));
-            if let Some(l) = sure.iter().copied().filter(|l| l.machine == *m && l.on).max_by_key(|l| l.seq) {
+            keep.extend(
+                sure.iter()
+                    .copied()
+                    .filter(|l| l.machine == *m)
+                    .max_by_key(|l| l.seq),
+            );
+            if let Some(l) = sure
+                .iter()
+                .copied()
+                .filter(|l| l.machine == *m && l.on)
+                .max_by_key(|l| l.seq)
+            {
                 keep.push(l);
                 highest.push((l.machine.as_str(), l.seq, l.signature.as_str()));
             }
         }
-        let mut named: Vec<&str> = sure.iter().filter(|l| l.on).flat_map(|l| l.names.iter().map(|n| n.machine.as_str())).collect();
+        let mut named: Vec<&str> = sure
+            .iter()
+            .filter(|l| l.on)
+            .flat_map(|l| l.names.iter().map(|n| n.machine.as_str()))
+            .collect();
         named.sort_unstable();
         named.dedup();
         for x in named {
-            let carried = sure.iter().copied().filter(|l| l.on).filter_map(|l| l.names.iter().find(|n| n.machine == x).map(|n| (l, n))).max_by_key(|(_, n)| n.seq);
+            let carried = sure
+                .iter()
+                .copied()
+                .filter(|l| l.on)
+                .filter_map(|l| l.names.iter().find(|n| n.machine == x).map(|n| (l, n)))
+                .max_by_key(|(_, n)| n.seq);
             if let Some((l, n)) = carried {
                 keep.push(l);
                 highest.push((x, n.seq, n.lock.as_str()));
             }
         }
-        keep.extend(sure.iter().copied().filter(|l| !l.on && l.names.iter().any(|n| highest.iter().any(|h| h.0 == n.machine && h.1 == n.seq && h.2 == n.lock))));
+        keep.extend(sure.iter().copied().filter(|l| {
+            !l.on
+                && l.names.iter().any(|n| {
+                    highest
+                        .iter()
+                        .any(|h| h.0 == n.machine && h.1 == n.seq && h.2 == n.lock)
+                })
+        }));
         // Not verified: kept only while its signer is one this list never
         // held (it may be newer than the list).
-        let kept = |l: &LockMode| keep.iter().any(|k| std::ptr::eq(*k, l)) || (!sure.iter().any(|k| std::ptr::eq(*k, l)) && state(&l.machine).is_none());
+        let kept = |l: &LockMode| {
+            keep.iter().any(|k| std::ptr::eq(*k, l))
+                || (!sure.iter().any(|k| std::ptr::eq(*k, l)) && state(&l.machine).is_none())
+        };
         let mut locks: Vec<LockMode> = Vec::new();
         for l in self.locks.iter().filter(|l| kept(l)) {
             if !locks.contains(l) {
                 locks.push(l.clone());
             }
         }
-        Record { pins: pins.cloned().collect(), locks }
+        Record {
+            pins: pins.cloned().collect(),
+            locks,
+        }
     }
 
     /// `other`'s entries this lacks, added. Whether any was.
@@ -501,7 +635,14 @@ impl crate::assistant::Body for Record {
     fn check(&self) -> Result<(), crate::lists::Refusal> {
         use crate::lists::Refusal;
         if self.pins.len() > MAX_RECORD_ENTRIES || self.locks.len() > MAX_RECORD_ENTRIES {
-            return Err(Refusal::Cap { what: format!("the approver pins ({}) or lock records ({})", self.pins.len(), self.locks.len()), most: MAX_RECORD_ENTRIES });
+            return Err(Refusal::Cap {
+                what: format!(
+                    "the approver pins ({}) or lock records ({})",
+                    self.pins.len(),
+                    self.locks.len()
+                ),
+                most: MAX_RECORD_ENTRIES,
+            });
         }
         Ok(())
     }
@@ -523,7 +664,8 @@ impl Seen {
     }
 
     fn record(&mut self, request: &str, now: i64) {
-        self.requests.retain(|(r, at)| r != request && now - at <= SEEN_FOR);
+        self.requests
+            .retain(|(r, at)| r != request && now - at <= SEEN_FOR);
         self.requests.push((request.to_owned(), now));
     }
 }
@@ -581,10 +723,16 @@ impl Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Locked => f.write_str("lock mode is on: add a machine with a code or over ssh"),
-            Refusal::RemoteOff => f.write_str("this machine's remote is off, so another machine adds it"),
+            Refusal::Locked => {
+                f.write_str("lock mode is on: add a machine with a code or over ssh")
+            }
+            Refusal::RemoteOff => {
+                f.write_str("this machine's remote is off, so another machine adds it")
+            }
             Refusal::NotAMachine => f.write_str("the request is not for a machine"),
-            Refusal::NotPinned => f.write_str("the approval is from no browser your machines trust"),
+            Refusal::NotPinned => {
+                f.write_str("the approval is from no browser your machines trust")
+            }
             Refusal::Invalid { why } => write!(f, "the approval does not verify: {why}"),
             Refusal::Expired => f.write_str("the approval has expired"),
             Refusal::Seen => f.write_str("this request was already taken"),
@@ -596,7 +744,13 @@ impl std::fmt::Display for Refusal {
 /// D9's rule; on success its request is recorded in `seen`, and the
 /// approving browser, which the toast names, returned. An opened order is
 /// judged by `Opened::accept`, which is the way to its code.
-pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachine, approval: &Approval) -> Result<Listed, Refusal> {
+pub fn accept(
+    m: &Machine<'_>,
+    seen: &mut Seen,
+    from: &DeviceId,
+    act: &AddMachine,
+    approval: &Approval,
+) -> Result<Listed, Refusal> {
     if m.locked {
         return Err(Refusal::Locked);
     }
@@ -608,13 +762,22 @@ pub fn accept(m: &Machine<'_>, seen: &mut Seen, from: &DeviceId, act: &AddMachin
     }
     let (message, expires) = act.checked().map_err(|why| Refusal::Invalid { why })?;
     if act.person != m.person {
-        return Err(Refusal::Invalid { why: "it is for another person".into() });
+        return Err(Refusal::Invalid {
+            why: "it is for another person".into(),
+        });
     }
     let key = hash32("the approval key", &approval.key).map_err(|why| Refusal::Invalid { why })?;
     let fp = approval::fingerprint(&key);
-    let approver = m.pins.approvers(m.person, m.chain, m.keys).into_iter().find(|l| l.fingerprint == fp && l.device == *from).ok_or(Refusal::NotPinned)?;
+    let approver = m
+        .pins
+        .approvers(m.person, m.chain, m.keys)
+        .into_iter()
+        .find(|l| l.fingerprint == fp && l.device == *from)
+        .ok_or(Refusal::NotPinned)?;
     if !approval::signed(&key, &message, &approval.signature) {
-        return Err(Refusal::Invalid { why: "it signs another act, or nothing".into() });
+        return Err(Refusal::Invalid {
+            why: "it signs another act, or nothing".into(),
+        });
     }
     let (now, expires) = (m.now.as_second(), expires.as_second());
     if now > expires + SKEW || expires > now + MAX_LIFETIME + SKEW {
@@ -656,30 +819,83 @@ struct WireIn {
 
 impl Order {
     pub fn new(act: AddMachine, approval: Approval, code: PairingCode) -> Order {
-        Order { act, approval, code }
+        Order {
+            act,
+            approval,
+            code,
+        }
     }
 
     /// Sealed by the browser device `me` to the person's devices, bound to
     /// `id` and the machine `to`: refused unless `me` is a browser and `to`
     /// a machine on `chain`. The order travels sealed, or not at all.
-    pub fn seal(&self, id: &str, me: &DeviceId, to: &DeviceId, chain: &Chain, keys: &UserKeys) -> Result<Vec<u8>, String> {
+    pub fn seal(
+        &self,
+        id: &str,
+        me: &DeviceId,
+        to: &DeviceId,
+        chain: &Chain,
+        keys: &UserKeys,
+    ) -> Result<Vec<u8>, String> {
         ends(chain, me, to)?;
         let code = std::str::from_utf8(self.code.as_bytes()).map_err(|_| "the code is not text")?;
         let mut json = Zeroizing::new(Vec::with_capacity(4096));
-        serde_json::to_writer(&mut *json, &WireOut { act: &self.act, approval: &self.approval, code }).map_err(|e| e.to_string())?;
-        e2e::seal_to_person(keys, chain.generation(), Label::AddMachineOrder, &host_command::binding(id, me, to), &json).map_err(|e| e.0)
+        serde_json::to_writer(
+            &mut *json,
+            &WireOut {
+                act: &self.act,
+                approval: &self.approval,
+                code,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        e2e::seal_to_person(
+            keys,
+            chain.generation(),
+            Label::AddMachineOrder,
+            &host_command::binding(id, me, to),
+            &json,
+        )
+        .map_err(|e| e.0)
     }
 
     /// An order sealed to the machine `me` under `id`, said to be from
     /// `from`, opened: refused unless `from` is a browser on `chain` and
     /// `me` a machine on it. It is still to be judged (`Opened::accept`).
-    pub fn open(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<Opened, String> {
+    pub fn open(
+        sealed: &[u8],
+        id: &str,
+        from: &DeviceId,
+        me: &DeviceId,
+        keys: &UserKeys,
+        chain: &Chain,
+    ) -> Result<Opened, String> {
         ends(chain, from, me)?;
-        let json = Zeroizing::new(host_command::open(sealed, host_command::MAX_SEALED, Label::AddMachineOrder, &host_command::binding(id, from, me), from, keys, chain, "add")?);
-        let WireIn { act, approval, code: mut typed } = serde_json::from_slice(&json).map_err(|_| "the add does not read".to_string())?;
+        let json = Zeroizing::new(host_command::open(
+            sealed,
+            host_command::MAX_SEALED,
+            Label::AddMachineOrder,
+            &host_command::binding(id, from, me),
+            from,
+            keys,
+            chain,
+            "add",
+        )?);
+        let WireIn {
+            act,
+            approval,
+            code: mut typed,
+        } = serde_json::from_slice(&json).map_err(|_| "the add does not read".to_string())?;
         let code = PairingCode::parse(&typed).ok_or("the add's code does not read");
         typed.zeroize();
-        Ok(Opened { from: *from, order: Order { act, approval, code: code? } })
+        Ok(Opened {
+            from: *from,
+            order: Order {
+                act,
+                approval,
+                code: code?,
+            },
+        })
     }
 }
 
@@ -716,10 +932,27 @@ impl Opened {
     /// durably before it pairs, and the code is handed out with the
     /// `Expected` built from the act judged. The only way to the code.
     pub fn accept(self, m: &Machine<'_>, seen: &mut Seen) -> Result<Taken, Refusal> {
-        let Order { act, approval, code } = self.order;
+        let Order {
+            act,
+            approval,
+            code,
+        } = self.order;
         let approver = accept(m, seen, &self.from, &act, &approval)?;
-        let recheck = Recheck { from: self.from, act: act.clone(), approval };
-        Ok(Taken { approver, code, expect: Expected { key_hash: act.key_hash, name: act.name, os: act.os }, recheck })
+        let recheck = Recheck {
+            from: self.from,
+            act: act.clone(),
+            approval,
+        };
+        Ok(Taken {
+            approver,
+            code,
+            expect: Expected {
+                key_hash: act.key_hash,
+                name: act.name,
+                os: act.os,
+            },
+            recheck,
+        })
     }
 }
 
@@ -738,17 +971,30 @@ impl Recheck {
     /// The rule again, against `m` as it is now. The request is already in
     /// this machine's `Seen`, which is not asked again.
     pub fn again(&self, m: &Machine<'_>) -> Result<(), Refusal> {
-        accept(m, &mut Seen::default(), &self.from, &self.act, &self.approval).map(|_| ())
+        accept(
+            m,
+            &mut Seen::default(),
+            &self.from,
+            &self.act,
+            &self.approval,
+        )
+        .map(|_| ())
     }
 }
 
 /// An order goes from a browser on `chain` to a machine on it.
 fn ends(chain: &Chain, browser: &DeviceId, machine: &DeviceId) -> Result<(), String> {
     let devices = chain.devices();
-    if !devices.iter().any(|d| d.id() == *browser && d.kind == Kind::Browser) {
+    if !devices
+        .iter()
+        .any(|d| d.id() == *browser && d.kind == Kind::Browser)
+    {
         return Err("an add comes only from one of your browsers".into());
     }
-    if !devices.iter().any(|d| d.id() == *machine && d.kind == Kind::Device) {
+    if !devices
+        .iter()
+        .any(|d| d.id() == *machine && d.kind == Kind::Device)
+    {
         return Err("an add goes only to one of your machines".into());
     }
     Ok(())
@@ -756,7 +1002,10 @@ fn ends(chain: &Chain, browser: &DeviceId, machine: &DeviceId) -> Result<(), Str
 
 impl std::fmt::Debug for Order {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Order").field("act", &self.act).field("approval", &self.approval).finish_non_exhaustive()
+        f.debug_struct("Order")
+            .field("act", &self.act)
+            .field("approval", &self.approval)
+            .finish_non_exhaustive()
     }
 }
 
@@ -780,10 +1029,20 @@ fn claim_message(machine: &DeviceId, act: &[u8; 32]) -> Vec<u8> {
 
 impl Claim {
     /// `machine`'s claim on `act`.
-    pub fn new(act: &AddMachine, machine: &DeviceId, signing: &SigningKey) -> Result<Claim, String> {
+    pub fn new(
+        act: &AddMachine,
+        machine: &DeviceId,
+        signing: &SigningKey,
+    ) -> Result<Claim, String> {
         let hash = act.hash()?;
-        let signature = signing.sign_add_machine(&claim_message(machine, &hash)).map_err(|e| e.0)?;
-        Ok(Claim { machine: machine.to_string(), act: e2e::hex(&hash), signature: e2e::hex(&signature) })
+        let signature = signing
+            .sign_add_machine(&claim_message(machine, &hash))
+            .map_err(|e| e.0)?;
+        Ok(Claim {
+            machine: machine.to_string(),
+            act: e2e::hex(&hash),
+            signature: e2e::hex(&signature),
+        })
     }
 
     /// Whether `me` acts on `act` under this claim: it is `me`'s own, for
@@ -791,7 +1050,11 @@ impl Claim {
     /// valid or not, means another machine acts, or none.
     pub fn is_mine(&self, act: &AddMachine, me: &DeviceId, chain: &Chain) -> bool {
         let Ok(hash) = act.hash() else { return false };
-        self.machine == me.to_string() && self.act == e2e::hex(&hash) && signed_by_machine(chain, &self.machine, &self.signature, |m| claim_message(m, &hash))
+        self.machine == me.to_string()
+            && self.act == e2e::hex(&hash)
+            && signed_by_machine(chain, &self.machine, &self.signature, |m| {
+                claim_message(m, &hash)
+            })
     }
 }
 
@@ -865,15 +1128,33 @@ impl LockMode {
         for n in &self.names {
             m.extend_from_slice(&id(&n.machine)?.0);
             m.extend_from_slice(&n.seq.to_be_bytes());
-            let lock: [u8; 64] = e2e::unhex(&n.lock).filter(|b| e2e::hex(b) == n.lock)?.try_into().ok()?;
+            let lock: [u8; 64] = e2e::unhex(&n.lock)
+                .filter(|b| e2e::hex(b) == n.lock)?
+                .try_into()
+                .ok()?;
             m.extend_from_slice(&lock);
         }
         m.extend_from_slice(person.as_bytes());
         Some(m)
     }
 
-    fn sign(person: &str, on: bool, seq: u64, at: jiff::Timestamp, names: Vec<Named>, machine: &DeviceId, signing: &SigningKey) -> Result<LockMode, String> {
-        let mut l = LockMode { on, machine: machine.to_string(), seq, at: at.to_string(), names, signature: String::new() };
+    fn sign(
+        person: &str,
+        on: bool,
+        seq: u64,
+        at: jiff::Timestamp,
+        names: Vec<Named>,
+        machine: &DeviceId,
+        signing: &SigningKey,
+    ) -> Result<LockMode, String> {
+        let mut l = LockMode {
+            on,
+            machine: machine.to_string(),
+            seq,
+            at: at.to_string(),
+            names,
+            signature: String::new(),
+        };
         let m = l.message(person, machine).ok_or_else(|| format!("a lock record is numbered from 1 and names at most {MAX_NAMED} locks, each with its signature"))?;
         l.signature = e2e::hex(&signing.sign_add_machine(&m).map_err(|e| e.0)?);
         Ok(l)
@@ -881,7 +1162,9 @@ impl LockMode {
 
     /// Whether a machine on `chain` now signed it for `person`.
     pub fn verifies(&self, person: &str, chain: &Chain) -> bool {
-        signed_by_machine(chain, &self.machine, &self.signature, |m| self.message(person, m).unwrap_or_default())
+        signed_by_machine(chain, &self.machine, &self.signature, |m| {
+            self.message(person, m).unwrap_or_default()
+        })
     }
 }
 
@@ -916,7 +1199,10 @@ impl Locks {
             return Some(&mut self.machines[i]);
         }
         chain.signer(id(machine)?)?;
-        self.machines.push(Held { machine: machine.into(), ..Held::default() });
+        self.machines.push(Held {
+            machine: machine.into(),
+            ..Held::default()
+        });
         self.machines.last_mut()
     }
 
@@ -939,7 +1225,11 @@ impl Locks {
             // A carry counts only for a machine removed from the list: it
             // never signs again, so no listed key can set the number a
             // listed machine's next lock must pass.
-            for n in l.names.iter().filter(|n| n.machine != l.machine && machine(chain, &n.machine).is_none()) {
+            for n in l
+                .names
+                .iter()
+                .filter(|n| n.machine != l.machine && machine(chain, &n.machine).is_none())
+            {
                 if let Some(h) = self.held(chain, &n.machine)
                     && n.seq > h.locked
                 {
@@ -952,7 +1242,11 @@ impl Locks {
                 own.signed = own.signed.max(l.seq);
             }
             for n in &l.names {
-                if let Some(h) = self.machines.iter_mut().find(|h| h.machine == n.machine && h.locked == n.seq && h.lock == n.lock) {
+                if let Some(h) = self
+                    .machines
+                    .iter_mut()
+                    .find(|h| h.machine == n.machine && h.locked == n.seq && h.lock == n.lock)
+                {
                     h.lifted = h.lifted.max(n.seq);
                 }
             }
@@ -965,34 +1259,88 @@ impl Locks {
     }
 
     fn open(&self) -> Vec<Named> {
-        self.machines.iter().filter(|h| h.locked > h.lifted).map(|h| Named { machine: h.machine.clone(), seq: h.locked, lock: h.lock.clone() }).collect()
+        self.machines
+            .iter()
+            .filter(|h| h.locked > h.lifted)
+            .map(|h| Named {
+                machine: h.machine.clone(),
+                seq: h.locked,
+                lock: h.lock.clone(),
+            })
+            .collect()
     }
 
     /// The number this machine's next record takes: one past the highest
     /// it signed that this machine took.
     fn next(&self, machine: &DeviceId) -> Result<u64, String> {
-        let signed = self.machines.iter().find(|h| h.machine == machine.to_string()).map_or(0, |h| h.signed);
-        signed.checked_add(1).ok_or_else(|| "this machine's lock records are numbered out".to_string())
+        let signed = self
+            .machines
+            .iter()
+            .find(|h| h.machine == machine.to_string())
+            .map_or(0, |h| h.signed);
+        signed
+            .checked_add(1)
+            .ok_or_else(|| "this machine's lock records are numbered out".to_string())
     }
 
     /// Lock mode turned on by `machine`, from a terminal. The caller takes
     /// it (`take`) and publishes it.
-    pub fn lock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<LockMode, String> {
-        LockMode::sign(person, true, self.next(machine)?, now, Vec::new(), machine, signing)
+    pub fn lock(
+        &self,
+        person: &str,
+        now: jiff::Timestamp,
+        machine: &DeviceId,
+        signing: &SigningKey,
+        _person_at: AtTerminal,
+    ) -> Result<LockMode, String> {
+        LockMode::sign(
+            person,
+            true,
+            self.next(machine)?,
+            now,
+            Vec::new(),
+            machine,
+            signing,
+        )
     }
 
     /// Lock mode turned off by `machine`, from a terminal: unlocks of
     /// every lock this machine holds open, `MAX_NAMED` machines to each.
-    pub fn unlock(&self, person: &str, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey, _person_at: AtTerminal) -> Result<Vec<LockMode>, String> {
+    pub fn unlock(
+        &self,
+        person: &str,
+        now: jiff::Timestamp,
+        machine: &DeviceId,
+        signing: &SigningKey,
+        _person_at: AtTerminal,
+    ) -> Result<Vec<LockMode>, String> {
         let open = self.open();
         let mut seq = self.next(machine)?;
         let mut out = Vec::new();
         for names in open.chunks(MAX_NAMED) {
-            out.push(LockMode::sign(person, false, seq, now, names.to_vec(), machine, signing)?);
-            seq = seq.checked_add(1).ok_or("this machine's lock records are numbered out")?;
+            out.push(LockMode::sign(
+                person,
+                false,
+                seq,
+                now,
+                names.to_vec(),
+                machine,
+                signing,
+            )?);
+            seq = seq
+                .checked_add(1)
+                .ok_or("this machine's lock records are numbered out")?;
         }
         if out.is_empty() {
-            out.push(LockMode::sign(person, false, seq, now, Vec::new(), machine, signing)?);
+            out.push(LockMode::sign(
+                person,
+                false,
+                seq,
+                now,
+                Vec::new(),
+                machine,
+                signing,
+            )?);
         }
         Ok(out)
     }
@@ -1001,13 +1349,33 @@ impl Locks {
     /// by `machine`, which removes it: a machine that never saw them reads
     /// them from a machine still listed, and an unlock of the removed
     /// machine's locks lifts them there too.
-    pub fn carry(&self, person: &str, removed: &DeviceId, now: jiff::Timestamp, machine: &DeviceId, signing: &SigningKey) -> Result<Option<LockMode>, String> {
+    pub fn carry(
+        &self,
+        person: &str,
+        removed: &DeviceId,
+        now: jiff::Timestamp,
+        machine: &DeviceId,
+        signing: &SigningKey,
+    ) -> Result<Option<LockMode>, String> {
         let removed = removed.to_string();
-        let carried: Vec<Named> = self.open().into_iter().filter(|n| n.machine == removed).collect();
+        let carried: Vec<Named> = self
+            .open()
+            .into_iter()
+            .filter(|n| n.machine == removed)
+            .collect();
         if carried.is_empty() {
             return Ok(None);
         }
-        LockMode::sign(person, true, self.next(machine)?, now, carried, machine, signing).map(Some)
+        LockMode::sign(
+            person,
+            true,
+            self.next(machine)?,
+            now,
+            carried,
+            machine,
+            signing,
+        )
+        .map(Some)
     }
 }
 
@@ -1024,19 +1392,80 @@ mod tests {
     #[test]
     fn b06_only_a_same_person_pairing_witnesses_a_pin() {
         let (machine, signing) = (DeviceKey::generate().id(), SigningKey::generate());
-        let browser = NewDevice { kind: Kind::Browser, device: DeviceKey::generate().public(), signing: SigningKey::generate().public(), name: "Chrome on Linux".into(), os: "Linux".into() };
+        let browser = NewDevice {
+            kind: Kind::Browser,
+            device: DeviceKey::generate().public(),
+            signing: SigningKey::generate().public(),
+            name: "Chrome on Linux".into(),
+            os: "Linux".into(),
+        };
         let fp = [0x5A; 16];
-        let listed = Listed { device: browser.id(), name: browser.name.clone(), fingerprint: e2e::hex(&fp) };
-        let binding = |kind| Binding { kind, user_id: "usr_1".into(), a_device: machine, b_device: browser.id(), b_kind: Kind::Browser };
-        let member = Member { workspace: "ws_1".into(), invitee: "usr_2".into(), root: [7; 32] };
-        let own = Paired::forged(binding(PeerKind::SamePersonDevice), None, browser.clone(), Some(fp));
-        assert!(pin("usr_1", &machine, &signing, &listed, PinWitness::Paired(&own)).is_ok());
+        let listed = Listed {
+            device: browser.id(),
+            name: browser.name.clone(),
+            fingerprint: e2e::hex(&fp),
+        };
+        let binding = |kind| Binding {
+            kind,
+            user_id: "usr_1".into(),
+            a_device: machine,
+            b_device: browser.id(),
+            b_kind: Kind::Browser,
+        };
+        let member = Member {
+            workspace: "ws_1".into(),
+            invitee: "usr_2".into(),
+            root: [7; 32],
+        };
+        let own = Paired::forged(
+            binding(PeerKind::SamePersonDevice),
+            None,
+            browser.clone(),
+            Some(fp),
+        );
+        assert!(
+            pin(
+                "usr_1",
+                &machine,
+                &signing,
+                &listed,
+                PinWitness::Paired(&own)
+            )
+            .is_ok()
+        );
         for (what, p) in [
-            ("a workspace invite", Paired::forged(binding(PeerKind::WorkspaceMember), Some(member.clone()), browser.clone(), Some(fp))),
-            ("an invite's kind alone", Paired::forged(binding(PeerKind::WorkspaceMember), None, browser.clone(), Some(fp))),
-            ("a member alone", Paired::forged(binding(PeerKind::SamePersonDevice), Some(member.clone()), browser.clone(), Some(fp))),
+            (
+                "a workspace invite",
+                Paired::forged(
+                    binding(PeerKind::WorkspaceMember),
+                    Some(member.clone()),
+                    browser.clone(),
+                    Some(fp),
+                ),
+            ),
+            (
+                "an invite's kind alone",
+                Paired::forged(
+                    binding(PeerKind::WorkspaceMember),
+                    None,
+                    browser.clone(),
+                    Some(fp),
+                ),
+            ),
+            (
+                "a member alone",
+                Paired::forged(
+                    binding(PeerKind::SamePersonDevice),
+                    Some(member.clone()),
+                    browser.clone(),
+                    Some(fp),
+                ),
+            ),
         ] {
-            assert!(pin("usr_1", &machine, &signing, &listed, PinWitness::Paired(&p)).is_err(), "{what}");
+            assert!(
+                pin("usr_1", &machine, &signing, &listed, PinWitness::Paired(&p)).is_err(),
+                "{what}"
+            );
         }
     }
 }

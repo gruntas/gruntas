@@ -351,18 +351,34 @@ fn follows(p: &Pending, d: &Decision) -> bool {
 /// "Asks" with its buttons, else its Task's state set after it. `machine` is
 /// this machine's name. Sessions the board does not show wait; a message
 /// older than `PENDING_KEPT` is forgotten.
-pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>, now: Timestamp) -> std::io::Result<()> {
-    let held = |s: &str| store.is_some_and(|st| st.decisions().iter().any(|d| d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()));
+pub fn observe(
+    dir: &Path,
+    machine: &str,
+    tasks: &[Task],
+    store: Option<&Store>,
+    now: Timestamp,
+) -> std::io::Result<()> {
+    let held = |s: &str| {
+        store.is_some_and(|st| {
+            st.decisions().iter().any(|d| {
+                d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()
+            })
+        })
+    };
     let failed = with(dir, |s| {
         let mut failed = None;
-        s.pending.retain(|p| at(&p.at).is_some_and(|t| now < t + PENDING_KEPT));
+        s.pending
+            .retain(|p| at(&p.at).is_some_and(|t| now < t + PENDING_KEPT));
         for p in s.pending.clone() {
             // Every decision it opened since, so none claimed by `claims`
             // goes unsaid.
-            let asked: Vec<&Decision> = store.map(|st| st.decisions().iter().filter(|d| follows(&p, d)).collect()).unwrap_or_default();
+            let asked: Vec<&Decision> = store
+                .map(|st| st.decisions().iter().filter(|d| follows(&p, d)).collect())
+                .unwrap_or_default();
             // One that can't be said whole (its Face ID button's nonce not
             // kept) leaves the session pending, so the next look tries again.
-            let sends: Result<Vec<ChatSend>, _> = asked.iter().map(|d| asks(dir, machine, d, now)).collect();
+            let sends: Result<Vec<ChatSend>, _> =
+                asked.iter().map(|d| asks(dir, machine, d, now)).collect();
             let mut sends = match sends {
                 Ok(sends) => sends,
                 Err(e) => {
@@ -384,11 +400,14 @@ pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>,
                 queue(s, send, now);
             }
         }
-        s.waiting.retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
+        s.waiting
+            .retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
         failed
     })?;
     if let Some(e) = failed {
-        eprintln!("gruntas: a messaged session's question waits to be said in the chat: its Face ID button could not be kept: {e}");
+        eprintln!(
+            "gruntas: a messaged session's question waits to be said in the chat: its Face ID button could not be kept: {e}"
+        );
     }
     Ok(())
 }
@@ -399,13 +418,45 @@ pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>,
 /// button's nonce can't be kept.
 fn asks(dir: &Path, machine: &str, d: &Decision, now: Timestamp) -> std::io::Result<ChatSend> {
     let buttons = if d.reversible {
-        d.options.iter().take(MAX_BUTTONS).map(|o| Button::Press { text: Some(clean(&o.label)).filter(|l| !l.is_empty()).unwrap_or_else(|| o.id.clone()).chars().take(MAX_SHORT).collect(), reference: Press::Option(o.id.clone()).reference() }).collect()
+        d.options
+            .iter()
+            .take(MAX_BUTTONS)
+            .map(|o| Button::Press {
+                text: Some(clean(&o.label))
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| o.id.clone())
+                    .chars()
+                    .take(MAX_SHORT)
+                    .collect(),
+                reference: Press::Option(o.id.clone()).reference(),
+            })
+            .collect()
     } else {
-        let item = super::rings::Item::Decision { decision: d.id.clone(), project: d.project.clone(), list: d.list.clone() };
-        let nonce = super::rings::nonce_for(dir, Class::Decision, item, &format!("follow-up:{}", d.id), now)?;
-        vec![Button::FaceId { text: "Approve with Face ID".into(), nonce }]
+        let item = super::rings::Item::Decision {
+            decision: d.id.clone(),
+            project: d.project.clone(),
+            list: d.list.clone(),
+        };
+        let nonce = super::rings::nonce_for(
+            dir,
+            Class::Decision,
+            item,
+            &format!("follow-up:{}", d.id),
+            now,
+        )?;
+        vec![Button::FaceId {
+            text: "Approve with Face ID".into(),
+            nonce,
+        }]
     };
-    Ok(said(label(machine, Some(&d.project), "Asks"), &d.question, buttons, Some(ChatItem::Decision { decision: d.id.clone() })))
+    Ok(said(
+        label(machine, Some(&d.project), "Asks"),
+        &d.question,
+        buttons,
+        Some(ChatItem::Decision {
+            decision: d.id.clone(),
+        }),
+    ))
 }
 
 /// What `p`'s session did since the message, if it did: its Task's state

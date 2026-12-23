@@ -28,12 +28,14 @@
 //! the whole store after every import. The file is read whole; rows are few.
 
 use crate::{
-    check_os, decode_line, encode_cursor, home_dir, home_path, jsonl_unchanged, open_home, read_jsonl, Env, ImportError, JsonlCursor,
-    LineError, ReadResult, Ref, Source,
+    Env, ImportError, JsonlCursor, LineError, ReadResult, Ref, Source, check_os, decode_line,
+    encode_cursor, home_dir, home_path, jsonl_unchanged, open_home, read_jsonl,
 };
-use gruntas_store::{Binding, LedgerUsage, Message, Role, Session, Thread, Worktree, LEDGER_HARNESS};
+use gruntas_store::{
+    Binding, LEDGER_HARNESS, LedgerUsage, Message, Role, Session, Thread, Worktree,
+};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -54,19 +56,25 @@ impl Source for Ledger {
     /// is no ledger, which is the usual answer.
     fn discover(&self, env: Env) -> Result<Vec<Ref>, ImportError> {
         check_os()?;
-        let Some(gruntas) = gruntas_home(env) else { return Ok(Vec::new()) };
+        let Some(gruntas) = gruntas_home(env) else {
+            return Ok(Vec::new());
+        };
         let env: Env = &|k: &str| if k == "HOME" { gruntas.clone() } else { env(k) };
         let home = home_dir(env);
-        if home.is_empty() || std::fs::symlink_metadata(Path::new(&home).join(LEDGER_REL)).is_err() {
+        if home.is_empty() || std::fs::symlink_metadata(Path::new(&home).join(LEDGER_REL)).is_err()
+        {
             return Ok(Vec::new());
         }
-        let dir = home_path(env, LEDGER_REL).map_err(|e| context(e, "ledger: resolve directory"))?;
+        let dir =
+            home_path(env, LEDGER_REL).map_err(|e| context(e, "ledger: resolve directory"))?;
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .map_err(|e| ImportError::Other(format!("ledger: list {}: {e}", dir.display())))?
             .filter_map(Result::ok)
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| Path::new(n).extension().is_some_and(|x| x == LEDGER_EXT) && !n.starts_with('.'))
+            .filter(|n| {
+                Path::new(n).extension().is_some_and(|x| x == LEDGER_EXT) && !n.starts_with('.')
+            })
             .collect();
         names.sort();
         Ok(names
@@ -79,10 +87,17 @@ impl Source for Ledger {
             .collect())
     }
 
-    fn read(&self, env: Env, r: &Ref, _cursor: &str) -> Result<(Thread, String, ReadResult), ImportError> {
-        let gruntas = gruntas_home(env).ok_or_else(|| ImportError::NoHome("ledger: gruntas has no home".into()))?;
+    fn read(
+        &self,
+        env: Env,
+        r: &Ref,
+        _cursor: &str,
+    ) -> Result<(Thread, String, ReadResult), ImportError> {
+        let gruntas = gruntas_home(env)
+            .ok_or_else(|| ImportError::NoHome("ledger: gruntas has no home".into()))?;
         let env: Env = &|k: &str| if k == "HOME" { gruntas.clone() } else { env(k) };
-        let (mut file, path) = open_home(env, &r.path, 0).map_err(|e| context(e, &format!("ledger: open {}", r.path)))?;
+        let (mut file, path) = open_home(env, &r.path, 0)
+            .map_err(|e| context(e, &format!("ledger: open {}", r.path)))?;
         let mut rows: Vec<Row> = Vec::new();
         let mut seen = HashSet::new();
         let (next, mut res) = read_jsonl(&mut file, JsonlCursor::default(), |_, raw| {
@@ -96,23 +111,37 @@ impl Source for Ledger {
         })
         .map_err(|e| context(e, &format!("ledger: read {}", r.path)))?;
         if rows.is_empty() {
-            return Err(ImportError::Other(format!("ledger: {} holds no usage rows", r.path)));
+            return Err(ImportError::Other(format!(
+                "ledger: {} holds no usage rows",
+                r.path
+            )));
         }
         res.classified.insert("usage".into(), rows.len());
-        let dir = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let dir = path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         Ok((thread(r, &dir, &rows), encode_cursor(&next), res))
     }
 
     fn unchanged(&self, env: Env, r: &Ref, cursor: &str) -> bool {
-        let Some(gruntas) = gruntas_home(env) else { return false };
-        jsonl_unchanged(&|k: &str| if k == "HOME" { gruntas.clone() } else { env(k) }, r, cursor)
+        let Some(gruntas) = gruntas_home(env) else {
+            return false;
+        };
+        jsonl_unchanged(
+            &|k: &str| if k == "HOME" { gruntas.clone() } else { env(k) },
+            r,
+            cursor,
+        )
     }
 }
 
 /// gruntas's home, the root a ledger is confined to — in place of the user's
 /// home the other importers are.
 fn gruntas_home(env: Env) -> Option<String> {
-    gruntas_api::home::dir(env).ok().map(|h| h.display().to_string())
+    gruntas_api::home::dir(env)
+        .ok()
+        .map(|h| h.display().to_string())
 }
 
 fn context(e: ImportError, what: &str) -> ImportError {
@@ -150,12 +179,21 @@ impl Row {
             cost_usd: Option<f64>,
         }
         let value = decode_line(raw).map_err(|_| LineError::Skip("invalid json".into()))?;
-        let w: Wire = serde_json::from_value(value).map_err(|e| LineError::Skip(format!("not a usage row: {e}")))?;
+        let w: Wire = serde_json::from_value(value)
+            .map_err(|e| LineError::Skip(format!("not a usage row: {e}")))?;
         let text = |v: Option<String>, name: &str| {
             let v = v.unwrap_or_default().trim().to_string();
-            if v.is_empty() { Err(LineError::Skip(format!("usage row has no {name}"))) } else { Ok(v) }
+            if v.is_empty() {
+                Err(LineError::Skip(format!("usage row has no {name}")))
+            } else {
+                Ok(v)
+            }
         };
-        let (id, provider, model) = (text(w.id, "id")?, text(w.provider, "provider")?, text(w.model, "model")?);
+        let (id, provider, model) = (
+            text(w.id, "id")?,
+            text(w.provider, "provider")?,
+            text(w.model, "model")?,
+        );
         let count = |v: Option<i64>, name: &str| match v {
             Some(n) if n < 0 => Err(LineError::Skip(format!("usage row has a negative {name}"))),
             v => Ok(v.unwrap_or(0)),
@@ -167,13 +205,31 @@ impl Row {
             cache_read: count(w.cache_read_tokens, "cache_read_tokens")?,
             cache_write: count(w.cache_write_tokens, "cache_write_tokens")?,
             cost_usd: match w.cost_usd {
-                Some(c) if !c.is_finite() || c < 0.0 => return Err(LineError::Skip("usage row has a negative or non-finite cost_usd".into())),
+                Some(c) if !c.is_finite() || c < 0.0 => {
+                    return Err(LineError::Skip(
+                        "usage row has a negative or non-finite cost_usd".into(),
+                    ));
+                }
                 c => c,
             },
         };
-        let usage = LedgerUsage { reasoning: usage.reasoning.min(usage.output), ..usage };
-        let time_ms = w.time_ms.or_else(|| w.time.and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond()));
-        Ok(Row { id, provider, model, time_ms, usage, raw: String::from_utf8_lossy(raw).into_owned() })
+        let usage = LedgerUsage {
+            reasoning: usage.reasoning.min(usage.output),
+            ..usage
+        };
+        let time_ms = w.time_ms.or_else(|| {
+            w.time
+                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+                .map(|t| t.as_millisecond())
+        });
+        Ok(Row {
+            id,
+            provider,
+            model,
+            time_ms,
+            usage,
+            raw: String::from_utf8_lossy(raw).into_owned(),
+        })
     }
 
     /// The usage block the store reconciles from: the provider's counts,
@@ -200,7 +256,11 @@ impl Row {
 fn thread(r: &Ref, dir: &str, rows: &[Row]) -> Thread {
     let first = &rows[0];
     Thread {
-        worktree: Worktree { path: dir.to_string(), vcs: VCS_NONE.into(), name: LEDGER_DIR.into() },
+        worktree: Worktree {
+            path: dir.to_string(),
+            vcs: VCS_NONE.into(),
+            name: LEDGER_DIR.into(),
+        },
         session: Session {
             directory: String::new(),
             title: format!("{} usage ledger ({})", first.provider, r.id),
@@ -209,7 +269,12 @@ fn thread(r: &Ref, dir: &str, rows: &[Row]) -> Thread {
             harness: LEDGER_HARNESS.into(),
             ..Session::default()
         },
-        binding: Binding { provider: LEDGER_HARNESS.into(), harness: LEDGER_HARNESS.into(), foreign_session_id: r.id.clone(), ..Binding::default() },
+        binding: Binding {
+            provider: LEDGER_HARNESS.into(),
+            harness: LEDGER_HARNESS.into(),
+            foreign_session_id: r.id.clone(),
+            ..Binding::default()
+        },
         messages: rows
             .iter()
             .map(|row| Message {
@@ -239,18 +304,28 @@ mod tests {
     }
 
     fn home(name: &str) -> (Tmp, impl Fn(&str) -> String) {
-        let dir = std::env::temp_dir().join(format!("gruntas-ledger-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gruntas-ledger-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
         let h = dir.display().to_string();
-        (Tmp(dir), move |k: &str| if k == "HOME" { h.clone() } else { String::new() })
+        (Tmp(dir), move |k: &str| {
+            if k == "HOME" {
+                h.clone()
+            } else {
+                String::new()
+            }
+        })
     }
 
     #[test]
     fn a_ledger_reads_one_turn_per_execution_and_refuses_what_it_cannot_count() {
         let (tmp, env) = home("read");
-        assert!(Ledger.discover(&env).unwrap().is_empty(), "no directory is no ledger");
+        assert!(
+            Ledger.discover(&env).unwrap().is_empty(),
+            "no directory is no ledger"
+        );
         let dir = tmp.0.join(".gruntas/ledger");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -269,23 +344,54 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         let refs = Ledger.discover(&env).unwrap();
-        assert_eq!(refs.iter().map(|r| r.key()).collect::<Vec<_>>(), vec!["ledger:zen".to_string()]);
+        assert_eq!(
+            refs.iter().map(|r| r.key()).collect::<Vec<_>>(),
+            vec!["ledger:zen".to_string()]
+        );
         let (th, cursor, res) = Ledger.read(&env, &refs[0], "").unwrap();
-        assert_eq!((th.turns.len(), th.messages.len(), res.skipped_count), (0, 3, 2), "reconciling makes the turns");
+        assert_eq!(
+            (th.turns.len(), th.messages.len(), res.skipped_count),
+            (0, 3, 2),
+            "reconciling makes the turns"
+        );
         assert_eq!(th.binding.foreign_session_id, "zen");
         assert_eq!(th.session.harness, LEDGER_HARNESS);
         let usage = |i: usize| LedgerUsage::parse(&th.messages[i].usage);
         let t = usage(0).turn_columns();
-        assert_eq!((t.cost_output, t.cost_reasoning, t.cost_usd_micros), (17, 3405, Some(4100)));
-        assert_eq!(usage(1).cost_usd, None, "no stated cost is priced at read time, never a silent 0");
-        assert_eq!((usage(2).output, usage(2).reasoning), (1, 1), "a bad field is capped, the billed row kept");
+        assert_eq!(
+            (t.cost_output, t.cost_reasoning, t.cost_usd_micros),
+            (17, 3405, Some(4100))
+        );
+        assert_eq!(
+            usage(1).cost_usd,
+            None,
+            "no stated cost is priced at read time, never a silent 0"
+        );
+        assert_eq!(
+            (usage(2).output, usage(2).reasoning),
+            (1, 1),
+            "a bad field is capped, the billed row kept"
+        );
         let u: Value = serde_json::from_str(&th.messages[0].usage).unwrap();
         assert_eq!(u["time_ms"], 1_789_039_925_000_i64);
-        assert!(serde_json::from_str::<Value>(&th.messages[2].usage).unwrap().get("time_ms").is_none());
+        assert!(
+            serde_json::from_str::<Value>(&th.messages[2].usage)
+                .unwrap()
+                .get("time_ms")
+                .is_none()
+        );
         assert!(Ledger.unchanged(&env, &refs[0], &cursor));
 
         std::fs::write(dir.join("empty.jsonl"), "\n").unwrap();
-        let empty = Ledger.discover(&env).unwrap().into_iter().find(|r| r.id == "empty").unwrap();
-        assert!(Ledger.read(&env, &empty, "").is_err(), "a file with no rows is a failure to report, not an empty session");
+        let empty = Ledger
+            .discover(&env)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == "empty")
+            .unwrap();
+        assert!(
+            Ledger.read(&env, &empty, "").is_err(),
+            "a file with no rows is a failure to report, not an empty session"
+        );
     }
 }

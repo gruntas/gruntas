@@ -20,9 +20,9 @@
 //! is kept and counted as `tool_result:unlinked`.
 
 use crate::{
-    Env, ImportError, JsonlCursor, LineError, PART_TEXT, PART_TOOL_RESULT, ReadResult, Ref, Source, TurnCandidate,
-    decode_jsonl_cursor, encode_cursor, home_path, jsonl_unchanged, new_tool_call_part, new_tool_result_part, open_home,
-    read_home, read_jsonl, split_turns,
+    Env, ImportError, JsonlCursor, LineError, PART_TEXT, PART_TOOL_RESULT, ReadResult, Ref, Source,
+    TurnCandidate, decode_jsonl_cursor, encode_cursor, home_path, jsonl_unchanged,
+    new_tool_call_part, new_tool_result_part, open_home, read_home, read_jsonl, split_turns,
 };
 use gruntas_store::{Binding, Event, Message, Part, Role, Session, Thread, Turn, Worktree};
 use serde_json::{Map, Value, json};
@@ -54,7 +54,9 @@ impl Source for Cursor {
             Ok(root) => root,
             // Go's errors.Is(fs.ErrNotExist): a home that is not there is a
             // machine with nothing on it, not a failure.
-            Err(ImportError::Other(_)) if !Path::new(&crate::home_dir(env)).exists() => return Ok(Vec::new()),
+            Err(ImportError::Other(_)) if !Path::new(&crate::home_dir(env)).exists() => {
+                return Ok(Vec::new());
+            }
             Err(e) => return Err(prefixed(e, "cursor: resolve projects directory")),
         };
         let slugs = match sorted_dir(&root) {
@@ -67,13 +69,17 @@ impl Source for Cursor {
             if !is_dir {
                 continue;
             }
-            let Ok(sessions) = sorted_dir(&root.join(&slug).join(TRANSCRIPTS_DIR)) else { continue };
+            let Ok(sessions) = sorted_dir(&root.join(&slug).join(TRANSCRIPTS_DIR)) else {
+                continue;
+            };
             for (id, is_dir) in sessions {
                 // Discover names only what Read can open: the leaf must be a
                 // regular file, since Read refuses a symlinked one.
                 let name = format!("{id}.jsonl");
                 let leaf = root.join(&slug).join(TRANSCRIPTS_DIR).join(&id).join(&name);
-                if !is_dir || !std::fs::symlink_metadata(&leaf).is_ok_and(|m| m.file_type().is_file()) {
+                if !is_dir
+                    || !std::fs::symlink_metadata(&leaf).is_ok_and(|m| m.file_type().is_file())
+                {
                     continue;
                 }
                 refs.push(Ref {
@@ -90,9 +96,15 @@ impl Source for Cursor {
     /// runs a second pass from zero for turn candidates only — its messages
     /// and counts are discarded — because the store's turn list is cumulative
     /// and a delta of it would insert nothing.
-    fn read(&self, env: Env, r: &Ref, cursor: &str) -> Result<(Thread, String, ReadResult), ImportError> {
+    fn read(
+        &self,
+        env: Env,
+        r: &Ref,
+        cursor: &str,
+    ) -> Result<(Thread, String, ReadResult), ImportError> {
         let held = decode_jsonl_cursor(cursor).map_err(|e| prefixed(e, "cursor"))?;
-        let (mut file, _) = open_home(env, &r.path, 0).map_err(|e| prefixed(e, &format!("cursor: open {}", r.path)))?;
+        let (mut file, _) = open_home(env, &r.path, 0)
+            .map_err(|e| prefixed(e, &format!("cursor: open {}", r.path)))?;
         let size = file.metadata().map(|m| m.len()).unwrap_or(0);
         let read_err = |e| prefixed(e, &format!("cursor: read {}", r.path));
 
@@ -110,7 +122,8 @@ impl Source for Cursor {
         let mut th = b.thread();
         if held.offset != 0 {
             let mut fb = Builder::new(r, false, 0);
-            read_jsonl(&mut file, JsonlCursor::default(), |n, raw| fb.line(n, raw)).map_err(read_err)?;
+            read_jsonl(&mut file, JsonlCursor::default(), |n, raw| fb.line(n, raw))
+                .map_err(read_err)?;
             if !fb.candidates.is_empty() {
                 th.turns = turns_from(&fb.candidates);
             }
@@ -129,7 +142,10 @@ fn sorted_dir(dir: &Path) -> std::io::Result<Vec<(String, bool)>> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir)? {
         let e = e?;
-        out.push((e.file_name().to_string_lossy().into_owned(), e.file_type().is_ok_and(|t| t.is_dir())));
+        out.push((
+            e.file_name().to_string_lossy().into_owned(),
+            e.file_type().is_ok_and(|t| t.is_dir()),
+        ));
     }
     out.sort();
     Ok(out)
@@ -223,8 +239,14 @@ impl<'a> Builder<'a> {
             }
             _ => return Err(LineError::Skip("cursor: line has no role".into())),
         };
-        let parts = message.map(|m| self.parts(m.get("content"), line_no)).unwrap_or_default();
-        self.candidates.push(TurnCandidate { role: Some(role), part_types: parts.iter().map(|p| p.kind.clone()).collect(), ..Default::default() });
+        let parts = message
+            .map(|m| self.parts(m.get("content"), line_no))
+            .unwrap_or_default();
+        self.candidates.push(TurnCandidate {
+            role: Some(role),
+            part_types: parts.iter().map(|p| p.kind.clone()).collect(),
+            ..Default::default()
+        });
         self.messages.push(Message {
             role,
             provider: PROVIDER.into(),
@@ -245,7 +267,10 @@ impl<'a> Builder<'a> {
         match content {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::String(s)) => text_part(s).into_iter().collect(),
-            Some(Value::Array(blocks)) => blocks.iter().filter_map(|b| self.block(b, line_no)).collect(),
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .filter_map(|b| self.block(b, line_no))
+                .collect(),
             Some(other) => vec![self.acc.normalize_part("message_content", Some(other))],
         }
     }
@@ -261,7 +286,9 @@ impl<'a> Builder<'a> {
         };
         // Go decodes the block into a typed struct: a field of the wrong type
         // fails the whole block, which then lands as an unknown "block".
-        let Some(b) = ContentBlock::from(blk) else { return Some(self.acc.normalize_part("block", Some(raw))) };
+        let Some(b) = ContentBlock::from(blk) else {
+            return Some(self.acc.normalize_part("block", Some(raw)));
+        };
         match b.kind.as_str() {
             "text" => match blk.get("text") {
                 Some(Value::String(s)) => text_part(s),
@@ -285,14 +312,21 @@ impl<'a> Builder<'a> {
                 Some(new_tool_call_part(&id, &b.name, blk.get("input")))
             }
             "tool_result" => {
-                let id = [b.tool_use_id, b.call_id_camel, b.call_id_snake, b.id].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                let id = [b.tool_use_id, b.call_id_camel, b.call_id_snake, b.id]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
                 let output = ["content", "output"]
                     .into_iter()
                     .filter_map(|k| blk.get(k))
                     .find(|v| !v.is_null())
                     .cloned()
                     .unwrap_or(Value::Null);
-                Some(new_tool_result_part(&id, Some(&output), b.is_error_camel || b.is_error_snake))
+                Some(new_tool_result_part(
+                    &id,
+                    Some(&output),
+                    b.is_error_camel || b.is_error_snake,
+                ))
             }
             other => Some(self.acc.normalize_part(other, Some(raw))),
         }
@@ -309,8 +343,12 @@ impl<'a> Builder<'a> {
         }
         let up = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
         let rel = up(&up(&up(Path::new(&self.r.path)))).join("repo.json");
-        let Ok(data) = read_home(env, &rel.to_string_lossy(), 0) else { return };
-        let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(&data) else { return };
+        let Ok(data) = read_home(env, &rel.to_string_lossy(), 0) else {
+            return;
+        };
+        let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(&data) else {
+            return;
+        };
         let mut fields = Vec::new();
         for k in ["repo_id", "repoId", "id"] {
             match str_field(&o, k) {
@@ -319,7 +357,10 @@ impl<'a> Builder<'a> {
             }
         }
         if let Some(id) = fields.into_iter().find(|s| !s.is_empty()) {
-            self.events.push(Event { kind: EVENT_REPO.into(), data: go_json(&json!({ "repo_id": id })) });
+            self.events.push(Event {
+                kind: EVENT_REPO.into(),
+                data: go_json(&json!({ "repo_id": id })),
+            });
         }
     }
 
@@ -339,14 +380,25 @@ impl<'a> Builder<'a> {
             .messages
             .iter()
             .flat_map(|m| &m.parts)
-            .filter(|p| p.kind == PART_TOOL_RESULT && (p.tool_call_id.is_empty() || !self.calls.contains(&p.tool_call_id)))
+            .filter(|p| {
+                p.kind == PART_TOOL_RESULT
+                    && (p.tool_call_id.is_empty() || !self.calls.contains(&p.tool_call_id))
+            })
             .count();
         for _ in 0..unlinked {
             self.acc.classify("tool_result:unlinked");
         }
         Thread {
-            worktree: Worktree { name: base_name(&path), path, vcs: vcs.into() },
-            session: Session { provider: PROVIDER.into(), harness: HARNESS.into(), ..Session::default() },
+            worktree: Worktree {
+                name: base_name(&path),
+                path,
+                vcs: vcs.into(),
+            },
+            session: Session {
+                provider: PROVIDER.into(),
+                harness: HARNESS.into(),
+                ..Session::default()
+            },
             binding: Binding {
                 provider: crate::PROVIDER_CURSOR.into(),
                 harness: HARNESS.into(),
@@ -407,7 +459,11 @@ fn str_field(o: &Map<String, Value>, k: &str) -> Result<String, ()> {
 }
 
 fn text_part(s: &str) -> Option<Part> {
-    (!s.is_empty()).then(|| Part { kind: PART_TEXT.into(), data: go_json(&json!({ "text": s })), ..Part::default() })
+    (!s.is_empty()).then(|| Part {
+        kind: PART_TEXT.into(),
+        data: go_json(&json!({ "text": s })),
+        ..Part::default()
+    })
 }
 
 /// JSON as Go's json.Marshal writes it: `<`, `>`, `&`, U+2028 and U+2029
@@ -432,13 +488,23 @@ fn go_json(v: &Value) -> String {
 /// Every turn is "done" and costs nothing: the transcript prices nothing and
 /// records no cancellation.
 fn turns_from(candidates: &[TurnCandidate]) -> Vec<Turn> {
-    split_turns(candidates).iter().map(|_| Turn { status: "done".into(), ..Turn::default() }).collect()
+    split_turns(candidates)
+        .iter()
+        .map(|_| Turn {
+            status: "done".into(),
+            ..Turn::default()
+        })
+        .collect()
 }
 
 /// Newlines before the resume offset — zero whenever the read restarts at
 /// zero, under the same conditions read_jsonl rescans on.
 fn line_base(file: &mut std::fs::File, held: JsonlCursor, size: u64) -> u64 {
-    if held.offset == 0 || held.size > size || held.offset > size || file.seek(SeekFrom::Start(0)).is_err() {
+    if held.offset == 0
+        || held.size > size
+        || held.offset > size
+        || file.seek(SeekFrom::Start(0)).is_err()
+    {
         return 0;
     }
     let mut buf = vec![0u8; 32 << 10];
@@ -459,7 +525,9 @@ fn slug_of(ref_path: &str) -> &str {
     let parts: Vec<&str> = ref_path.split('/').collect();
     parts
         .windows(4)
-        .find(|w| w[0] == ".cursor" && w[1] == "projects" && !w[2].is_empty() && w[3] == TRANSCRIPTS_DIR)
+        .find(|w| {
+            w[0] == ".cursor" && w[1] == "projects" && !w[2].is_empty() && w[3] == TRANSCRIPTS_DIR
+        })
         .map_or("", |w| w[2])
 }
 
@@ -533,10 +601,17 @@ mod tests {
     impl Tmp {
         fn new() -> Tmp {
             static N: AtomicUsize = AtomicUsize::new(0);
-            let p = std::env::temp_dir().join(format!("gruntascursor{}x{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            let p = std::env::temp_dir().join(format!(
+                "gruntascursor{}x{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
-            assert!(!p.to_string_lossy().contains('-'), "temp dir {p:?} holds a dash; the slug would not decode");
+            assert!(
+                !p.to_string_lossy().contains('-'),
+                "temp dir {p:?} holds a dash; the slug would not decode"
+            );
             Tmp(p)
         }
     }
@@ -548,7 +623,13 @@ mod tests {
 
     fn env_for(home: &Path) -> impl Fn(&str) -> String + use<> {
         let home = home.display().to_string();
-        move |k: &str| if k == "HOME" { home.clone() } else { String::new() }
+        move |k: &str| {
+            if k == "HOME" {
+                home.clone()
+            } else {
+                String::new()
+            }
+        }
     }
 
     /// testdata/home copied into a temporary home, with {{SLUG}} renamed to
@@ -564,7 +645,10 @@ mod tests {
         let tmp = Tmp::new();
         let (home, work) = (tmp.0.join("home"), tmp.0.join("work"));
         std::fs::create_dir_all(&work).unwrap();
-        let slug = work.to_string_lossy().trim_start_matches('/').replace('/', "-");
+        let slug = work
+            .to_string_lossy()
+            .trim_start_matches('/')
+            .replace('/', "-");
         fn copy(src: &Path, dst: &Path, slug: &str) {
             std::fs::create_dir_all(dst).unwrap();
             for e in std::fs::read_dir(src).unwrap() {
@@ -578,7 +662,12 @@ mod tests {
             }
         }
         copy(&Path::new(TESTDATA).join("home"), &home, &slug);
-        Fixture { _tmp: tmp, home, work, slug }
+        Fixture {
+            _tmp: tmp,
+            home,
+            work,
+            slug,
+        }
     }
 
     impl Fixture {
@@ -586,7 +675,9 @@ mod tests {
             env_for(&self.home)
         }
         fn unresolve(&self, s: &str) -> String {
-            s.replace(&*self.work.to_string_lossy(), "{{WORK}}").replace(&self.slug, "{{SLUG}}").replace(&*self.home.to_string_lossy(), "{{HOME}}")
+            s.replace(&*self.work.to_string_lossy(), "{{WORK}}")
+                .replace(&self.slug, "{{SLUG}}")
+                .replace(&*self.home.to_string_lossy(), "{{HOME}}")
         }
         fn refs(&self) -> Vec<Ref> {
             Cursor.discover(&self.env()).unwrap()
@@ -604,12 +695,31 @@ mod tests {
         let tmp = Tmp::new();
         let full = tmp.0.join(rel);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-        std::fs::write(&full, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        std::fs::write(
+            &full,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
         if !repo_id.is_empty() {
-            let sidecar = full.parent().unwrap().parent().unwrap().parent().unwrap().join("repo.json");
+            let sidecar = full
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("repo.json");
             std::fs::write(sidecar, format!("{{\"id\": {:?}}}\n", repo_id)).unwrap();
         }
-        (tmp, Ref { provider: PROVIDER.into(), id: id.into(), path: rel.into() }, full)
+        (
+            tmp,
+            Ref {
+                provider: PROVIDER.into(),
+                id: id.into(),
+                path: rel.into(),
+            },
+            full,
+        )
     }
 
     fn adhoc_path(name: &str) -> String {
@@ -622,16 +732,26 @@ mod tests {
 
     fn append(path: &Path, line: &str) {
         use std::io::Write;
-        std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(line.as_bytes()).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
     }
 
     fn parts_of<'a>(th: &'a Thread, kind: &'a str) -> impl Iterator<Item = &'a Part> + 'a {
-        th.messages.iter().flat_map(|m| &m.parts).filter(move |p| p.kind == kind)
+        th.messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .filter(move |p| p.kind == kind)
     }
 
     /// The golden's shape: Go's JSON encoding of its canonicalThread.
     fn canonical(f: &Fixture, r: &Ref, th: &Thread, res: &ReadResult) -> Value {
-        let map_or_null = |m: &std::collections::BTreeMap<String, usize>| if m.is_empty() { Value::Null } else { json!(m) };
+        let map_or_null = |m: &std::collections::BTreeMap<String, usize>| {
+            if m.is_empty() { Value::Null } else { json!(m) }
+        };
         let mut skipped: Vec<usize> = res.skipped.iter().map(|s| s.line).collect();
         skipped.sort();
         json!({
@@ -672,7 +792,10 @@ mod tests {
                 canonical(&f, r, &th, &res)
             })
             .collect();
-        let want: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(TESTDATA).join("golden.json")).unwrap()).unwrap();
+        let want: Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(TESTDATA).join("golden.json")).unwrap(),
+        )
+        .unwrap();
         let mut want = want.as_array().unwrap().clone();
         // Discovery order depends on the temp slug; the discover test pins it.
         let by_id = |v: &Value| v["ref"]["id"].as_str().unwrap().to_string();
@@ -684,10 +807,19 @@ mod tests {
     #[test]
     fn discover_lists_sessions_sorted_by_slug() {
         let f = fixture();
-        let got: Vec<String> = f.refs().iter().map(|r| format!("{} {} {}", r.provider, r.id, r.path)).collect();
+        let got: Vec<String> = f
+            .refs()
+            .iter()
+            .map(|r| format!("{} {} {}", r.provider, r.id, r.path))
+            .collect();
         let mut want = vec![
-            format!("cursor {SESSION} {PROJECTS_DIR}/{}/{TRANSCRIPTS_DIR}/{SESSION}/{SESSION}.jsonl", f.slug),
-            format!("cursor {MISSING} {PROJECTS_DIR}/{MISSING_SLUG}/{TRANSCRIPTS_DIR}/{MISSING}/{MISSING}.jsonl"),
+            format!(
+                "cursor {SESSION} {PROJECTS_DIR}/{}/{TRANSCRIPTS_DIR}/{SESSION}/{SESSION}.jsonl",
+                f.slug
+            ),
+            format!(
+                "cursor {MISSING} {PROJECTS_DIR}/{MISSING_SLUG}/{TRANSCRIPTS_DIR}/{MISSING}/{MISSING}.jsonl"
+            ),
         ];
         if MISSING_SLUG < f.slug.as_str() {
             want.swap(0, 1);
@@ -701,7 +833,12 @@ mod tests {
     fn discover_on_a_machine_with_no_transcripts() {
         let tmp = Tmp::new();
         assert!(Cursor.discover(&env_for(&tmp.0)).unwrap().is_empty());
-        assert!(Cursor.discover(&env_for(&tmp.0.join("nobody"))).unwrap().is_empty());
+        assert!(
+            Cursor
+                .discover(&env_for(&tmp.0.join("nobody")))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -709,7 +846,10 @@ mod tests {
         let f = fixture();
         let (th, _, res) = f.read(&f.get(SESSION), "");
         assert_eq!(res.lines, FIXTURE_LINES);
-        assert_eq!(th.messages.len() + res.classified["turn_ended"] + res.skipped_count, FIXTURE_LINES);
+        assert_eq!(
+            th.messages.len() + res.classified["turn_ended"] + res.skipped_count,
+            FIXTURE_LINES
+        );
         assert_eq!(th.messages.len(), FIXTURE_MESSAGES);
         assert_eq!(res.skipped_count, 1);
         assert!(res.skipped.iter().all(|s| !s.reason.is_empty()));
@@ -717,18 +857,30 @@ mod tests {
         assert_eq!(th.events[0].kind, EVENT_REPO);
         assert!(th.events[0].data.contains(REPO_ID));
         assert_eq!(th.turns.len(), 2, "two prompts, two turns");
-        assert!(th.messages.iter().flat_map(|m| &m.parts).all(|p| crate::known_part_type(&p.kind)));
+        assert!(
+            th.messages
+                .iter()
+                .flat_map(|m| &m.parts)
+                .all(|p| crate::known_part_type(&p.kind))
+        );
     }
 
     #[test]
     fn every_tool_result_links_or_is_counted() {
         let f = fixture();
         let (th, _, res) = f.read(&f.get(SESSION), "");
-        let calls: HashSet<&str> = parts_of(&th, crate::PART_TOOL_CALL).map(|p| p.tool_call_id.as_str()).collect();
-        let results: Vec<&str> = parts_of(&th, PART_TOOL_RESULT).map(|p| p.tool_call_id.as_str()).collect();
+        let calls: HashSet<&str> = parts_of(&th, crate::PART_TOOL_CALL)
+            .map(|p| p.tool_call_id.as_str())
+            .collect();
+        let results: Vec<&str> = parts_of(&th, PART_TOOL_RESULT)
+            .map(|p| p.tool_call_id.as_str())
+            .collect();
         assert_eq!(results.len(), 2);
         assert!(calls.contains(results[0]) && !calls.contains(results[1]));
-        assert!(calls.contains("cursor:2"), "the id-less tool_use is keyed by its line");
+        assert!(
+            calls.contains("cursor:2"),
+            "the id-less tool_use is keyed by its line"
+        );
         assert_eq!(res.classified["tool_result:unlinked"], 1);
     }
 
@@ -736,10 +888,24 @@ mod tests {
     fn worktree_comes_from_the_slug_only_if_it_exists() {
         let f = fixture();
         let (th, _, _) = f.read(&f.get(SESSION), "");
-        assert_eq!(th.worktree, Worktree { path: f.work.display().to_string(), vcs: VCS_NONE.into(), name: "work".into() });
+        assert_eq!(
+            th.worktree,
+            Worktree {
+                path: f.work.display().to_string(),
+                vcs: VCS_NONE.into(),
+                name: "work".into()
+            }
+        );
         let (missing, _, res) = f.read(&f.get(MISSING), "");
         let fallback = format!("cursor:{MISSING_SLUG}");
-        assert_eq!(missing.worktree, Worktree { path: fallback.clone(), vcs: VCS_NONE.into(), name: fallback });
+        assert_eq!(
+            missing.worktree,
+            Worktree {
+                path: fallback.clone(),
+                vcs: VCS_NONE.into(),
+                name: fallback
+            }
+        );
         assert_eq!(res.classified["worktree-fallback"], 1);
         assert!(missing.events.is_empty(), "no sidecar, no event");
     }
@@ -750,9 +916,19 @@ mod tests {
         let (git, plain) = (tmp.0.join("git"), tmp.0.join("plain"));
         std::fs::create_dir_all(git.join(".git")).unwrap();
         std::fs::create_dir_all(&plain).unwrap();
-        let slug = |p: &Path| p.to_string_lossy().trim_start_matches('/').replace('/', "-");
-        assert_eq!(worktree_of(&slug(&git)), (git.display().to_string(), VCS_GIT));
-        assert_eq!(worktree_of(&slug(&plain)), (plain.display().to_string(), VCS_NONE));
+        let slug = |p: &Path| {
+            p.to_string_lossy()
+                .trim_start_matches('/')
+                .replace('/', "-")
+        };
+        assert_eq!(
+            worktree_of(&slug(&git)),
+            (git.display().to_string(), VCS_GIT)
+        );
+        assert_eq!(
+            worktree_of(&slug(&plain)),
+            (plain.display().to_string(), VCS_NONE)
+        );
         assert_eq!(worktree_of(""), (String::new(), VCS_NONE));
     }
 
@@ -768,7 +944,10 @@ mod tests {
         assert!(delta.messages.is_empty());
         assert!(delta.events.is_empty(), "the sidecar rides full reads only");
         assert!(Cursor.unchanged(&f.env(), &r, &cur));
-        append(&f.home.join(&r.path), "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"third redacted prompt\"}]}}\n");
+        append(
+            &f.home.join(&r.path),
+            "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"third redacted prompt\"}]}}\n",
+        );
         assert!(!Cursor.unchanged(&f.env(), &r, &cur));
         let (grown, _, _) = f.read(&r, &cur);
         assert_eq!(grown.messages.len(), 1);
@@ -784,11 +963,24 @@ mod tests {
         let r = f.get(SESSION);
         let (th, cur, _) = f.read(&r, "");
         let first = w.ingest(&th).unwrap();
-        assert_eq!((first.messages.inserted, first.events.inserted), (FIXTURE_MESSAGES, 1));
+        assert_eq!(
+            (first.messages.inserted, first.events.inserted),
+            (FIXTURE_MESSAGES, 1)
+        );
         let (delta, cur2, _) = f.read(&r, &cur);
         let second = w.ingest(&delta).unwrap();
-        assert_eq!((second.messages.inserted, second.events.inserted, second.turns.inserted), (0, 0, 0));
-        append(&f.home.join(&r.path), "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"third\"}]}}\n");
+        assert_eq!(
+            (
+                second.messages.inserted,
+                second.events.inserted,
+                second.turns.inserted
+            ),
+            (0, 0, 0)
+        );
+        append(
+            &f.home.join(&r.path),
+            "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"third\"}]}}\n",
+        );
         let (grown, _, _) = f.read(&r, &cur2);
         let third = w.ingest(&grown).unwrap();
         assert_eq!((third.messages.inserted, third.turns.inserted), (1, 1));
@@ -797,15 +989,31 @@ mod tests {
     #[test]
     fn a_missing_transcript_is_an_error() {
         let f = fixture();
-        let r = Ref { provider: PROVIDER.into(), id: "gone".into(), path: format!("{PROJECTS_DIR}/gone/{TRANSCRIPTS_DIR}/gone/gone.jsonl") };
-        assert!(Cursor.read(&f.env(), &r, "{\"offset\":4096,\"size\":8192}").is_err());
+        let r = Ref {
+            provider: PROVIDER.into(),
+            id: "gone".into(),
+            path: format!("{PROJECTS_DIR}/gone/{TRANSCRIPTS_DIR}/gone/gone.jsonl"),
+        };
+        assert!(
+            Cursor
+                .read(&f.env(), &r, "{\"offset\":4096,\"size\":8192}")
+                .is_err()
+        );
     }
 
     #[test]
     fn a_ref_with_no_slug_files_under_the_session_id() {
-        let (tmp, r, _) = adhoc("odd/path.jsonl", "odd-session-9", &[r#"{"role":"user","message":{"content":[{"type":"text","text":"hi"}]}}"#], "");
+        let (tmp, r, _) = adhoc(
+            "odd/path.jsonl",
+            "odd-session-9",
+            &[r#"{"role":"user","message":{"content":[{"type":"text","text":"hi"}]}}"#],
+            "",
+        );
         let (th, _, res) = read_at(&tmp, &r, "");
-        assert_eq!((th.worktree.path.as_str(), th.worktree.vcs.as_str()), ("cursor:odd-session-9", VCS_NONE));
+        assert_eq!(
+            (th.worktree.path.as_str(), th.worktree.vcs.as_str()),
+            ("cursor:odd-session-9", VCS_NONE)
+        );
         assert_eq!(res.classified["worktree-fallback"], 1);
         assert!(th.events.is_empty());
     }
@@ -823,7 +1031,11 @@ mod tests {
         );
         let (th, _, _) = read_at(&tmp, &r, "");
         assert_eq!(th.messages.len(), 2);
-        assert!(th.messages.iter().all(|m| m.role == Role::System && m.parts.len() == 1 && m.parts[0].kind == PART_TEXT));
+        assert!(
+            th.messages.iter().all(|m| m.role == Role::System
+                && m.parts.len() == 1
+                && m.parts[0].kind == PART_TEXT)
+        );
         assert_eq!(th.turns.len(), 1);
     }
 
@@ -840,7 +1052,11 @@ mod tests {
             repo,
         );
         let (_, held, _) = read_at(&tmp, &r, "");
-        std::fs::write(&path, "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"v2\"}]}}\n").unwrap();
+        std::fs::write(
+            &path,
+            "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"v2\"}]}}\n",
+        )
+        .unwrap();
         let (th, _, res) = read_at(&tmp, &r, &held);
         assert_eq!((th.messages.len(), res.lines), (1, 1));
         assert!(th.messages[0].parts[0].data.contains("v2"));
@@ -860,23 +1076,51 @@ mod tests {
             "",
         );
         let (full, cur, _) = read_at(&tmp, &r, "");
-        let want = parts_of(&full, crate::PART_TOOL_CALL).next().unwrap().tool_call_id.clone();
+        let want = parts_of(&full, crate::PART_TOOL_CALL)
+            .next()
+            .unwrap()
+            .tool_call_id
+            .clone();
         let jc = decode_jsonl_cursor(&cur).unwrap();
-        let mid = encode_cursor(&JsonlCursor { offset: jc.offset - 5, size: jc.size });
+        let mid = encode_cursor(&JsonlCursor {
+            offset: jc.offset - 5,
+            size: jc.size,
+        });
         let (again, _, _) = read_at(&tmp, &r, &mid);
-        assert_eq!(parts_of(&again, crate::PART_TOOL_CALL).next().unwrap().tool_call_id, want);
+        assert_eq!(
+            parts_of(&again, crate::PART_TOOL_CALL)
+                .next()
+                .unwrap()
+                .tool_call_id,
+            want
+        );
         assert_eq!(want, "cursor:2");
     }
 
     #[test]
     fn a_delta_result_without_its_call_is_unlinked() {
-        let (tmp, r, path) =
-            adhoc(&adhoc_path("unlinked"), "adhoc-unlinked-1", &[r#"{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"/x"}}]}}"#], "");
+        let (tmp, r, path) = adhoc(
+            &adhoc_path("unlinked"),
+            "adhoc-unlinked-1",
+            &[
+                r#"{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"/x"}}]}}"#,
+            ],
+            "",
+        );
         let (_, held, _) = read_at(&tmp, &r, "");
-        append(&path, "{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"foreign-xyz\",\"content\":\"late output\"}]}}\n");
+        append(
+            &path,
+            "{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"foreign-xyz\",\"content\":\"late output\"}]}}\n",
+        );
         let (delta, _, res) = read_at(&tmp, &r, &held);
         assert_eq!(delta.messages.len(), 1);
-        assert_eq!(parts_of(&delta, PART_TOOL_RESULT).next().unwrap().tool_call_id, "foreign-xyz");
+        assert_eq!(
+            parts_of(&delta, PART_TOOL_RESULT)
+                .next()
+                .unwrap()
+                .tool_call_id,
+            "foreign-xyz"
+        );
         assert_eq!(res.classified["tool_result:unlinked"], 1);
     }
 
@@ -892,14 +1136,28 @@ mod tests {
             "",
         );
         let (th, _, _) = read_at(&tmp, &r, "");
-        let calls: Vec<&str> = parts_of(&th, crate::PART_TOOL_CALL).map(|p| p.tool_call_id.as_str()).collect();
+        let calls: Vec<&str> = parts_of(&th, crate::PART_TOOL_CALL)
+            .map(|p| p.tool_call_id.as_str())
+            .collect();
         assert_eq!(calls, ["cursor:1", "cursor:1:1"]);
-        assert_eq!(th.messages[1].parts, vec![Part { kind: PART_TEXT.into(), data: r#"{"text":"plain string"}"#.into(), ..Part::default() }]);
+        assert_eq!(
+            th.messages[1].parts,
+            vec![Part {
+                kind: PART_TEXT.into(),
+                data: r#"{"text":"plain string"}"#.into(),
+                ..Part::default()
+            }]
+        );
     }
 
     #[test]
     fn furniture_type_beats_role() {
-        let (tmp, r, _) = adhoc(&adhoc_path("furn"), "adhoc-furn-1", &[r#"{"role":"user","type":"turn_ended"}"#], "");
+        let (tmp, r, _) = adhoc(
+            &adhoc_path("furn"),
+            "adhoc-furn-1",
+            &[r#"{"role":"user","type":"turn_ended"}"#],
+            "",
+        );
         let (th, _, res) = read_at(&tmp, &r, "");
         assert!(th.messages.is_empty());
         assert_eq!(res.classified["turn_ended"], 1);
@@ -924,7 +1182,12 @@ mod tests {
 
     #[test]
     fn a_null_element_is_unknown_not_empty() {
-        let (tmp, r, _) = adhoc(&adhoc_path("null"), "adhoc-null-1", &[r#"{"role":"assistant","message":{"content":[null]}}"#], "");
+        let (tmp, r, _) = adhoc(
+            &adhoc_path("null"),
+            "adhoc-null-1",
+            &[r#"{"role":"assistant","message":{"content":[null]}}"#],
+            "",
+        );
         let (th, _, res) = read_at(&tmp, &r, "");
         assert_eq!(th.messages[0].parts.len(), 1);
         assert_eq!(th.messages[0].parts[0].kind, crate::PART_UNKNOWN);
@@ -943,16 +1206,25 @@ mod tests {
             "",
         );
         let (th, _, res) = read_at(&tmp, &r, "");
-        assert_eq!(parts_of(&th, PART_TOOL_RESULT).next().unwrap().tool_call_id, "cursor:1");
+        assert_eq!(
+            parts_of(&th, PART_TOOL_RESULT).next().unwrap().tool_call_id,
+            "cursor:1"
+        );
         assert!(!res.classified.contains_key("tool_result:unlinked"));
     }
 
     #[test]
     fn text_is_escaped_as_go_marshals_it() {
-        assert_eq!(text_part("<a & b>").unwrap().data, "{\"text\":\"\\u003ca \\u0026 b\\u003e\"}");
+        assert_eq!(
+            text_part("<a & b>").unwrap().data,
+            "{\"text\":\"\\u003ca \\u0026 b\\u003e\"}"
+        );
         assert_eq!(base_name("/x/work"), "work");
         assert_eq!(base_name("cursor:foo"), "cursor:foo");
-        assert_eq!(slug_of(".cursor/projects/s/agent-transcripts/i/i.jsonl"), "s");
+        assert_eq!(
+            slug_of(".cursor/projects/s/agent-transcripts/i/i.jsonl"),
+            "s"
+        );
         assert_eq!(slug_of("odd/path.jsonl"), "");
     }
 }

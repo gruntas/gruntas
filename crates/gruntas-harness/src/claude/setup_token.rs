@@ -39,9 +39,9 @@
 //! ends gruntas there ends it once the echo is back.
 
 use crate::instances::Backend;
-use gruntas_client::logins::Login;
 #[cfg(any(unix, test))]
 use gruntas_client::Zeroizing;
+use gruntas_client::logins::Login;
 use std::path::Path;
 
 /// The heading Claude Code prints the token under, as compared: with no
@@ -74,7 +74,10 @@ pub enum Stopped {
 /// gives the token it printed. It runs on Claude Code's own sign-in, never
 /// on a token the account received (`shared_login`).
 pub fn run(b: &Backend, dir: &Path) -> Result<Login, Stopped> {
-    let own = Backend { shared_login: None, ..b.clone() };
+    let own = Backend {
+        shared_login: None,
+        ..b.clone()
+    };
     let mut cmd = super::auth::command(&own, &["setup-token"]);
     cmd.current_dir(dir);
     imp::run(cmd)
@@ -132,13 +135,17 @@ impl Escape {
             (Escape::Text, 0x1b) => (Escape::TextEnd, Seen::Nothing),
             (_, 0x1b) => (Escape::Start, Seen::Nothing),
             (Escape::Out, _) => (Escape::Out, Seen::Char(c)),
-            (_, 0x18 | 0x1a) | (Escape::Text, 0x07) | (Escape::TextEnd, b'\\') => (Escape::Out, Seen::Nothing),
+            (_, 0x18 | 0x1a) | (Escape::Text, 0x07) | (Escape::TextEnd, b'\\') => {
+                (Escape::Out, Seen::Nothing)
+            }
             (Escape::Text, _) => (Escape::Text, Seen::Nothing),
             (Escape::Control, 0x40..=0x7e) => (Escape::Out, Seen::Control(c)),
             (Escape::Control, _) => (Escape::Control, Seen::Nothing),
             (_, 0x20..=0x2f) => (Escape::Between, Seen::Nothing),
             (Escape::Start | Escape::TextEnd, b'[') => (Escape::Control, Seen::Nothing),
-            (Escape::Start | Escape::TextEnd, b']' | b'P' | b'_' | b'^' | b'X') => (Escape::Text, Seen::Nothing),
+            (Escape::Start | Escape::TextEnd, b']' | b'P' | b'_' | b'^' | b'X') => {
+                (Escape::Text, Seen::Nothing)
+            }
             (Escape::TextEnd, _) => (Escape::Out, Seen::Char(c)),
             (Escape::Start | Escape::Between, _) => (Escape::Out, Seen::Nothing),
         };
@@ -212,7 +219,13 @@ impl Shown {
         for &c in shown {
             let seen = self.escape.next(c);
             if self.escape == Escape::Control {
-                self.number = if c.is_ascii_digit() { self.number.saturating_mul(10).saturating_add(usize::from(c - b'0')) } else { 0 };
+                self.number = if c.is_ascii_digit() {
+                    self.number
+                        .saturating_mul(10)
+                        .saturating_add(usize::from(c - b'0'))
+                } else {
+                    0
+                };
             }
             match seen {
                 Seen::Char(b'\n') => self.line(),
@@ -244,7 +257,11 @@ impl Shown {
     }
 
     fn line(&mut self) {
-        self.gap = if matches!(self.gap, Gap::Line | Gap::Blank) { Gap::Blank } else { Gap::Line };
+        self.gap = if matches!(self.gap, Gap::Line | Gap::Blank) {
+            Gap::Blank
+        } else {
+            Gap::Line
+        };
         // The terminal itself may have wrapped it, over more than one row.
         self.filled = self.width > 0 && self.reach > 0 && self.reach.is_multiple_of(self.width);
         self.reach = 0;
@@ -257,7 +274,9 @@ impl Shown {
     }
 
     fn char(&mut self, c: u8) {
-        if matches!(self.gap, Gap::Space | Gap::Blank) || (self.gap == Gap::Line && self.url && !self.filled) {
+        if matches!(self.gap, Gap::Space | Gap::Blank)
+            || (self.gap == Gap::Line && self.url && !self.filled)
+        {
             (self.run, self.letters, self.url, self.last) = (0, 0, false, [0; 2]);
         }
         self.gap = Gap::None;
@@ -268,7 +287,14 @@ impl Shown {
         }
         self.url |= self.last == *b":/" && c == b'/';
         self.last = [self.last[1], c];
-        (self.run, self.letters) = if token_byte(c) { (self.run + 1, self.letters + usize::from(c.is_ascii_alphanumeric())) } else { (0, 0) };
+        (self.run, self.letters) = if token_byte(c) {
+            (
+                self.run + 1,
+                self.letters + usize::from(c.is_ascii_alphanumeric()),
+            )
+        } else {
+            (0, 0)
+        };
         self.long |= !self.url && self.run >= SHORTEST && self.letters * 2 >= SHORTEST;
     }
 }
@@ -319,7 +345,15 @@ impl Keys {
     /// they leave the byte.
     fn ctrl_c(parameters: &[u8], last: u8) -> bool {
         let parameters = std::str::from_utf8(parameters).unwrap_or_default();
-        let field = |at: usize, sub: usize| parameters.split(';').nth(at)?.split(':').nth(sub)?.parse::<u32>().ok();
+        let field = |at: usize, sub: usize| {
+            parameters
+                .split(';')
+                .nth(at)?
+                .split(':')
+                .nth(sub)?
+                .parse::<u32>()
+                .ok()
+        };
         let c = |key: Option<u32>| matches!(key, Some(67 | 99));
         let key = match last {
             // The key, or the one in its place on a layout with no `c`.
@@ -352,7 +386,10 @@ fn heading_at(screen: &[u8]) -> Option<usize> {
             at.push(i);
         }
     });
-    squeezed.windows(HEADING.len()).position(|w| w == HEADING).map(|p| at[p])
+    squeezed
+        .windows(HEADING.len())
+        .position(|w| w == HEADING)
+        .map(|p| at[p])
 }
 
 /// Whether the line holds the heading, its whitespace passed over.
@@ -381,7 +418,10 @@ fn holds_heading(line: &[u8]) -> bool {
 #[cfg(any(unix, test))]
 fn capture(screen: &[u8]) -> Option<Login> {
     let text = strip(screen);
-    let lines: Vec<&[u8]> = text.split(|c| *c == b'\n').map(<[u8]>::trim_ascii).collect();
+    let lines: Vec<&[u8]> = text
+        .split(|c| *c == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .collect();
     for at in (0..lines.len()).rev().filter(|i| holds_heading(lines[*i])) {
         let mut token = Zeroizing::new(Vec::with_capacity(text.len()));
         for l in lines[at + 1..].iter().skip_while(|l| l.is_empty()) {
@@ -400,9 +440,9 @@ fn capture(screen: &[u8]) -> Option<Login> {
 /// The run on the person's own terminal, the token pasted after: where
 /// there is no pseudo-terminal. Claude Code shows the token there.
 mod paste {
-    use super::{sane, Stopped};
-    use gruntas_client::logins::Login;
+    use super::{Stopped, sane};
     use gruntas_client::Zeroizing;
+    use gruntas_client::logins::Login;
     use std::io::Write;
     use std::process::Command;
 
@@ -440,7 +480,9 @@ mod paste {
             return Err(Stopped::Cancelled);
         }
         let status = match status {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Stopped::NotInstalled),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Stopped::NotInstalled);
+            }
             Err(_) => return Err(Stopped::Failed),
             Ok(s) => s,
         };
@@ -454,10 +496,16 @@ mod paste {
         // What is pasted must not be shown: with no way to hide it, it is
         // not asked for.
         let Some(_quiet) = Quiet::on() else {
-            let _ = writeln!(err, "This terminal can't hide what is pasted into it, so the token isn't asked for here.");
+            let _ = writeln!(
+                err,
+                "This terminal can't hide what is pasted into it, so the token isn't asked for here."
+            );
             return Err(Stopped::Failed);
         };
-        let _ = writeln!(err, "Paste the token Claude printed above, then press Enter on an empty line. What you paste is not shown.");
+        let _ = writeln!(
+            err,
+            "Paste the token Claude printed above, then press Enter on an empty line. What you paste is not shown."
+        );
         let _ = err.flush();
         let token = read_token(person);
         let _ = writeln!(err);
@@ -481,7 +529,10 @@ mod paste {
 
     impl Pasted {
         pub(super) fn new() -> Pasted {
-            Pasted { token: Zeroizing::new(Vec::with_capacity(MOST)), line: Zeroizing::new(Vec::with_capacity(MOST)) }
+            Pasted {
+                token: Zeroizing::new(Vec::with_capacity(MOST)),
+                line: Zeroizing::new(Vec::with_capacity(MOST)),
+            }
         }
 
         /// Whether that was all of it.
@@ -532,7 +583,7 @@ mod paste {
 
     #[cfg(unix)]
     mod person {
-        use super::super::imp::{interrupted, raise, read, Held, GIVE_UP, RESET};
+        use super::super::imp::{GIVE_UP, Held, RESET, interrupted, raise, read};
         use std::cell::Cell;
         use std::io::Write;
         use std::os::unix::process::ExitStatusExt;
@@ -558,7 +609,11 @@ mod paste {
 
         impl Person {
             pub fn here() -> Person {
-                Person { held: Held::install(), was: settings(), ended_by: Cell::new(None) }
+                Person {
+                    held: Held::install(),
+                    was: settings(),
+                    ended_by: Cell::new(None),
+                }
             }
 
             /// Runs Claude Code to its exit. A SIGTERM or SIGHUP sent to
@@ -606,7 +661,10 @@ mod paste {
             }
 
             fn taken(&self, ending: &[libc::c_int]) -> bool {
-                let sig = self.held.as_ref().and_then(|h| h.take().into_iter().rfind(|s| ending.contains(s)));
+                let sig = self
+                    .held
+                    .as_ref()
+                    .and_then(|h| h.take().into_iter().rfind(|s| ending.contains(s)));
                 if sig.is_some() {
                     self.ended_by.set(sig);
                 }
@@ -618,8 +676,16 @@ mod paste {
             pub fn read(&self, buf: &mut [u8]) -> Option<usize> {
                 loop {
                     let mut fds = [
-                        libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 },
-                        libc::pollfd { fd: self.held.as_ref().map_or(-1, Held::fd), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd {
+                            fd: libc::STDIN_FILENO,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: self.held.as_ref().map_or(-1, Held::fd),
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
                     ];
                     // SAFETY: two pollfds, as the count says.
                     let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
@@ -659,7 +725,8 @@ mod paste {
                 let mut quiet = was;
                 quiet.c_lflag &= !(libc::ECHO | libc::ECHONL);
                 // SAFETY: stdin is a terminal, `quiet` a valid termios.
-                (unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet) } == 0).then_some(Quiet(was))
+                (unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet) } == 0)
+                    .then_some(Quiet(was))
             }
         }
 
@@ -691,7 +758,13 @@ mod paste {
             fn SetConsoleMode(console: *mut c_void, mode: u32) -> i32;
             fn FlushConsoleInputBuffer(console: *mut c_void) -> i32;
             fn SetConsoleCtrlHandler(handler: Option<Handler>, add: i32) -> i32;
-            fn ReadConsoleW(console: *mut c_void, buf: *mut c_void, most: u32, read: *mut u32, control: *const c_void) -> i32;
+            fn ReadConsoleW(
+                console: *mut c_void,
+                buf: *mut c_void,
+                most: u32,
+                read: *mut u32,
+                control: *const c_void,
+            ) -> i32;
         }
 
         /// The person at the console, which a Ctrl-C ends gruntas on.
@@ -702,7 +775,10 @@ mod paste {
                 Person
             }
 
-            pub fn runs(&self, cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+            pub fn runs(
+                &self,
+                cmd: &mut std::process::Command,
+            ) -> std::io::Result<std::process::ExitStatus> {
                 cmd.status()
             }
 
@@ -717,7 +793,16 @@ mod paste {
                 let most = wide.len().min(buf.len());
                 let mut n = 0;
                 // SAFETY: the process's own console, and a buffer writable for `most`.
-                if unsafe { ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), wide.as_mut_ptr().cast(), most as u32, &mut n, core::ptr::null()) } == 0 {
+                if unsafe {
+                    ReadConsoleW(
+                        GetStdHandle(STD_INPUT_HANDLE),
+                        wide.as_mut_ptr().cast(),
+                        most as u32,
+                        &mut n,
+                        core::ptr::null(),
+                    )
+                } == 0
+                {
                     return None;
                 }
                 let read = &wide[..(n as usize).min(most)];
@@ -771,7 +856,8 @@ mod paste {
                     WAS.store(mode, Ordering::SeqCst);
                     SetConsoleCtrlHandler(Some(going), 1);
                     let quiet = Quiet;
-                    let hidden = (mode & !ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
+                    let hidden =
+                        (mode & !ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT;
                     (SetConsoleMode(h, hidden) != 0).then_some(quiet)
                 }
             }
@@ -796,7 +882,10 @@ mod paste {
                 Person
             }
 
-            pub fn runs(&self, cmd: &mut std::process::Command) -> std::io::Result<std::process::ExitStatus> {
+            pub fn runs(
+                &self,
+                cmd: &mut std::process::Command,
+            ) -> std::io::Result<std::process::ExitStatus> {
                 cmd.status()
             }
 
@@ -830,9 +919,9 @@ mod imp {
 
 #[cfg(unix)]
 mod imp {
-    use super::{capture, heading_at, Keys, Shown, Stopped};
-    use gruntas_client::logins::Login;
+    use super::{Keys, Shown, Stopped, capture, heading_at};
     use gruntas_client::Zeroizing;
+    use gruntas_client::logins::Login;
     use std::io::Write;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -946,7 +1035,8 @@ mod imp {
                 return None;
             }
             // SAFETY: pipe gave both, and nothing else owns them.
-            let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+            let (read, write) =
+                unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
             if !flags(read.as_raw_fd(), true) || !flags(write.as_raw_fd(), true) {
                 return None;
             }
@@ -964,7 +1054,12 @@ mod imp {
                     }
                 }
             }
-            Some(Held { read, _write: write, was, _one: one })
+            Some(Held {
+                read,
+                _write: write,
+                was,
+                _one: one,
+            })
         }
 
         pub(super) fn fd(&self) -> RawFd {
@@ -998,7 +1093,9 @@ mod imp {
         /// sent at any time is either here or acted on gruntas.
         pub(super) fn end(mut self) -> Option<libc::c_int> {
             self.restore();
-            self.take().into_iter().rfind(|s| matches!(*s, libc::SIGTERM | libc::SIGHUP))
+            self.take()
+                .into_iter()
+                .rfind(|s| matches!(*s, libc::SIGTERM | libc::SIGHUP))
         }
     }
 
@@ -1022,11 +1119,19 @@ mod imp {
             // SAFETY: a winsize is plain data, filled by the ioctl.
             let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
             // SAFETY: TIOCGWINSZ writes a winsize, and fails on a descriptor that is no terminal.
-            if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
+            if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0
+                && ws.ws_col > 0
+                && ws.ws_row > 0
+            {
                 return ws;
             }
         }
-        libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 }
+        libc::winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }
     }
 
     pub(super) fn read(fd: RawFd, buf: &mut [u8]) -> isize {
@@ -1128,7 +1233,10 @@ mod imp {
                 screen: Zeroizing::new(Vec::with_capacity(SCREEN)),
                 heading: false,
                 relayed: false,
-                shown: Shown { width, ..Shown::default() },
+                shown: Shown {
+                    width,
+                    ..Shown::default()
+                },
                 keys: Keys::default(),
                 interrupts: 0,
                 first_interrupt: None,
@@ -1232,7 +1340,10 @@ mod imp {
             if !self.master_open {
                 self.closed_at.get_or_insert_with(Instant::now);
             }
-            let stuck = self.interrupts >= 2 || self.first_interrupt.is_some_and(|t| t.elapsed() >= GIVE_UP) || self.ended_by.is_some() || self.closed_at.is_some_and(|t| t.elapsed() >= CLOSING);
+            let stuck = self.interrupts >= 2
+                || self.first_interrupt.is_some_and(|t| t.elapsed() >= GIVE_UP)
+                || self.ended_by.is_some()
+                || self.closed_at.is_some_and(|t| t.elapsed() >= CLOSING);
             if stuck && self.hung_up.is_none() {
                 signal(self.pid, libc::SIGHUP);
                 self.hung_up = Some(Instant::now());
@@ -1245,23 +1356,55 @@ mod imp {
 
         /// Relays until Claude Code has exited and what it wrote is read.
         fn run(&mut self, child: &mut Child, held: Option<&Held>) {
-            let _raw = if self.stdin_open { Raw::enter(libc::STDIN_FILENO) } else { None };
+            let _raw = if self.stdin_open {
+                Raw::enter(libc::STDIN_FILENO)
+            } else {
+                None
+            };
             let mut buf = Zeroizing::new([0u8; READ]);
             loop {
                 let had_ended = self.ended;
                 let mut fds = [
-                    libc::pollfd { fd: if self.master_open { self.master } else { -1 }, events: libc::POLLIN, revents: 0 },
-                    libc::pollfd { fd: if self.stdin_open { libc::STDIN_FILENO } else { -1 }, events: libc::POLLIN, revents: 0 },
-                    libc::pollfd { fd: held.map_or(-1, Held::fd), events: libc::POLLIN, revents: 0 },
+                    libc::pollfd {
+                        fd: if self.master_open { self.master } else { -1 },
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: if self.stdin_open {
+                            libc::STDIN_FILENO
+                        } else {
+                            -1
+                        },
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: held.map_or(-1, Held::fd),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
                 ];
                 // SAFETY: three pollfds, as the count says.
-                let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, if self.ended && self.master_open { 0 } else { 100 }) };
+                let n = unsafe {
+                    libc::poll(
+                        fds.as_mut_ptr(),
+                        3,
+                        if self.ended && self.master_open {
+                            0
+                        } else {
+                            100
+                        },
+                    )
+                };
                 if n < 0 && !interrupted() {
                     // Nothing more can be relayed: Claude Code is ended.
                     self.master_open = false;
                     self.stdin_open = false;
                 }
-                let ready = |f: &libc::pollfd| n > 0 && f.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
+                let ready = |f: &libc::pollfd| {
+                    n > 0 && f.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+                };
                 if let Some(h) = held.filter(|_| ready(&fds[2])) {
                     self.signals(h);
                 }
@@ -1281,7 +1424,11 @@ mod imp {
                 // is over. A process it left may hold the screen open and
                 // write on: it is read for `CLOSING` at most.
                 let read_out = had_ended && n >= 0 && !got;
-                if self.ended && (!self.master_open || read_out || self.ended_at.is_some_and(|t| t.elapsed() >= CLOSING)) {
+                if self.ended
+                    && (!self.master_open
+                        || read_out
+                        || self.ended_at.is_some_and(|t| t.elapsed() >= CLOSING))
+                {
                     return;
                 }
                 self.way_out();
@@ -1295,17 +1442,29 @@ mod imp {
         let mut ws = size();
         // SAFETY: openpty fills the two descriptors; no name is asked for,
         // and the terminal settings are the defaults.
-        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut ws) } != 0 {
+        if unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut ws,
+            )
+        } != 0
+        {
             return super::paste::run(cmd);
         }
         // SAFETY: openpty gave both, and nothing else owns them.
-        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
         // Neither end reaches Claude Code but as its stdio.
         if !flags(master.as_raw_fd(), false) || !flags(slave.as_raw_fd(), false) {
             return Err(Stopped::Failed);
         }
         let stdio = || slave.try_clone().map(Stdio::from);
-        let (Ok(i), Ok(o), Ok(e)) = (stdio(), stdio(), stdio()) else { return Err(Stopped::Failed) };
+        let (Ok(i), Ok(o), Ok(e)) = (stdio(), stdio(), stdio()) else {
+            return Err(Stopped::Failed);
+        };
         cmd.stdin(i).stdout(o).stderr(e);
         // SAFETY: between fork and exec only async-signal-safe calls: a
         // session of its own, with the pseudo-terminal (its stdin) as its
@@ -1326,7 +1485,9 @@ mod imp {
         drop(slave);
         let mut child = match spawned {
             Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Stopped::NotInstalled),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Stopped::NotInstalled);
+            }
             Err(_) => return Err(Stopped::Failed),
         };
         let mut r = Relay::new(child.id() as i32, master.as_raw_fd(), ws.ws_col.into());
@@ -1348,7 +1509,8 @@ mod imp {
         // None when it could not be had: never a success.
         let status = status.ok();
         let done = status.is_some_and(|s| s.success());
-        let cancelled = r.interrupts > 0 || status.is_some_and(|s| s.signal() == Some(libc::SIGINT) || s.code() == Some(130));
+        let cancelled = r.interrupts > 0
+            || status.is_some_and(|s| s.signal() == Some(libc::SIGINT) || s.code() == Some(130));
         match capture(&r.screen) {
             Some(login) if done => Ok(login),
             _ if !r.heading && r.shown.long => Err(Stopped::MayBeShown),
@@ -1362,7 +1524,10 @@ mod imp {
     /// test's own terminal alone, of a Claude Code that exits at once.
     #[cfg(test)]
     fn past_the_heading(screen: RawFd) -> (Relay, Child) {
-        let child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
         let mut r = Relay::new(child.id() as i32, screen, 80);
         r.heading = true;
         r.stdin_open = false;
@@ -1376,8 +1541,15 @@ mod imp {
     fn lc03_a_screen_written_on_after_the_exit_is_read_for_a_while_only() {
         // Far more than is read in that time, and always there to read
         // (macOS's poll knows nothing of /dev/zero).
-        let path = std::env::temp_dir().join(format!("gruntas-setup-token-screen-{}", std::process::id()));
-        let screen = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("gruntas-setup-token-screen-{}", std::process::id()));
+        let screen = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
         std::fs::remove_file(&path).unwrap();
         screen.set_len(1 << 40).unwrap();
         let (mut r, mut child) = past_the_heading(screen.as_raw_fd());
@@ -1439,7 +1611,11 @@ mod tests {
         tight.extend_from_slice(&TOKEN[40..]);
         tight.extend_from_slice(b"\nStorethistokensecurely.\n");
         assert_eq!(capture(&tight).unwrap().expose(), TOKEN);
-        assert!(capture(b"Your OAuth token (valid for 1 year):\n\nStore this token securely.\n").is_none(), "no token under the heading");
+        assert!(
+            capture(b"Your OAuth token (valid for 1 year):\n\nStore this token securely.\n")
+                .is_none(),
+            "no token under the heading"
+        );
         assert!(capture(&[TOKEN, b"\n"].concat()).is_none(), "no heading");
         assert!(capture(b"Your OAuth token (valid for 1 year):\n\nplaceholder-short-0002\n\nStore this token securely.\n").is_none(), "too short to be one whole");
     }
@@ -1450,7 +1626,11 @@ mod tests {
     fn lc03_the_heading_is_found_where_it_starts_on_the_raw_screen() {
         let s = screen();
         let at = heading_at(&s).unwrap();
-        assert!(s[..at].ends_with(b"\x1b[32m\x1b[1m"), "{:?}", String::from_utf8_lossy(&s[..at]));
+        assert!(
+            s[..at].ends_with(b"\x1b[32m\x1b[1m"),
+            "{:?}",
+            String::from_utf8_lossy(&s[..at])
+        );
         assert!(s[at..].starts_with(b"Your"));
         assert!(String::from_utf8_lossy(&s[..at]).contains("https://example.invalid/sign-in"));
         assert!(!s[..at].windows(TOKEN.len()).any(|w| w == TOKEN));
@@ -1461,16 +1641,30 @@ mod tests {
     /// A charset designator (`ESC ( B`) is three bytes, all of them escape.
     #[test]
     fn lc03_strip_takes_out_three_byte_escapes() {
-        assert_eq!(&*strip(b"a\x1b(Bb\x1b)0c\x1b#8d\x1b%Ge\x1b7f\x1b[1;2Hg"), b"abcdefg");
+        assert_eq!(
+            &*strip(b"a\x1b(Bb\x1b)0c\x1b#8d\x1b%Ge\x1b7f\x1b[1;2Hg"),
+            b"abcdefg"
+        );
     }
 
     /// A string nothing ends does not hide the heading: CAN, SUB and an
     /// `ESC` that starts something else end it, as they do on a terminal.
     #[test]
     fn lc03_an_unterminated_string_never_hides_the_heading() {
-        for end in ["\x18", "\x1a", "\x1b[1m", "\x1b", "\x1b]0;title\x07", "\x1b\\", "\x07"] {
+        for end in [
+            "\x18",
+            "\x1a",
+            "\x1b[1m",
+            "\x1b",
+            "\x1b]0;title\x07",
+            "\x1b\\",
+            "\x07",
+        ] {
             for start in ["\x1b]0;a title", "\x1bPq", "\x1b_x"] {
-                let s = format!("{start}{end}Your OAuth token (valid for 1 year):\r\n\r\n{}\r\n", String::from_utf8_lossy(TOKEN));
+                let s = format!(
+                    "{start}{end}Your OAuth token (valid for 1 year):\r\n\r\n{}\r\n",
+                    String::from_utf8_lossy(TOKEN)
+                );
                 assert!(heading_at(s.as_bytes()).is_some(), "{s:?}");
                 assert_eq!(capture(s.as_bytes()).unwrap().expose(), TOKEN, "{s:?}");
             }
@@ -1484,30 +1678,74 @@ mod tests {
     #[test]
     fn lc03_a_ctrl_c_is_counted_however_the_terminal_sends_it() {
         let count = |keys: &[u8]| Keys::default().interrupts(keys);
-        for once in ["\x03", "\x1b[99;5u", "\x1b[99;5:1u", "\x1b[99;5:2u", "\x1b[99;69u", "\x1b[99;133:1u", "\x1b[99:67;6u", "\x1b[1089::99;5u", "\x1b[27;5;99~"] {
+        for once in [
+            "\x03",
+            "\x1b[99;5u",
+            "\x1b[99;5:1u",
+            "\x1b[99;5:2u",
+            "\x1b[99;69u",
+            "\x1b[99;133:1u",
+            "\x1b[99:67;6u",
+            "\x1b[1089::99;5u",
+            "\x1b[27;5;99~",
+        ] {
             assert_eq!(count(once.as_bytes()), 1, "{once:?}");
             assert_eq!(count(once.repeat(2).as_bytes()), 2, "{once:?}");
             // Split across reads, wherever it is.
             let mut keys = Keys::default();
-            assert_eq!(once.as_bytes().iter().map(|k| keys.interrupts(&[*k])).sum::<usize>(), 1, "{once:?}");
+            assert_eq!(
+                once.as_bytes()
+                    .iter()
+                    .map(|k| keys.interrupts(&[*k]))
+                    .sum::<usize>(),
+                1,
+                "{once:?}"
+            );
             for at in 0..once.len() {
                 let mut keys = Keys::default();
-                assert_eq!(keys.interrupts(&once.as_bytes()[..at]) + keys.interrupts(&once.as_bytes()[at..]), 1, "{once:?} at {at}");
+                assert_eq!(
+                    keys.interrupts(&once.as_bytes()[..at])
+                        + keys.interrupts(&once.as_bytes()[at..]),
+                    1,
+                    "{once:?} at {at}"
+                );
             }
         }
         // Its release, a plain c, Alt-C, another key, what only looks like one.
-        for none in ["\x1b[99;5:3u", "\x1b[99u", "\x1b[99;1u", "\x1b[99;3u", "\x1b[98;5u", "\x1b[27;5;98~", "\x1b[27;1;99~", "\x1b[99;5~", "99;5u", "\x1b[A", "c"] {
+        for none in [
+            "\x1b[99;5:3u",
+            "\x1b[99u",
+            "\x1b[99;1u",
+            "\x1b[99;3u",
+            "\x1b[98;5u",
+            "\x1b[27;5;98~",
+            "\x1b[27;1;99~",
+            "\x1b[99;5~",
+            "99;5u",
+            "\x1b[A",
+            "c",
+        ] {
             assert_eq!(count(none.as_bytes()), 0, "{none:?}");
         }
-        assert_eq!(count(format!("\x1b[{}\x1b[99;5u", "9".repeat(500)).as_bytes()), 1, "a sequence that never ends holds nothing back");
+        assert_eq!(
+            count(format!("\x1b[{}\x1b[99;5u", "9".repeat(500)).as_bytes()),
+            1,
+            "a sequence that never ends holds nothing back"
+        );
     }
 
     #[test]
     fn lc03_what_was_shown_is_known_to_be_as_long_as_a_token() {
         let long = |shown: &[u8]| {
-            let mut whole = Shown { width: 80, ..Shown::default() };
+            let mut whole = Shown {
+                width: 80,
+                ..Shown::default()
+            };
             whole.add(shown);
-            let mut split = Shown { width: 80, ..Shown::default() };
+            let mut split = Shown {
+                width: 80,
+                ..Shown::default()
+            };
             shown.iter().for_each(|c| split.add(&[*c]));
             assert_eq!(whole.long, split.long, "however it is read");
             whole.long
@@ -1515,28 +1753,73 @@ mod tests {
         let token = String::from_utf8_lossy(TOKEN);
         let (head, tail) = token.split_at(46);
         assert!(long(format!("Token: {token}\r\n").as_bytes()));
-        assert!(long(format!("\x1b[33m{head}\x1b[39m\r\n\x1b[33m{tail}\x1b[39m\r\n").as_bytes()), "wrapped");
-        assert!(long(format!("https://example.invalid/a\r\n\r\n  {head}  \r\n  {tail}\r\n").as_bytes()), "after a URL, indented");
+        assert!(
+            long(format!("\x1b[33m{head}\x1b[39m\r\n\x1b[33m{tail}\x1b[39m\r\n").as_bytes()),
+            "wrapped"
+        );
+        assert!(
+            long(format!("https://example.invalid/a\r\n\r\n  {head}  \r\n  {tail}\r\n").as_bytes()),
+            "after a URL, indented"
+        );
         assert!(long(&screen()));
-        assert!(!long(format!("{head}\r\n\r\n{tail}\r\n").as_bytes()), "two short ones");
+        assert!(
+            !long(format!("{head}\r\n\r\n{tail}\r\n").as_bytes()),
+            "two short ones"
+        );
         // A URL drawn to the terminal's edge goes on on the next line; the
         // line after a shorter one may be the token.
         let url = format!("open:https://example.invalid/{}", "a/".repeat(80));
-        assert!(!long(format!("{}\r\n{token}\r\n", &url[..80]).as_bytes()), "a URL, wrapped");
-        assert!(!long(format!("{}\r\n{token}\r\n", &url[..160]).as_bytes()), "and by the terminal before");
-        assert!(!long(format!("\x1b[10C{}\r\n{token}\r\n", &url[..70]).as_bytes()), "and indented");
-        assert!(long(format!("{}\r\n{token}\r\n", &url[..79]).as_bytes()), "right after a URL");
-        assert!(long(format!("{}\r\n{head}\r\n{tail}\r\n", &url[..79]).as_bytes()), "right after a URL, wrapped");
-        assert!(!long(format!("{}\r\nPaste\r\n", "-".repeat(80)).as_bytes()), "a rule");
+        assert!(
+            !long(format!("{}\r\n{token}\r\n", &url[..80]).as_bytes()),
+            "a URL, wrapped"
+        );
+        assert!(
+            !long(format!("{}\r\n{token}\r\n", &url[..160]).as_bytes()),
+            "and by the terminal before"
+        );
+        assert!(
+            !long(format!("\x1b[10C{}\r\n{token}\r\n", &url[..70]).as_bytes()),
+            "and indented"
+        );
+        assert!(
+            long(format!("{}\r\n{token}\r\n", &url[..79]).as_bytes()),
+            "right after a URL"
+        );
+        assert!(
+            long(format!("{}\r\n{head}\r\n{tail}\r\n", &url[..79]).as_bytes()),
+            "right after a URL, wrapped"
+        );
+        assert!(
+            !long(format!("{}\r\nPaste\r\n", "-".repeat(80)).as_bytes()),
+            "a rule"
+        );
         assert!(!long("_".repeat(200).as_bytes()), "another");
         for rule in [80, 200] {
-            assert!(long(format!("{}\r\n{token}\r\n", "-".repeat(rule)).as_bytes()), "right under a rule");
+            assert!(
+                long(format!("{}\r\n{token}\r\n", "-".repeat(rule)).as_bytes()),
+                "right under a rule"
+            );
         }
         for edge in [" ".repeat(20), "\x1b[20C".into()] {
-            assert!(long(format!("{}{edge}\r\n{token}\r\n", &url[..60]).as_bytes()), "after a URL and blank space to the edge");
+            assert!(
+                long(format!("{}{edge}\r\n{token}\r\n", &url[..60]).as_bytes()),
+                "after a URL and blank space to the edge"
+            );
         }
-        assert!(!long(format!("\x1b]8;;https://example.invalid/{token}\x07here\x1b]8;;\x07").as_bytes()), "a link's address is not shown");
-        assert!(!long("Browser\x1b[1Cdidnt\x1b[1Copen\x1b[1C".repeat(20).as_bytes()), "words apart by cursor moves");
+        assert!(
+            !long(
+                format!("\x1b]8;;https://example.invalid/{token}\x07here\x1b]8;;\x07").as_bytes()
+            ),
+            "a link's address is not shown"
+        );
+        assert!(
+            !long(
+                "Browser\x1b[1Cdidnt\x1b[1Copen\x1b[1C"
+                    .repeat(20)
+                    .as_bytes()
+            ),
+            "words apart by cursor moves"
+        );
     }
 
     #[test]
@@ -1560,8 +1843,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn lc03_a_signal_at_the_very_end_of_a_run_is_not_lost() {
-        use super::imp::{raise, Held};
-        for (sig, given) in [(libc::SIGTERM, Some(libc::SIGTERM)), (libc::SIGHUP, Some(libc::SIGHUP)), (libc::SIGINT, None)] {
+        use super::imp::{Held, raise};
+        for (sig, given) in [
+            (libc::SIGTERM, Some(libc::SIGTERM)),
+            (libc::SIGHUP, Some(libc::SIGHUP)),
+            (libc::SIGINT, None),
+        ] {
             let held = Held::install().unwrap();
             raise(sig);
             assert_eq!(held.end(), given);
@@ -1574,21 +1861,30 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn lc03_a_token_pasted_at_a_terminal_leaves_nothing_behind() {
-        use std::os::unix::process::ExitStatusExt;
         use super::terminal::Terminal;
+        use std::os::unix::process::ExitStatusExt;
         const HOW: &str = "GRUNTAS_LC03_PASTE";
         if let Ok(claude) = std::env::var(HOW) {
             let mut cmd = std::process::Command::new("/bin/sh");
             cmd.args(["-c", &claude]);
             let got = paste::run(cmd);
             let whole = got.as_ref().is_ok_and(|l| l.expose() == TOKEN);
-            let mut left = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+            let mut left = libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            };
             // SAFETY: one pollfd, as the count says.
             let left = unsafe { libc::poll(&mut left, 1, 200) };
             println!("whole={whole} stopped={:?} left={left}.", got.err());
             std::process::exit(0);
         }
-        let start = |claude: &str| Terminal::run(Terminal::this_test("claude::setup_token::tests::lc03_a_token_pasted_at_a_terminal_leaves_nothing_behind", &[(HOW, claude)]));
+        let start = |claude: &str| {
+            Terminal::run(Terminal::this_test(
+                "claude::setup_token::tests::lc03_a_token_pasted_at_a_terminal_leaves_nothing_behind",
+                &[(HOW, claude)],
+            ))
+        };
         let prompt = "What you paste is not shown.";
         let (head, tail) = TOKEN.split_at(46);
 
@@ -1598,9 +1894,15 @@ mod tests {
         t.type_keys(&[b"\n\n", head, b"\n", tail, b"\n\nspilled\nand more"].concat());
         assert!(t.ended().success());
         let shown = t.shown();
-        assert!(shown.contains("whole=true stopped=None left=0."), "{shown:?}");
+        assert!(
+            shown.contains("whole=true stopped=None left=0."),
+            "{shown:?}"
+        );
         for piece in [head, tail, b"spilled"] {
-            assert!(!shown.contains(&*String::from_utf8_lossy(piece)), "{shown:?}");
+            assert!(
+                !shown.contains(&*String::from_utf8_lossy(piece)),
+                "{shown:?}"
+            );
         }
         assert_eq!(t.echo_and_lines(), (true, true));
 
@@ -1609,7 +1911,12 @@ mod tests {
             t.wait_for(prompt);
             t.type_keys(&[head, b"\n"].concat());
             t.signal(sig);
-            assert_eq!(t.ended().signal(), Some(sig), "at the prompt: {:?}", t.shown());
+            assert_eq!(
+                t.ended().signal(),
+                Some(sig),
+                "at the prompt: {:?}",
+                t.shown()
+            );
             assert_eq!(t.echo_and_lines(), (true, true));
         }
 
@@ -1618,29 +1925,53 @@ mod tests {
         // ignores it.
         for ignores in ["", "trap '' TERM HUP; "] {
             for sig in [libc::SIGTERM, libc::SIGHUP] {
-                let mut t = start(&format!("{ignores}stty raw -echo; echo claude ran; exec sleep 30"));
+                let mut t = start(&format!(
+                    "{ignores}stty raw -echo; echo claude ran; exec sleep 30"
+                ));
                 t.wait_for("claude ran");
                 t.signal(sig);
-                assert_eq!(t.ended().signal(), Some(sig), "{ignores:?}: {:?}", t.shown());
+                assert_eq!(
+                    t.ended().signal(),
+                    Some(sig),
+                    "{ignores:?}: {:?}",
+                    t.shown()
+                );
                 assert_eq!(t.echo_and_lines(), (true, true));
                 assert!(!t.shown().contains(prompt), "{:?}", t.shown());
-                assert!(t.shown().contains(super::imp::RESET), "its screen's modes put back: {:?}", t.shown());
+                assert!(
+                    t.shown().contains(super::imp::RESET),
+                    "its screen's modes put back: {:?}",
+                    t.shown()
+                );
             }
         }
 
         // It is told by the same signal, and may end as it likes.
-        let mut t = start("trap 'echo told; exit 0' TERM; echo claude ran; while :; do sleep 0.1; done");
+        let mut t =
+            start("trap 'echo told; exit 0' TERM; echo claude ran; while :; do sleep 0.1; done");
         t.wait_for("claude ran");
         t.signal(libc::SIGTERM);
         assert_eq!(t.ended().signal(), Some(libc::SIGTERM), "{:?}", t.shown());
-        assert!(t.shown().contains("told") && !t.shown().contains(prompt), "{:?}", t.shown());
-        assert!(!t.shown().contains(super::imp::RESET), "it put its own back: {:?}", t.shown());
+        assert!(
+            t.shown().contains("told") && !t.shown().contains(prompt),
+            "{:?}",
+            t.shown()
+        );
+        assert!(
+            !t.shown().contains(super::imp::RESET),
+            "it put its own back: {:?}",
+            t.shown()
+        );
 
         // A Ctrl-C meant for Claude Code is its alone.
         let mut t = start("echo claude ran; sleep 1; kill -INT $$; sleep 5");
         t.wait_for("claude ran");
         t.signal(libc::SIGINT);
         assert!(t.ended().success());
-        assert!(t.shown().contains("stopped=Some(Cancelled)"), "{:?}", t.shown());
+        assert!(
+            t.shown().contains("stopped=Some(Cancelled)"),
+            "{:?}",
+            t.shown()
+        );
     }
 }

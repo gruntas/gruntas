@@ -18,9 +18,9 @@
 #![allow(dead_code)]
 
 use super::{Ctx, auth, first_run, origin, plugins};
+use crate::output::Format;
 use crate::output::problem::Problem;
 use crate::output::ui::Glyph;
-use crate::output::Format;
 use gruntas_api::{CliAuthorization, Error, LoginAction, creds};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -199,7 +199,14 @@ struct Words {
 
 impl Words {
     fn new(note: Option<String>, label: &str, run: &str, agent: &str) -> Words {
-        Words { note, label: label.into(), run: run.into(), agent: agent.into(), also: None, quiet: false }
+        Words {
+            note,
+            label: label.into(),
+            run: run.into(),
+            agent: agent.into(),
+            also: None,
+            quiet: false,
+        }
     }
 
     /// The words as one sentence: the `--json` event's `human.say`, and the
@@ -215,19 +222,27 @@ impl Words {
             Some((label, command)) => format!("{}. {label}: {command}", said.trim_end_matches('.')),
             None => said,
         };
-        if said.ends_with('.') { said } else { format!("{said}.") }
+        if said.ends_with('.') {
+            said
+        } else {
+            format!("{said}.")
+        }
     }
 
     /// The lines a person reads, `agent` adding the agent's line.
     fn human(&self, colour: bool, agent: bool) -> Vec<String> {
-        use crate::output::ui::{hint_lines, Glyph};
+        use crate::output::ui::{Glyph, hint_lines};
         if self.quiet {
             return Vec::new();
         }
         if self.run.is_empty() {
             return vec![format!("{} {}", Glyph::Ok.paint(colour), self.label)];
         }
-        let mut lines: Vec<String> = self.note.iter().map(|n| format!("{} {n}", Glyph::Warn.paint(colour))).collect();
+        let mut lines: Vec<String> = self
+            .note
+            .iter()
+            .map(|n| format!("{} {n}", Glyph::Warn.paint(colour)))
+            .collect();
         lines.extend(hint_lines(colour, &self.label, &self.run));
         if let Some((label, command)) = &self.also {
             lines.push(format!("  {label}:"));
@@ -244,20 +259,49 @@ fn say(state: State) -> Words {
     const DONE: &str = "show the person this, then run the command once they say so";
     match state {
         State::Ready => Words::new(None, "This machine is set up", "", ""),
-        State::NeedsSignIn => Words::new(None, "Sign in to see these from every machine", "gruntas setup", DONE),
-        State::NeedsCode => Words::new(Some("This machine is not added to your others yet".into()), "To finish it", "gruntas setup", DONE),
+        State::NeedsSignIn => Words::new(
+            None,
+            "Sign in to see these from every machine",
+            "gruntas setup",
+            DONE,
+        ),
+        State::NeedsCode => Words::new(
+            Some("This machine is not added to your others yet".into()),
+            "To finish it",
+            "gruntas setup",
+            DONE,
+        ),
         // Two ways on, in 12 lines with what was found: what is wrong is
         // said in the label, and the other way in place of the agent's line.
         // A hostname that is no single safe word is no command to run.
         State::NeedsMachineOnline => {
             let host = super::machine::host_name();
-            let safe = (1..=40).contains(&host.len()) && host.starts_with(|c: char| c.is_ascii_alphanumeric()) && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            let safe = (1..=40).contains(&host.len())
+                && host.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
             Words {
-                also: safe.then(|| ("Or, on a machine that can reach this one".into(), format!("gruntas machines add {host}"))),
-                ..Words::new(None, "None of your machines is online. Wake one, then", "gruntas setup", "")
+                also: safe.then(|| {
+                    (
+                        "Or, on a machine that can reach this one".into(),
+                        format!("gruntas machines add {host}"),
+                    )
+                }),
+                ..Words::new(
+                    None,
+                    "None of your machines is online. Wake one, then",
+                    "gruntas setup",
+                    "",
+                )
             }
         }
-        State::Failed => Words::new(Some("Setup did not finish".into()), "To see why", "gruntas doctor", DONE),
+        State::Failed => Words::new(
+            Some("Setup did not finish".into()),
+            "To see why",
+            "gruntas doctor",
+            DONE,
+        ),
     }
 }
 
@@ -276,7 +320,8 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
             Some(code) => Some(code),
             None => {
                 // No fix of its own: the screen's one next action follows.
-                let e = Problem::new("bad_pairing_code", "That is not a code, nothing was sent").why("A code is 8 characters, like K7QF-9M3X, on one line");
+                let e = Problem::new("bad_pairing_code", "That is not a code, nothing was sent")
+                    .why("A code is 8 characters, like K7QF-9M3X, on one line");
                 return failed(ctx, State::NeedsCode, e.into());
             }
         }
@@ -296,7 +341,12 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
         Ok(OffTerminal::Showing(from)) => {
             let from = gruntas_client::board::sanitise(&from, 20);
             let label = format!("Pipe in the code '{from}' shows in its notification");
-            let words = Words::new(None, &label, "gruntas setup --code-stdin", "ask the person for the code, then pipe it to the command above");
+            let words = Words::new(
+                None,
+                &label,
+                "gruntas setup --code-stdin",
+                "ask the person for the code, then pipe it to the command above",
+            );
             (State::NeedsCode, Some(words))
         }
         Err(e) if e.code() == "already_joined" => {
@@ -307,12 +357,31 @@ fn join_off_terminal(ctx: &mut Ctx) -> (State, Option<Words>) {
         // A code spent or lapsed waits on the person for a new one: said in
         // setup's words, with no next action of its own, so the screen's
         // one `→` is setup's.
-        Err(e) if matches!(e.code().as_str(), "pairing_failed" | "no_pairing" | "pairing_gone" | "pairing_busy" | "bad_pairing_code") => {
+        Err(e)
+            if matches!(
+                e.code().as_str(),
+                "pairing_failed"
+                    | "no_pairing"
+                    | "pairing_gone"
+                    | "pairing_busy"
+                    | "bad_pairing_code"
+            ) =>
+        {
             let p = match e.code().as_str() {
-                "pairing_failed" => Problem::new("pairing_failed", "That code did not work, nothing was kept").why("A code works once, so the next one is new"),
-                "pairing_busy" => Problem::new("pairing_busy", "A join for your account is already under way").why("It ends within 10 minutes"),
-                "bad_pairing_code" => Problem::new("bad_pairing_code", "That is not a code, nothing was sent"),
-                code => Problem::new(code, "That code was used, or it lapsed").why("A code works once, for 10 minutes"),
+                "pairing_failed" => {
+                    Problem::new("pairing_failed", "That code did not work, nothing was kept")
+                        .why("A code works once, so the next one is new")
+                }
+                "pairing_busy" => Problem::new(
+                    "pairing_busy",
+                    "A join for your account is already under way",
+                )
+                .why("It ends within 10 minutes"),
+                "bad_pairing_code" => {
+                    Problem::new("bad_pairing_code", "That is not a code, nothing was sent")
+                }
+                code => Problem::new(code, "That code was used, or it lapsed")
+                    .why("A code works once, for 10 minutes"),
             };
             failed(ctx, State::NeedsCode, p.into())
         }
@@ -327,7 +396,13 @@ fn failed(ctx: &mut Ctx, state: State, e: Error) -> (State, Option<Words>) {
     let colour = crate::output::colour_for(ctx.io.err_tty, ctx.io.env);
     super::report(ctx.io, &e, Format::Human, ctx.f.quiet, colour, None);
     let fixed = Problem::from_error(&e).is_some_and(|p| p.fix_command().is_some());
-    (state, fixed.then(|| Words { quiet: true, ..say(state) }))
+    (
+        state,
+        fixed.then(|| Words {
+            quiet: true,
+            ..say(state)
+        }),
+    )
 }
 
 /// The longest any run off a terminal waits on a person (D10, D14).
@@ -369,7 +444,11 @@ pub(super) fn lines(ctx: &Ctx) -> Vec<String> {
     let mut found = harnesses(ctx);
     let mut lines = Vec::new();
     if let Some(last) = found.pop() {
-        let all = if found.is_empty() { last } else { format!("{} and {last}", found.join(", ")) };
+        let all = if found.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", found.join(", "))
+        };
         lines.push(format!("✓ {all} found"));
     }
     lines.push(say(state(ctx)).sentence());
@@ -435,8 +514,15 @@ fn found_step(ctx: &mut Ctx, person: bool) {
     }
     // Line 1 is the answer (CLI language D1): what was found, counted.
     let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let counted = format!("{} in {}", plural(f.sessions, "session", "sessions"), plural(f.projects, "project", "projects"));
-    let mut lines = vec![crate::output::ui::facts(ctx.colour, &["Found on this machine", counted.as_str()])];
+    let counted = format!(
+        "{} in {}",
+        plural(f.sessions, "session", "sessions"),
+        plural(f.projects, "project", "projects")
+    );
+    let mut lines = vec![crate::output::ui::facts(
+        ctx.colour,
+        &["Found on this machine", counted.as_str()],
+    )];
     for (h, signed_in) in &f.harnesses {
         let state = match (*signed_in, person || h == "pi") {
             (true, _) => "signed in".to_string(),
@@ -445,7 +531,12 @@ fn found_step(ctx: &mut Ctx, person: bool) {
         };
         lines.push(format!("  {:<12}{state}", harness_name(h)));
     }
-    let _ = writeln!(ctx.io.stdout, "{}{}", lines.join("\n"), if person { "\n" } else { "" });
+    let _ = writeln!(
+        ctx.io.stdout,
+        "{}{}",
+        lines.join("\n"),
+        if person { "\n" } else { "" }
+    );
     // Shown before anything calls the registry, and seen before it does.
     let _ = ctx.io.stdout.flush();
 }
@@ -521,7 +612,12 @@ fn answer(read: Result<Option<CliAuthorization>, Error>) -> Answer {
     match read {
         Ok(Some(granted)) => Answer::Approved(granted),
         Ok(None) => Answer::NotYet,
-        Err(e) if matches!(e.code().as_str(), "expired" | "authorization_expired") || e.status == 404 => Answer::Expired,
+        Err(e)
+            if matches!(e.code().as_str(), "expired" | "authorization_expired")
+                || e.status == 404 =>
+        {
+            Answer::Expired
+        }
         Err(e) => Answer::Refused(e),
     }
 }
@@ -539,7 +635,12 @@ fn checked(auth: &CliAuthorization, insecure: bool) -> Result<(), Error> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !code_ok || !auth.verification_url.chars().all(|c| c.is_ascii_graphic()) {
-        return Err(Problem::new("malformed_response", "gruntas got a sign-in link it will not show").why("GRUNTAS_API_URL may name the wrong server").into());
+        return Err(Problem::new(
+            "malformed_response",
+            "gruntas got a sign-in link it will not show",
+        )
+        .why("GRUNTAS_API_URL may name the wrong server")
+        .into());
     }
     Ok(())
 }
@@ -591,7 +692,13 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
         let auth = match resumed.take() {
             Some(a) => a,
             // Off a terminal, opening a link is held to a short limit too.
-            None => match auth::start_authorization_within(ctx, LoginAction::Login, (!person).then_some(OPEN_LIMIT)).and_then(|(_, a, _)| checked(&a, client.insecure()).map(|()| a)) {
+            None => match auth::start_authorization_within(
+                ctx,
+                LoginAction::Login,
+                (!person).then_some(OPEN_LIMIT),
+            )
+            .and_then(|(_, a, _)| checked(&a, client.insecure()).map(|()| a))
+            {
                 Ok(a) => a,
                 Err(e) => {
                     // Setup's closing words carry the next action.
@@ -609,7 +716,10 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
             ..Default::default()
         };
         if let Err(e) = save_pending(ctx, &pending) {
-            ctx.warn(&format!("Could not keep the sign-in link, the next run opens a new one: {}", e.fix()));
+            ctx.warn(&format!(
+                "Could not keep the sign-in link, the next run opens a new one: {}",
+                e.fix()
+            ));
         }
         // Confirmed since the last run: collected, not shown again.
         let early = if was_resumed {
@@ -617,7 +727,13 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
             let read = client
                 .keyless_within(left.clamp(Duration::from_millis(100), Duration::from_secs(5)))
                 .read_cli_authorization_once(&auth.slug);
-            match gruntas_api::login::LoginPoll::new(&auth, std::time::Instant::now(), jiff::Timestamp::now()).answer(read) {
+            match gruntas_api::login::LoginPoll::new(
+                &auth,
+                std::time::Instant::now(),
+                jiff::Timestamp::now(),
+            )
+            .answer(read)
+            {
                 Some(read) => answer(read.map(Some)),
                 None => Answer::NotYet,
             }
@@ -649,7 +765,11 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
             }
             Answer::NotYet => {
                 if person && ctx.format != Format::Json {
-                    let _ = writeln!(ctx.io.stdout, "{} Still waiting on the sign-in\n  To pick it up again:\n    gruntas setup", Glyph::Warn.paint(ctx.colour));
+                    let _ = writeln!(
+                        ctx.io.stdout,
+                        "{} Still waiting on the sign-in\n  To pick it up again:\n    gruntas setup",
+                        Glyph::Warn.paint(ctx.colour)
+                    );
                 }
                 return SignIn::Waiting;
             }
@@ -670,14 +790,23 @@ fn sign_in_step(ctx: &mut Ctx, person: bool) -> SignIn {
                     clear_pending(ctx);
                 }
                 if ctx.format != Format::Json {
-                    let _ = writeln!(ctx.io.stdout, "{} That link expired. For a new one:\n    gruntas setup", Glyph::Warn.paint(ctx.colour));
+                    let _ = writeln!(
+                        ctx.io.stdout,
+                        "{} That link expired. For a new one:\n    gruntas setup",
+                        Glyph::Warn.paint(ctx.colour)
+                    );
                 }
                 return SignIn::Said;
             }
             // Denied, or spent: let go; the next run asks again.
             Answer::Refused(e) => {
                 clear_pending(ctx);
-                first_run::warn_then(ctx, &format!("Could not sign in: {}", e.fix()), "To try again", "gruntas setup");
+                first_run::warn_then(
+                    ctx,
+                    &format!("Could not sign in: {}", e.fix()),
+                    "To try again",
+                    "gruntas setup",
+                );
                 return if waited { SignIn::Said } else { SignIn::Done };
             }
         }
@@ -711,14 +840,21 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
         let _ = ctx.io.stdout.flush();
         return;
     }
-    let opened = person && !ctx.f.no_browser && !auth::headless(ctx) && auth::open_browser(&link.url);
+    let opened =
+        person && !ctx.f.no_browser && !auth::headless(ctx) && auth::open_browser(&link.url);
     let colour = ctx.colour;
     let mut text = String::new();
     if expired {
-        text.push_str(&format!("{} That link expired. This one is new:\n", Glyph::Warn.paint(colour)));
+        text.push_str(&format!(
+            "{} That link expired. This one is new:\n",
+            Glyph::Warn.paint(colour)
+        ));
     }
     let arrow = crate::output::paint(colour, crate::output::BOLD, "→");
-    text.push_str(&format!("{arrow} Sign in to see these from every machine:\n    {}     (the page shows {})\n", link.url, link.code));
+    text.push_str(&format!(
+        "{arrow} Sign in to see these from every machine:\n    {}     (the page shows {})\n",
+        link.url, link.code
+    ));
     if person {
         let dot = crate::output::ui::dot(colour);
         text.push_str(&if opened {
@@ -737,8 +873,20 @@ fn show(ctx: &mut Ctx, auth: &CliAuthorization, person: bool, expired: bool) {
 /// one human step, shown as printed (the onboarding-link spec, D7).
 #[cfg(unix)]
 pub(super) fn link_event(ctx: &mut Ctx, link: &str, expires_at: &str) {
-    let say = format!("Add this machine to your gruntas. Open on a phone or browser you use gruntas on: {link}");
-    let e = Event::State { v: 1, state: State::NeedsSignIn, human: Human { say }, url: Some(link.into()), sign_in_code: None, expires_at: Some(expires_at.into()), next: Next { run: "gruntas setup".into() } };
+    let say = format!(
+        "Add this machine to your gruntas. Open on a phone or browser you use gruntas on: {link}"
+    );
+    let e = Event::State {
+        v: 1,
+        state: State::NeedsSignIn,
+        human: Human { say },
+        url: Some(link.into()),
+        sign_in_code: None,
+        expires_at: Some(expires_at.into()),
+        next: Next {
+            run: "gruntas setup".into(),
+        },
+    };
     emit(ctx, &e);
     let _ = ctx.io.stdout.flush();
 }
@@ -766,8 +914,18 @@ fn vendor_attention(ctx: &mut Ctx) {
         if signed_in {
             continue;
         }
-        let say = format!("{} isn't signed in here. Once, in a terminal on this machine: {h}", harness_name(&h));
-        emit(ctx, &Event::Attention { v: 1, item: format!("login:{h}"), human: Human { say } });
+        let say = format!(
+            "{} isn't signed in here. Once, in a terminal on this machine: {h}",
+            harness_name(&h)
+        );
+        emit(
+            ctx,
+            &Event::Attention {
+                v: 1,
+                item: format!("login:{h}"),
+                human: Human { say },
+            },
+        );
     }
 }
 
@@ -778,13 +936,26 @@ fn vendor_attention(ctx: &mut Ctx) {
 pub(super) fn server_event(ctx: &mut Ctx, outcome: super::server_on::Outcome, lines: &[String]) {
     use super::server_on::Outcome;
     // The words without their glyphs: JSON carries no screen.
-    let said = lines.iter().map(|l| l.trim().trim_start_matches(['✓', '✗', '!']).trim_start()).collect::<Vec<_>>().join(" ");
-    let step = |result, fix| Event::Step { v: 1, item: "server".into(), result, fix };
+    let said = lines
+        .iter()
+        .map(|l| l.trim().trim_start_matches(['✓', '✗', '!']).trim_start())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let step = |result, fix| Event::Step {
+        v: 1,
+        item: "server".into(),
+        result,
+        fix,
+    };
     let e = match outcome {
         Outcome::Started => step(StepResult::Created, None),
         Outcome::Running => step(StepResult::Unchanged, None),
         Outcome::Failed => step(StepResult::Failed, Some(said)),
-        Outcome::NotStarted => Event::Attention { v: 1, item: "server".into(), human: Human { say: said } },
+        Outcome::NotStarted => Event::Attention {
+            v: 1,
+            item: "server".into(),
+            human: Human { say: said },
+        },
     };
     emit(ctx, &e);
 }
@@ -798,7 +969,10 @@ fn steps(ctx: &mut Ctx, person: bool, link: bool) -> Result<(bool, SignIn), Erro
     found_step(ctx, person);
     if ctx.f.no_plugins {
         if ctx.format != Format::Json {
-            let _ = writeln!(ctx.io.stdout, "  plugins       none installed: --no-plugins\n");
+            let _ = writeln!(
+                ctx.io.stdout,
+                "  plugins       none installed: --no-plugins\n"
+            );
         }
     } else {
         add_plugins(ctx, person);
@@ -850,7 +1024,9 @@ pub(super) fn bare(ctx: &mut Ctx) -> Option<i32> {
         return None;
     }
     match steps(ctx, true, false) {
-        Ok((true, SignIn::Done | SignIn::Waiting | SignIn::Said | SignIn::Joined)) => first_run::mark_completed(ctx),
+        Ok((true, SignIn::Done | SignIn::Waiting | SignIn::Said | SignIn::Joined)) => {
+            first_run::mark_completed(ctx)
+        }
         Ok(_) => {}
         Err(e) => return Some(cancelled(ctx, &e)),
     }
@@ -866,10 +1042,20 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         [] => None,
         ["status"] => return status(ctx),
         ["remove"] if !ctx.f.dry_run && !ctx.f.no_plugins => return remove(ctx),
-        ["remove"] => Some(Problem::new("bad_flag", "gruntas setup remove takes neither --dry-run nor --no-plugins").fix("See what is there", "gruntas setup status")),
+        ["remove"] => Some(
+            Problem::new(
+                "bad_flag",
+                "gruntas setup remove takes neither --dry-run nor --no-plugins",
+            )
+            .fix("See what is there", "gruntas setup status"),
+        ),
         [extra, ..] => {
             let extra = gruntas_client::board::sanitise(extra, 40);
-            Some(Problem::new("bad_flag", format!("No setup command called {extra}")).why("Setup has status and remove").fix("See them", "gruntas help setup"))
+            Some(
+                Problem::new("bad_flag", format!("No setup command called {extra}"))
+                    .why("Setup has status and remove")
+                    .fix("See them", "gruntas help setup"),
+            )
         }
     };
     if let Some(problem) = refused {
@@ -881,7 +1067,8 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         return EXIT_FAILED;
     }
     // `--code-stdin` is for a code carried in, never a terminal's prompts.
-    let person = origin::of(ctx) == origin::Origin::Person && super::interactive(ctx) && !ctx.f.code_stdin;
+    let person =
+        origin::of(ctx) == origin::Origin::Person && super::interactive(ctx) && !ctx.f.code_stdin;
     let (ended, signed) = match steps(ctx, person, true) {
         Ok(steps) => steps,
         Err(e) => return cancelled(ctx, &e),
@@ -893,7 +1080,20 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         }
         if ctx.format == Format::Json {
             let words = say(State::Ready);
-            emit(ctx, &Event::State { v: 1, state: State::Ready, human: Human { say: words.sentence() }, url: None, sign_in_code: None, expires_at: None, next: Next { run: String::new() } });
+            emit(
+                ctx,
+                &Event::State {
+                    v: 1,
+                    state: State::Ready,
+                    human: Human {
+                        say: words.sentence(),
+                    },
+                    url: None,
+                    sign_in_code: None,
+                    expires_at: None,
+                    next: Next { run: String::new() },
+                },
+            );
         }
         return State::Ready.exit_code();
     }
@@ -922,16 +1122,25 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
         let e = Event::State {
             v: 1,
             state: now,
-            human: Human { say: words.sentence() },
+            human: Human {
+                say: words.sentence(),
+            },
             url: None,
             sign_in_code: None,
             expires_at: None,
-            next: Next { run: words.run.clone() },
+            next: Next {
+                run: words.run.clone(),
+            },
         };
         emit(ctx, &e);
     } else if now == State::Ready && person && ended {
         // At a terminal, setup ends on the same screen bare `gruntas` does.
-        let _ = writeln!(ctx.io.stdout, "{}\n\n{}", words.human(ctx.colour, false).join("\n"), first_run::end_screen(ctx).join("\n"));
+        let _ = writeln!(
+            ctx.io.stdout,
+            "{}\n\n{}",
+            words.human(ctx.colour, false).join("\n"),
+            first_run::end_screen(ctx).join("\n")
+        );
     } else {
         let lines = words.human(ctx.colour, !person);
         if !lines.is_empty() {
@@ -949,8 +1158,19 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> i32 {
 /// Either way from this release's own copy, which `add` puts in place first
 /// (R-AUP-16).
 fn add_plugins(ctx: &mut Ctx, person: bool) {
-    let outcomes = plugins::add(ctx, if person { &["pi"] } else { &["claude", "codex", "pi"] });
-    let offered = if person { plugins::install(ctx) } else { Vec::new() };
+    let outcomes = plugins::add(
+        ctx,
+        if person {
+            &["pi"]
+        } else {
+            &["claude", "codex", "pi"]
+        },
+    );
+    let offered = if person {
+        plugins::install(ctx)
+    } else {
+        Vec::new()
+    };
     for line in &offered {
         let _ = writeln!(ctx.io.stdout, "  {line}");
     }
@@ -958,9 +1178,26 @@ fn add_plugins(ctx: &mut Ctx, person: bool) {
         let h = o.harness;
         if ctx.format == Format::Json {
             let item = format!("plugin:{}", h.bin);
-            emit(ctx, &Event::Step { v: 1, item: item.clone(), result: o.result, fix: o.fix.clone() });
+            emit(
+                ctx,
+                &Event::Step {
+                    v: 1,
+                    item: item.clone(),
+                    result: o.result,
+                    fix: o.fix.clone(),
+                },
+            );
             if h.bin == "codex" && o.result == StepResult::Created {
-                emit(ctx, &Event::Attention { v: 1, item, human: Human { say: "approve the gruntas plugin once: type /hooks in Codex".into() } });
+                emit(
+                    ctx,
+                    &Event::Attention {
+                        v: 1,
+                        item,
+                        human: Human {
+                            say: "approve the gruntas plugin once: type /hooks in Codex".into(),
+                        },
+                    },
+                );
             }
         } else if o.result == StepResult::Failed {
             let _ = writeln!(ctx.io.stdout, "  {}", o.line);
@@ -991,11 +1228,16 @@ fn status(ctx: &mut Ctx) -> i32 {
             plugins::Standing::Current => ("current", ""),
             // It works, from GitHub or npm: setup moves it to the copy in
             // this release.
-            plugins::Standing::Remote => ("current", "gruntas setup moves it to this release's copy"),
+            plugins::Standing::Remote => {
+                ("current", "gruntas setup moves it to this release's copy")
+            }
             plugins::Standing::Missing if ctx.f.no_plugins => ("missing", "--no-plugins leaves it"),
             plugins::Standing::Missing => ("missing", "gruntas setup adds it"),
             // Not known to be there, so not current; and not guessed at.
-            plugins::Standing::Unknown => ("missing", "its plugin list could not be read, gruntas setup tries again"),
+            plugins::Standing::Unknown => (
+                "missing",
+                "its plugin list could not be read, gruntas setup tries again",
+            ),
         };
         ready &= state == "current";
         items.push((format!("plugin:{}", h.bin), h.name, state, fix));
@@ -1003,23 +1245,53 @@ fn status(ctx: &mut Ctx) -> i32 {
     #[cfg(unix)]
     {
         let platform = gruntas_harness::daemon::service::Platform::here();
-        let on = gruntas_harness::daemon::service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
+        let on =
+            gruntas_harness::daemon::service::path(platform, ctx.io.env).is_ok_and(|p| p.is_file());
         ready &= on;
-        items.push(("server".into(), "Server", if on { "current" } else { "missing" }, if on { "" } else { "gruntas server install starts it" }));
+        items.push((
+            "server".into(),
+            "Server",
+            if on { "current" } else { "missing" },
+            if on {
+                ""
+            } else {
+                "gruntas server install starts it"
+            },
+        ));
     }
     let signed_in = first_run::account(ctx).signed_in;
-    items.push(("account".into(), "Account", if signed_in { "current" } else { "missing" }, if signed_in { "" } else { "gruntas setup signs you in" }));
+    items.push((
+        "account".into(),
+        "Account",
+        if signed_in { "current" } else { "missing" },
+        if signed_in {
+            ""
+        } else {
+            "gruntas setup signs you in"
+        },
+    ));
     if ctx.format == Format::Json {
         let items: Vec<_> = items.iter().map(|(item, _, state, fix)| serde_json::json!({ "item": item, "state": state.replace(' ', "_"), "fix": (!fix.is_empty()).then_some(fix) })).collect();
         let said = serde_json::json!({ "v": 1, "event": "status", "dryRun": ctx.f.dry_run, "ready": ready, "items": items });
         let _ = writeln!(ctx.io.stdout, "{said}");
     } else {
         if ctx.f.dry_run {
-            let _ = writeln!(ctx.io.stdout, "Dry run: nothing was changed. gruntas setup would do what each line says in brackets.");
+            let _ = writeln!(
+                ctx.io.stdout,
+                "Dry run: nothing was changed. gruntas setup would do what each line says in brackets."
+            );
         }
         for (item, name, state, fix) in &items {
-            let label = if item.starts_with("plugin:") && *state != "not installed" { format!("plugin {state}") } else { state.to_string() };
-            let fix = if fix.is_empty() { String::new() } else { format!("   ({fix})") };
+            let label = if item.starts_with("plugin:") && *state != "not installed" {
+                format!("plugin {state}")
+            } else {
+                state.to_string()
+            };
+            let fix = if fix.is_empty() {
+                String::new()
+            } else {
+                format!("   ({fix})")
+            };
             let _ = writeln!(ctx.io.stdout, "{name:<13} {label}{fix}");
         }
     }
@@ -1041,7 +1313,10 @@ fn remove(ctx: &mut Ctx) -> i32 {
             }
             Err(e) => {
                 failed = true;
-                lines.push(format!("Couldn't remove the server: {}. Try: gruntas server uninstall", e.fix().trim_end_matches('.')));
+                lines.push(format!(
+                    "Couldn't remove the server: {}. Try: gruntas server uninstall",
+                    e.fix().trim_end_matches('.')
+                ));
             }
         }
     }
@@ -1050,7 +1325,8 @@ fn remove(ctx: &mut Ctx) -> i32 {
     }
     lines.push("Left alone: your account, keys, sessions and linger.".into());
     if ctx.format == Format::Json {
-        let said = serde_json::json!({ "v": 1, "event": "removed", "lines": lines, "failed": failed });
+        let said =
+            serde_json::json!({ "v": 1, "event": "removed", "lines": lines, "failed": failed });
         let _ = writeln!(ctx.io.stdout, "{said}");
     } else {
         for l in &lines {
@@ -1121,7 +1397,10 @@ mod tests {
             ("https://x/", ""),
             ("https://x/", &"A".repeat(33)),
         ] {
-            assert!(checked(&auth(url, code), false).is_err(), "{url:?} {code:?}");
+            assert!(
+                checked(&auth(url, code), false).is_err(),
+                "{url:?} {code:?}"
+            );
         }
     }
 

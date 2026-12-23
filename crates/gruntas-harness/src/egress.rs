@@ -40,7 +40,10 @@ const HEAD_WAIT: Duration = Duration::from_secs(30);
 pub fn start() -> io::Result<Egress> {
     let http = TcpListener::bind("127.0.0.1:0")?;
     let socks = TcpListener::bind("127.0.0.1:0")?;
-    let ports = Egress { http: http.local_addr()?.port(), socks: socks.local_addr()?.port() };
+    let ports = Egress {
+        http: http.local_addr()?.port(),
+        socks: socks.local_addr()?.port(),
+    };
     serve(http, "gruntas-egress-http", http_conn)?;
     serve(socks, "gruntas-egress-socks", socks_conn)?;
     Ok(ports)
@@ -52,7 +55,11 @@ pub fn start() -> io::Result<Egress> {
 /// thread and passes them on to the harness, and a signal sent to gruntas
 /// that reached one of these threads would end gruntas instead. A failed
 /// accept (descriptors run out) waits a moment rather than spin.
-fn serve(listener: TcpListener, name: &str, conn: fn(TcpStream) -> io::Result<()>) -> io::Result<()> {
+fn serve(
+    listener: TcpListener,
+    name: &str,
+    conn: fn(TcpStream) -> io::Result<()>,
+) -> io::Result<()> {
     thread::Builder::new().name(name.into()).spawn(move || {
         block_signals();
         for client in listener.incoming() {
@@ -122,7 +129,10 @@ fn head(c: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
             return Ok((String::from_utf8_lossy(&buf).into_owned(), rest));
         }
         if buf.len() > HEAD {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "request head too long"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request head too long",
+            ));
         }
         let n = c.read(&mut chunk)?;
         if n == 0 {
@@ -150,25 +160,51 @@ fn http_conn(mut c: TcpStream) -> io::Result<()> {
     let mut lines = head.split("\r\n");
     let first = lines.next().unwrap_or_default();
     let mut words = first.split(' ');
-    let (method, target, version) = (words.next().unwrap_or_default(), words.next().unwrap_or_default(), words.next().unwrap_or("HTTP/1.1"));
-    let refuse = |c: &mut TcpStream, code: &str| c.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+    let (method, target, version) = (
+        words.next().unwrap_or_default(),
+        words.next().unwrap_or_default(),
+        words.next().unwrap_or("HTTP/1.1"),
+    );
+    let refuse = |c: &mut TcpStream, code: &str| {
+        c.write_all(
+            format!("HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+    };
     if method.eq_ignore_ascii_case("CONNECT") {
-        let Some((host, port)) = host_port(target, 443) else { return refuse(&mut c, "400 Bad Request") };
-        let Ok(mut up) = dial(&host, port) else { return refuse(&mut c, "502 Bad Gateway") };
+        let Some((host, port)) = host_port(target, 443) else {
+            return refuse(&mut c, "400 Bad Request");
+        };
+        let Ok(mut up) = dial(&host, port) else {
+            return refuse(&mut c, "502 Bad Gateway");
+        };
         c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
         up.write_all(&rest)?;
         return splice(c, up);
     }
     // A plain request names its whole URL: sent on in origin form, one
     // request to the connection, without the proxy's own headers.
-    let Some(url) = target.strip_prefix("http://") else { return refuse(&mut c, "400 Bad Request") };
+    let Some(url) = target.strip_prefix("http://") else {
+        return refuse(&mut c, "400 Bad Request");
+    };
     let (authority, path) = url.find('/').map_or((url, "/"), |i| (&url[..i], &url[i..]));
-    let Some((host, port)) = host_port(authority, 80) else { return refuse(&mut c, "400 Bad Request") };
-    let Ok(mut up) = dial(&host, port) else { return refuse(&mut c, "502 Bad Gateway") };
+    let Some((host, port)) = host_port(authority, 80) else {
+        return refuse(&mut c, "400 Bad Request");
+    };
+    let Ok(mut up) = dial(&host, port) else {
+        return refuse(&mut c, "502 Bad Gateway");
+    };
     let mut out = format!("{method} {path} {version}\r\n");
     for line in lines.filter(|l| !l.is_empty()) {
-        let name = line.split(':').next().unwrap_or_default().trim().to_ascii_lowercase();
-        if !matches!(name.as_str(), "connection" | "proxy-connection" | "proxy-authorization" | "keep-alive") {
+        let name = line
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            name.as_str(),
+            "connection" | "proxy-connection" | "proxy-authorization" | "keep-alive"
+        ) {
             out.push_str(line);
             out.push_str("\r\n");
         }
@@ -220,7 +256,9 @@ fn socks_conn(mut c: TcpStream) -> io::Result<()> {
     if req[1] != 1 {
         return reply(&mut c, 7);
     }
-    let Ok(up) = dial(&host, u16::from_be_bytes(p)) else { return reply(&mut c, 5) };
+    let Ok(up) = dial(&host, u16::from_be_bytes(p)) else {
+        return reply(&mut c, 5);
+    };
     reply(&mut c, 0)?;
     c.set_read_timeout(None)?;
     splice(c, up)
@@ -263,7 +301,8 @@ mod tests {
         let e = start().unwrap();
         let dest = echo();
         let mut c = TcpStream::connect(("127.0.0.1", e.http)).unwrap();
-        c.write_all(format!("CONNECT 127.0.0.1:{dest} HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+        c.write_all(format!("CONNECT 127.0.0.1:{dest} HTTP/1.1\r\n\r\n").as_bytes())
+            .unwrap();
         read_to(&mut c, b"\r\n\r\n");
         // Its echo has come back through both of the tunnel's threads.
         c.write_all(b"x").unwrap();
@@ -271,25 +310,50 @@ mod tests {
         let mut masks = Vec::new();
         for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
             let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
-            let field = |k: &str| status.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim().to_string();
+            let field = |k: &str| {
+                status
+                    .lines()
+                    .find_map(|l| l.strip_prefix(k))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
             let mask = u64::from_str_radix(&field("SigBlk:"), 16).unwrap_or_default();
             masks.push((field("Name:"), mask));
         }
         // A connection's threads carry their listener's name on Linux.
-        let ours: Vec<_> = masks.iter().filter(|(n, _)| n.starts_with("gruntas-egress")).collect();
-        assert!(ours.len() >= 4, "the two listeners and the open tunnel's two: {masks:?}");
+        let ours: Vec<_> = masks
+            .iter()
+            .filter(|(n, _)| n.starts_with("gruntas-egress"))
+            .collect();
+        assert!(
+            ours.len() >= 4,
+            "the two listeners and the open tunnel's two: {masks:?}"
+        );
         for (name, mask) in ours {
             for sig in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
-                assert!(mask & (1 << (sig - 1)) != 0, "{name}: signal {sig} not blocked ({mask:x})");
+                assert!(
+                    mask & (1 << (sig - 1)) != 0,
+                    "{name}: signal {sig} not blocked ({mask:x})"
+                );
             }
-            assert!(mask & (1 << (libc::SIGSEGV - 1)) == 0, "{name}: a fault still ends it");
+            assert!(
+                mask & (1 << (libc::SIGSEGV - 1)) == 0,
+                "{name}: a fault still ends it"
+            );
         }
     }
 
     #[test]
     fn host_ports_read_as_written() {
-        assert_eq!(host_port("example.com:8443", 443), Some(("example.com".into(), 8443)));
-        assert_eq!(host_port("example.com", 80), Some(("example.com".into(), 80)));
+        assert_eq!(
+            host_port("example.com:8443", 443),
+            Some(("example.com".into(), 8443))
+        );
+        assert_eq!(
+            host_port("example.com", 80),
+            Some(("example.com".into(), 80))
+        );
         assert_eq!(host_port("[::1]:22", 443), Some(("::1".into(), 22)));
         assert_eq!(host_port("[::1]", 443), Some(("::1".into(), 443)));
         assert_eq!(host_port(":443", 443), None);
@@ -301,9 +365,20 @@ mod tests {
         let e = start().unwrap();
         let dest = echo();
         let mut c = TcpStream::connect(("127.0.0.1", e.http)).unwrap();
-        c.write_all(format!("CONNECT 127.0.0.1:{dest} HTTP/1.1\r\nHost: x\r\n\r\nearly").as_bytes()).unwrap();
-        assert!(String::from_utf8(read_to(&mut c, b"\r\n\r\n")).unwrap().starts_with("HTTP/1.1 200"));
-        assert_eq!(read_to(&mut c, b"early"), b"early", "what came with the head goes on");
+        c.write_all(
+            format!("CONNECT 127.0.0.1:{dest} HTTP/1.1\r\nHost: x\r\n\r\nearly").as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(read_to(&mut c, b"\r\n\r\n"))
+                .unwrap()
+                .starts_with("HTTP/1.1 200")
+        );
+        assert_eq!(
+            read_to(&mut c, b"early"),
+            b"early",
+            "what came with the head goes on"
+        );
         c.write_all(b"ping").unwrap();
         assert_eq!(read_to(&mut c, b"ping"), b"ping");
     }
@@ -315,7 +390,10 @@ mod tests {
         let mut c = TcpStream::connect(("127.0.0.1", e.http)).unwrap();
         c.write_all(format!("GET http://127.0.0.1:{dest}/a?b HTTP/1.1\r\nHost: 127.0.0.1\r\nProxy-Connection: keep-alive\r\n\r\n").as_bytes()).unwrap();
         let got = String::from_utf8(read_to(&mut c, b"\r\n\r\n")).unwrap();
-        assert_eq!(got, "GET /a?b HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        assert_eq!(
+            got,
+            "GET /a?b HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        );
     }
 
     #[test]
@@ -342,7 +420,8 @@ mod tests {
         c.read_exact(&mut m).unwrap();
         assert_eq!(m, [5, 0xff], "only no authentication");
         let mut c = TcpStream::connect(("127.0.0.1", e.socks)).unwrap();
-        c.write_all(&[5, 1, 0, 5, 2, 0, 1, 127, 0, 0, 1, 0, 80]).unwrap();
+        c.write_all(&[5, 1, 0, 5, 2, 0, 1, 127, 0, 0, 1, 0, 80])
+            .unwrap();
         let mut r = [0u8; 12];
         c.read_exact(&mut r[..2]).unwrap();
         c.read_exact(&mut r[2..]).unwrap();

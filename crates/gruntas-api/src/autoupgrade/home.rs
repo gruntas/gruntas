@@ -49,7 +49,10 @@ pub fn path(home: &Path) -> PathBuf {
 /// The record at `path`: empty when there is none or it does not read, as
 /// the notice has always taken it.
 pub fn read(path: &Path) -> HomeState {
-    std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    std::fs::read(path)
+        .ok()
+        .and_then(|d| serde_json::from_slice(&d).ok())
+        .unwrap_or_default()
 }
 
 /// The record at `path` changed by `edit`, read again just before, and
@@ -61,9 +64,11 @@ pub fn update(path: &Path, edit: impl FnOnce(&mut HomeState)) -> Result<(), Stri
     let dir = path.parent().unwrap_or(Path::new("."));
     let io = |e: std::io::Error| format!("{} could not be written: {e}", path.display());
     std::fs::create_dir_all(dir).map_err(io)?;
-    let (mut f, tmp) = crate::tempfile::create_file(dir, ".update-check-", ".json", 0o600).map_err(io)?;
+    let (mut f, tmp) =
+        crate::tempfile::create_file(dir, ".update-check-", ".json", 0o600).map_err(io)?;
     let data = serde_json::to_vec(&state).map_err(|e| e.to_string())?;
-    let written = std::io::Write::write_all(&mut f, &data).and_then(|()| std::fs::rename(&tmp, path));
+    let written =
+        std::io::Write::write_all(&mut f, &data).and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -83,14 +88,25 @@ mod tests {
         assert_eq!(read(&file), HomeState::default());
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, json!({"latest": "2026.12.12", "checked_at": "2026-12-12T01:00:00Z", "shown": {"line": "2026.12"}}).to_string()).unwrap();
-        update(&file, |s| s.pending_since = Some("2026-12-12T02:00:00Z".into())).unwrap();
+        update(&file, |s| {
+            s.pending_since = Some("2026-12-12T02:00:00Z".into())
+        })
+        .unwrap();
         let s = read(&file);
         assert_eq!(s.checked(), Some("2026-12-12T01:00:00Z".parse().unwrap()));
         assert_eq!(s.pending(), Some("2026-12-12T02:00:00Z".parse().unwrap()));
         let raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!((raw["latest"].clone(), raw["shown"]["line"].clone()), (json!("2026.12.12"), json!("2026.12")));
+        assert_eq!(
+            (raw["latest"].clone(), raw["shown"]["line"].clone()),
+            (json!("2026.12.12"), json!("2026.12"))
+        );
         update(&file, |s| s.pending_since = None).unwrap();
-        assert!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap().get("pending_since").is_none());
+        assert!(
+            serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap())
+                .unwrap()
+                .get("pending_since")
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

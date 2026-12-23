@@ -50,7 +50,11 @@ impl ParseError {
 /// Parses the first value in `src` and ignores whatever follows it, as
 /// `json.Decoder.Decode` does.
 pub fn parse_first(src: &[u8]) -> Result<Value, ParseError> {
-    let mut p = Parser { src, pos: 0, depth: 0 };
+    let mut p = Parser {
+        src,
+        pos: 0,
+        depth: 0,
+    };
     p.ws();
     if p.pos == src.len() {
         return Err(ParseError::Empty);
@@ -103,7 +107,10 @@ impl Parser<'_> {
         }
     }
 
-    fn nested(&mut self, f: fn(&mut Self) -> Result<Value, ParseError>) -> Result<Value, ParseError> {
+    fn nested(
+        &mut self,
+        f: fn(&mut Self) -> Result<Value, ParseError>,
+    ) -> Result<Value, ParseError> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(ParseError::Syntax);
@@ -134,7 +141,11 @@ impl Parser<'_> {
             self.ws();
             let start = self.pos;
             let value = self.value()?;
-            members.push(Member { key, value, raw: start..self.pos });
+            members.push(Member {
+                key,
+                value,
+                raw: start..self.pos,
+            });
             self.ws();
             match self.next()? {
                 b',' => continue,
@@ -208,13 +219,17 @@ impl Parser<'_> {
             }
             self.digits()?;
         }
-        Ok(Value::Num(String::from_utf8_lossy(&self.src[start..self.pos]).into_owned()))
+        Ok(Value::Num(
+            String::from_utf8_lossy(&self.src[start..self.pos]).into_owned(),
+        ))
     }
 
     fn hex4(&mut self) -> Result<u32, ParseError> {
         let mut n = 0;
         for _ in 0..4 {
-            let d = (self.next()? as char).to_digit(16).ok_or(ParseError::Syntax)?;
+            let d = (self.next()? as char)
+                .to_digit(16)
+                .ok_or(ParseError::Syntax)?;
             n = n * 16 + d;
         }
         Ok(n)
@@ -256,7 +271,9 @@ impl Parser<'_> {
             self.pos += 2;
             let lo = self.hex4()?;
             if (0xDC00..0xE000).contains(&lo) {
-                return Ok(char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)).unwrap());
+                return Ok(
+                    char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)).unwrap(),
+                );
             }
             self.pos = save;
         }
@@ -276,9 +293,18 @@ pub struct Fields<'a> {
 impl Value {
     pub fn fields(&self) -> Fields<'_> {
         match self {
-            Value::Obj(m) => Fields { members: m.iter().collect(), mismatched: false },
-            Value::Null => Fields { members: vec![], mismatched: false },
-            _ => Fields { members: vec![], mismatched: true },
+            Value::Obj(m) => Fields {
+                members: m.iter().collect(),
+                mismatched: false,
+            },
+            Value::Null => Fields {
+                members: vec![],
+                mismatched: false,
+            },
+            _ => Fields {
+                members: vec![],
+                mismatched: true,
+            },
         }
     }
 
@@ -294,7 +320,10 @@ impl Value {
 impl<'a> Fields<'a> {
     fn named(&self, name: &str) -> impl Iterator<Item = &'a Member> + '_ {
         let name = name.to_owned();
-        self.members.iter().copied().filter(move |m| m.key.eq_ignore_ascii_case(&name))
+        self.members
+            .iter()
+            .copied()
+            .filter(move |m| m.key.eq_ignore_ascii_case(&name))
     }
 
     pub fn string(&mut self, name: &str) -> String {
@@ -330,7 +359,10 @@ impl<'a> Fields<'a> {
 
     /// The last value sent under `name`, None when absent or null.
     pub fn get_value(&self, name: &str) -> Option<&Value> {
-        self.named(name).last().map(|m| &m.value).filter(|v| !matches!(v, Value::Null))
+        self.named(name)
+            .last()
+            .map(|m| &m.value)
+            .filter(|v| !matches!(v, Value::Null))
     }
 
     /// A `json.RawMessage` field: the last member's bytes, whatever they hold.
@@ -340,7 +372,10 @@ impl<'a> Fields<'a> {
 
     /// A nested struct field, merged across duplicates as Go merges them.
     pub fn nested(&mut self, name: &str) -> Fields<'a> {
-        let mut out = Fields { members: vec![], mismatched: false };
+        let mut out = Fields {
+            members: vec![],
+            mismatched: false,
+        };
         let mut bad = false;
         for m in self.named(name) {
             match &m.value {
@@ -361,9 +396,11 @@ mod tests {
     #[test]
     fn errors_are_told_apart_the_way_go_tells_them() {
         assert_eq!(parse_first(b"  ").unwrap_err(), ParseError::Empty);
-        assert_eq!(parse_first(br#"{"artifact": "#).unwrap_err(), ParseError::Truncated);
+        assert_eq!(
+            parse_first(br#"{"artifact": "#).unwrap_err(),
+            ParseError::Truncated
+        );
         assert_eq!(parse_first(b"{not json").unwrap_err(), ParseError::Syntax);
         assert!(parse_first(br#"{"a":1} trailing"#).is_ok());
     }
-
 }

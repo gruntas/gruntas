@@ -4,20 +4,27 @@
 mod common;
 
 use common::*;
-use jiff::SignedDuration;
 use gruntas_devregistry::{EPHEMERAL_LIFETIME, UPLOAD_URL_LIFETIME};
+use jiff::SignedDuration;
 use serde_json::{Value, json};
 
 const MINUTE: SignedDuration = SignedDuration::from_mins(1);
 
 fn testdata(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/testdata/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!(
+        "{}/tests/testdata/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 /// Declares, uploads with the handed-back headers, and finalizes.
 fn measured(s: &Server, name: &str, content_type: &str, body: &[u8]) -> Value {
     let payload = declare_typed(s, TEST_KEY, name, content_type, body.len());
-    assert!(payload["width"].is_null(), "measured before storage confirmed the bytes");
+    assert!(
+        payload["width"].is_null(),
+        "measured before storage confirmed the bytes"
+    );
     assert_eq!(put_signed(&payload, body), 200);
     let r = finalize(s, TEST_KEY, &payload);
     assert_eq!(r.status, 200, "finalize = {}", r.text());
@@ -29,7 +36,10 @@ fn measured(s: &Server, name: &str, content_type: &str, body: &[u8]) -> Value {
 fn finalize_measures_an_image_and_serves_its_size() {
     let s = Server::new();
     let ready = measured(&s, "shot.png", "image/png", &png_bytes(320, 200));
-    assert_eq!((ready["width"].as_i64(), ready["height"].as_i64()), (Some(320), Some(200)));
+    assert_eq!(
+        (ready["width"].as_i64(), ready["height"].as_i64()),
+        (Some(320), Some(200))
+    );
 }
 
 /// Real files, one per encoding a WebP can hold, all 40x24.
@@ -38,7 +48,11 @@ fn finalize_measures_every_webp_encoding() {
     for name in ["tiny-vp8.webp", "tiny-vp8l.webp", "tiny-vp8x.webp"] {
         let s = Server::new();
         let ready = measured(&s, name, "image/webp", &testdata(name));
-        assert_eq!((ready["width"].as_i64(), ready["height"].as_i64()), (Some(40), Some(24)), "{name}");
+        assert_eq!(
+            (ready["width"].as_i64(), ready["height"].as_i64()),
+            (Some(40), Some(24)),
+            "{name}"
+        );
     }
 }
 
@@ -65,11 +79,20 @@ fn finalize_measures_an_svg_only_when_it_states_a_fixed_size() {
 #[test]
 fn an_artifact_with_nothing_to_measure_sends_null_dimensions() {
     let s = Server::new();
-    for (name, ct, body) in [("notes.txt", "text/plain", "the bytes"), ("shot.png", "image/png", "not an image")] {
+    for (name, ct, body) in [
+        ("notes.txt", "text/plain", "the bytes"),
+        ("shot.png", "image/png", "not an image"),
+    ] {
         let ready = measured(&s, name, ct, body.as_bytes());
-        assert_eq!(ready["state"], "ready", "a measurement must never fail a push");
+        assert_eq!(
+            ready["state"], "ready",
+            "a measurement must never fail a push"
+        );
         let o = ready.as_object().unwrap();
-        assert!(o.contains_key("width") && ready["width"].is_null() && ready["height"].is_null(), "{ready}");
+        assert!(
+            o.contains_key("width") && ready["width"].is_null() && ready["height"].is_null(),
+            "{ready}"
+        );
     }
 }
 
@@ -92,8 +115,14 @@ fn ephemeral_expiry_answers_gone_everywhere() {
     assert_eq!((r.status, r.code().as_str()), (410, "expired"));
     let r = presign(&s, "", slug, token);
     assert_eq!((r.status, r.code().as_str()), (410, "expired"));
-    assert_eq!(request("GET", str_of(&payload, "file_url"), "", "", "").status, 404);
-    assert_eq!(request("GET", str_of(&payload, "url"), "", "", "").status, 410);
+    assert_eq!(
+        request("GET", str_of(&payload, "file_url"), "", "", "").status,
+        404
+    );
+    assert_eq!(
+        request("GET", str_of(&payload, "url"), "", "", "").status,
+        410
+    );
 }
 
 #[test]
@@ -102,9 +131,16 @@ fn a_claim_just_before_expiry_still_succeeds_and_a_paid_one_keeps() {
     let payload = declare(&s, "", "a.txt", "the bytes");
     let slug = str_of(&payload, "slug");
     s.advance(EPHEMERAL_LIFETIME - MINUTE);
-    assert_eq!(claim(&s, TEST_KEY, slug, str_of(&payload, "claim_token")).status, 200);
+    assert_eq!(
+        claim(&s, TEST_KEY, slug, str_of(&payload, "claim_token")).status,
+        200
+    );
     s.advance(SignedDuration::from_hours(48));
-    assert_eq!(show(&s, TEST_KEY, slug).status, 200, "claimed artifact expired anyway");
+    assert_eq!(
+        show(&s, TEST_KEY, slug).status,
+        200,
+        "claimed artifact expired anyway"
+    );
 }
 
 /// Claiming into a free workspace restamps the expiry rather than lifting it:
@@ -117,7 +153,10 @@ fn a_claim_into_a_free_workspace_restamps_the_expiry() {
     s.advance(EPHEMERAL_LIFETIME - MINUTE);
     let r = claim(&s, "krowk_sk_free", slug, str_of(&payload, "claim_token"));
     assert_eq!(r.status, 200);
-    assert!(!r.json()["expires_at"].is_null(), "claim into free lifted the expiry");
+    assert!(
+        !r.json()["expires_at"].is_null(),
+        "claim into free lifted the expiry"
+    );
     s.advance(SignedDuration::from_hours(1));
     assert_eq!(show(&s, "krowk_sk_free", slug).status, 200);
     s.advance(EPHEMERAL_LIFETIME);
@@ -130,7 +169,10 @@ fn a_claim_into_a_free_workspace_restamps_the_expiry() {
 fn a_keyed_upload_expires_only_on_a_free_plan() {
     let s = Server::new();
     let free = declare(&s, "krowk_sk_free", "a.txt", "the bytes");
-    assert!(!free["expires_at"].is_null() && free.get("claim_token").is_none(), "{free}");
+    assert!(
+        !free["expires_at"].is_null() && free.get("claim_token").is_none(),
+        "{free}"
+    );
     let paid = declare(&s, TEST_KEY, "a.txt", "the bytes");
     assert!(paid["expires_at"].is_null(), "{paid}");
     s.advance(EPHEMERAL_LIFETIME + MINUTE);
@@ -148,7 +190,11 @@ fn a_represign_recovers_a_lapsed_upload() {
     s.advance(UPLOAD_URL_LIFETIME + MINUTE);
     let late = request("PUT", &upload_url(&declared), "", "text/plain", "the bytes");
     assert_eq!(late.status, 403);
-    assert!(late.text().contains("<Code>AccessDenied</Code>"), "{}", late.text());
+    assert!(
+        late.text().contains("<Code>AccessDenied</Code>"),
+        "{}",
+        late.text()
+    );
 
     let r = presign(&s, TEST_KEY, slug, "");
     assert_eq!(r.status, 200, "{}", r.text());
@@ -171,13 +217,20 @@ fn represigning_a_keyless_artifact_needs_its_claim_token() {
     assert_eq!((r.status, r.code().as_str()), (400, "parameter_missing"));
     let r = presign(&s, "", slug, "krowk_claim_garbage");
     assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
-    assert_eq!(presign(&s, TEST_KEY, slug, "").status, 404, "an unrelated key is no authority");
+    assert_eq!(
+        presign(&s, TEST_KEY, slug, "").status,
+        404,
+        "an unrelated key is no authority"
+    );
 
     let r = presign(&s, "", slug, token);
     assert_eq!(r.status, 200);
     let fresh = r.json();
     assert_ne!(upload_url(&fresh), upload_url(&declared));
-    assert!(fresh.get("claim_token").is_none(), "the represign re-issued the claim token");
+    assert!(
+        fresh.get("claim_token").is_none(),
+        "the represign re-issued the claim token"
+    );
 }
 
 #[test]
@@ -194,7 +247,13 @@ fn represigning_a_finalized_artifact_is_refused() {
 fn the_upload_token_is_bound_to_the_key() {
     let s = Server::new();
     let payload = declare(&s, "", "f.txt", "the bytes");
-    assert_eq!(put(&upload_url(&payload).replacen("/f.txt", "/other.png", 1), "the bytes"), 403);
+    assert_eq!(
+        put(
+            &upload_url(&payload).replacen("/f.txt", "/other.png", 1),
+            "the bytes"
+        ),
+        403
+    );
     assert_eq!(finalize(&s, "", &payload).status, 409);
     assert_eq!(put(&upload_url(&payload), "the bytes"), 200);
 }
@@ -208,32 +267,74 @@ fn an_upload_is_held_to_its_headers_length_and_digest() {
     let sum = "2a3d5f42bfa23d6a5c5ea2e2a1f2b91e37e4fc2d1f0d4d0ee26e3a7d50fb93a2";
     let declare_sum = |checksum: &str| {
         let d = json!({"artifact": {"filename": "a.txt", "content_type": "text/plain", "byte_size": body.len(), "checksum": checksum}});
-        let r = request("POST", &s.at("/v1/artifacts"), "", "application/json", &d.to_string());
+        let r = request(
+            "POST",
+            &s.at("/v1/artifacts"),
+            "",
+            "application/json",
+            &d.to_string(),
+        );
         assert_eq!(r.status, 201);
         r.json()
     };
     let right = sha256(body);
     let payload = declare_sum(&right);
-    let header = payload["upload"]["headers"]["x-amz-checksum-sha256"].as_str().unwrap().to_owned();
+    let header = payload["upload"]["headers"]["x-amz-checksum-sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(header.len(), 44, "{header}");
     let url = upload_url(&payload);
-    let r = send("PUT", &url, &[("Content-Type", "text/plain")], body.as_bytes());
-    assert_eq!((r.status, r.header("Content-Type")), (403, Some("application/xml")));
-    let signed = [("Content-Type", "text/plain"), ("x-amz-checksum-sha256", header.as_str())];
+    let r = send(
+        "PUT",
+        &url,
+        &[("Content-Type", "text/plain")],
+        body.as_bytes(),
+    );
+    assert_eq!(
+        (r.status, r.header("Content-Type")),
+        (403, Some("application/xml"))
+    );
+    let signed = [
+        ("Content-Type", "text/plain"),
+        ("x-amz-checksum-sha256", header.as_str()),
+    ];
     let r = send("PUT", &url, &signed, b"the byte");
-    assert!(r.status == 400 && r.text().contains("IncorrectContentLength"), "{}", r.text());
+    assert!(
+        r.status == 400 && r.text().contains("IncorrectContentLength"),
+        "{}",
+        r.text()
+    );
     assert_eq!(send("PUT", &url, &signed, body.as_bytes()).status, 200);
 
     // A digest that matches no bytes is refused at the edge.
     let wrong = declare_sum(sum);
-    let header = wrong["upload"]["headers"]["x-amz-checksum-sha256"].as_str().unwrap().to_owned();
-    let r = send("PUT", &upload_url(&wrong), &[("Content-Type", "text/plain"), ("x-amz-checksum-sha256", &header)], body.as_bytes());
-    assert!(r.status == 400 && r.text().contains("BadDigest"), "{}", r.text());
+    let header = wrong["upload"]["headers"]["x-amz-checksum-sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = send(
+        "PUT",
+        &upload_url(&wrong),
+        &[
+            ("Content-Type", "text/plain"),
+            ("x-amz-checksum-sha256", &header),
+        ],
+        body.as_bytes(),
+    );
+    assert!(
+        r.status == 400 && r.text().contains("BadDigest"),
+        "{}",
+        r.text()
+    );
 }
 
 fn sha256(s: &str) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(s).iter().map(|b| format!("{b:02x}")).collect()
+    sha2::Sha256::digest(s)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Finalizing is idempotent: the second is the same success, not a transition.

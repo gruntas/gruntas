@@ -1,22 +1,27 @@
 //! `config` and `workspaces`: which workspace a command lands in, and the
 //! stored keys it could land in.
 
-use super::{interactive, Ctx};
+use super::{Ctx, interactive};
 use crate::config;
 use crate::output::workspace::{self as render, ConfigView, Workspaces};
 use crate::output::{self, problem::Problem};
 #[cfg(feature = "harness")]
 use gruntas_api::autoupgrade;
 use gruntas_api::creds::{self, WorkspaceKey};
-use gruntas_api::{fail, Error};
+use gruntas_api::{Error, fail};
 
 /// Which workspace this command was pointed at, and by whom. Empty means
 /// nothing asked — "use the stored default", which only the credential store
 /// can resolve. A config file that cannot be read is a refusal: somebody wrote
 /// it meaning to steer uploads.
 pub(crate) fn resolve_workspace(ctx: &Ctx) -> Result<(String, String), Error> {
-    let cfg = config::load("", ctx.io.env, &ctx.f.workspace)
-        .map_err(|e| Error::from(Problem::new("bad_config", output::fix::capitalised(&e.to_string())).why("Fix the file or remove it").fix("See every layer", "gruntas config show")))?;
+    let cfg = config::load("", ctx.io.env, &ctx.f.workspace).map_err(|e| {
+        Error::from(
+            Problem::new("bad_config", output::fix::capitalised(&e.to_string()))
+                .why("Fix the file or remove it")
+                .fix("See every layer", "gruntas config show"),
+        )
+    })?;
     let source = cfg.sources.get("workspace").cloned().unwrap_or_default();
     Ok((cfg.workspace, source))
 }
@@ -24,12 +29,18 @@ pub(crate) fn resolve_workspace(ctx: &Ctx) -> Result<(String, String), Error> {
 pub(crate) fn workspaces_list(ctx: &mut Ctx) -> Result<(), Error> {
     let (ws, source) = resolve_workspace(ctx)?;
     let stored = creds::stored_workspaces();
-    let mut view = Workspaces { resolved: ws.clone(), source, shadowed: !ctx.env("GRUNTAS_TOKEN").is_empty(), ..Workspaces::default() };
+    let mut view = Workspaces {
+        resolved: ws.clone(),
+        source,
+        shadowed: !ctx.env("GRUNTAS_TOKEN").is_empty(),
+        ..Workspaces::default()
+    };
     if let Some(k) = stored.iter().find(|k| k.default).filter(|_| ws.is_empty()) {
         view.resolved = k.name.clone();
         view.source = "stored default".into();
     }
-    if !view.resolved.is_empty() && !view.shadowed && creds::resolve_token(ctx.io.env, &ws).is_err() {
+    if !view.resolved.is_empty() && !view.shadowed && creds::resolve_token(ctx.io.env, &ws).is_err()
+    {
         view.key_missing = true;
     }
     view.stored = stored;
@@ -39,14 +50,19 @@ pub(crate) fn workspaces_list(ctx: &mut Ctx) -> Result<(), Error> {
 
 pub(crate) fn workspaces_use(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if creds::stored_workspaces().is_empty() {
-        return Err(crate::output::errors::not_signed_in("No keys are stored to choose between"));
+        return Err(crate::output::errors::not_signed_in(
+            "No keys are stored to choose between",
+        ));
     }
     let name = match args.first() {
         Some(name) => name.clone(),
         None => ask_for_workspace(
             ctx,
             "Which workspace should be the default?",
-            Problem::new("no_workspace", "Pass the workspace").why("gruntas workspaces lists them").fix("Like this", "gruntas workspaces use <name>").into(),
+            Problem::new("no_workspace", "Pass the workspace")
+                .why("gruntas workspaces lists them")
+                .fix("Like this", "gruntas workspaces use <name>")
+                .into(),
         )?,
     };
     let path = creds::set_default_workspace(&name).map_err(|e| fail("unknown_workspace", e))?;
@@ -60,7 +76,9 @@ pub(crate) fn config_show(ctx: &mut Ctx) -> Result<(), Error> {
         workspace: cfg.workspace,
         sources: cfg.sources,
         global_path: config::global_text(),
-        repo_path: config::repo_path("").map(|p| p.display().to_string()).unwrap_or_default(),
+        repo_path: config::repo_path("")
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
     };
     let rendered = render::config_show(&view, ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
@@ -74,19 +92,37 @@ pub(crate) fn config_set(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             .into()
     };
     #[cfg(feature = "harness")]
-    if let Some(key) = args.first().filter(|k| config::GLOBAL_ONLY.contains(&k.as_str())) {
+    if let Some(key) = args
+        .first()
+        .filter(|k| config::GLOBAL_ONLY.contains(&k.as_str()))
+    {
         return config_set_global(ctx, key, args.get(1).map(String::as_str));
     }
     let (key, value) = match args {
         [] => return Err(missing()),
         [key] if key != "workspace" => return Err(missing()),
-        [key] => (key.clone(), ask_for_workspace(ctx, "Which workspace should this pin?", missing())?),
+        [key] => (
+            key.clone(),
+            ask_for_workspace(ctx, "Which workspace should this pin?", missing())?,
+        ),
         [key, value, ..] => (key.clone(), value.clone()),
     };
     config::known(&key).map_err(|e| fail("unknown_config_key", e))?;
     let path = config_file(ctx)?;
-    config::set(&path, &key, &value).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote(&key, &value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    config::set(&path, &key, &value).map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        &key,
+        &value,
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -106,7 +142,10 @@ const HARNESS_KEY: &str = "harness";
 /// runs in needs a unix socket this platform's build does not have yet.
 #[cfg(all(feature = "harness", not(unix)))]
 fn harness_unsupported() -> Error {
-    fail("not_supported", "the harness setting chooses where a session started from a sentence runs, in the host daemon, which needs a unix socket this platform's build does not have yet")
+    fail(
+        "not_supported",
+        "the harness setting chooses where a session started from a sentence runs, in the host daemon, which needs a unix socket this platform's build does not have yet",
+    )
 }
 
 /// `config set defaultMode|rollover|steer|decide`: always the global config, as the
@@ -136,12 +175,23 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
         return config_set_auto_upgrade(ctx, key, value);
     }
-    let valid = if key == "rollover" { Rollover::NAMES.join("|") } else { settings::DEFAULT_MODES.map(|m| m.name()).join("|") };
+    let valid = if key == "rollover" {
+        Rollover::NAMES.join("|")
+    } else {
+        settings::DEFAULT_MODES.map(|m| m.name()).join("|")
+    };
     let Some(value) = value else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set {key} <{valid}>")).into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix("Like this", format!("gruntas config set {key} <{valid}>"))
+            .into());
     };
     let path = config::global_path()?;
-    let write_failed = |e: String| fail("config_unwritable", format!("could not write {}: {e}", path.display()));
+    let write_failed = |e: String| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    };
     let value = if key == "rollover" {
         let r = Rollover::parse(value).map_err(|e| fail("bad_config_value", e))?;
         if r == Rollover::Auto {
@@ -154,7 +204,14 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
         settings::set_default_mode(&path, m).map_err(write_failed)?;
         m.name()
     };
-    let rendered = render::config_wrote(key, value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    let rendered = render::config_wrote(
+        key,
+        value,
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -165,17 +222,39 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
 #[cfg(feature = "harness")]
 fn config_set_auto_upgrade(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(), Error> {
     let Some(value) = value else {
-        let valid = if key == autoupgrade::MODE_KEY { autoupgrade::Mode::NAMES.join("|") } else { "HH:MM-HH:MM".into() };
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set {key} <{valid}>")).into());
+        let valid = if key == autoupgrade::MODE_KEY {
+            autoupgrade::Mode::NAMES.join("|")
+        } else {
+            "HH:MM-HH:MM".into()
+        };
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix("Like this", format!("gruntas config set {key} <{valid}>"))
+            .into());
     };
-    let value = if key == autoupgrade::MODE_KEY { autoupgrade::Mode::parse(value).map(|m| m.name().to_string()) } else { autoupgrade::Window::parse(value).map(|w| w.to_string()) };
+    let value = if key == autoupgrade::MODE_KEY {
+        autoupgrade::Mode::parse(value).map(|m| m.name().to_string())
+    } else {
+        autoupgrade::Window::parse(value).map(|w| w.to_string())
+    };
     let value = value.map_err(|e| fail("bad_config_value", e))?;
     let path = config::global_path()?;
     config::edit(&path, |raw| {
         raw.insert(key.into(), serde_json::Value::String(value.clone()));
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote(key, &value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        key,
+        &value,
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -187,18 +266,42 @@ fn config_set_auto_upgrade(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Res
 fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
     use gruntas_harness::start_settings::{self, Dial};
     let Some(value) = value else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set start <{}>", Dial::NAMES.join("|"))).into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix(
+                "Like this",
+                format!("gruntas config set start <{}>", Dial::NAMES.join("|")),
+            )
+            .into());
     };
     let dial = Dial::parse(value).map_err(|e| fail("bad_config_value", e))?;
     let person = super::origin::of(ctx) == super::origin::Origin::Person;
-    let at = gruntas_client::add_machine::AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
+    let at = gruntas_client::add_machine::AtTerminal::confirm(
+        ctx.io.stdin_tty,
+        ctx.io.err_tty,
+        !ctx.env("CI").is_empty(),
+    )
+    .filter(|_| person);
     if dial == Dial::Go && at.is_none() {
-        return Err(Problem::new("needs_a_person", "Go ahead is set at a terminal only").fix("In a terminal, run", "gruntas config set start go").into());
+        return Err(
+            Problem::new("needs_a_person", "Go ahead is set at a terminal only")
+                .fix("In a terminal, run", "gruntas config set start go")
+                .into(),
+        );
     }
     let path = config::global_path()?;
-    let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let home = path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
     start_settings::set_dial(&home, dial, at).map_err(|e| fail("config_unwritable", e))?;
-    let rendered = render::config_wrote(start_settings::KEY, dial.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    let rendered = render::config_wrote(
+        start_settings::KEY,
+        dial.name(),
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -207,17 +310,39 @@ fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
 /// names none. Global only; read at each start.
 #[cfg(all(feature = "harness", unix))]
 fn config_set_harness(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
-    use gruntas_harness::sync::start_engine::{harness_word, parse_harness, HARNESS_KEY, HARNESS_WORDS};
+    use gruntas_harness::sync::start_engine::{
+        HARNESS_KEY, HARNESS_WORDS, harness_word, parse_harness,
+    };
     let Some(value) = value else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set {HARNESS_KEY} <{}>", HARNESS_WORDS.join("|"))).into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix(
+                "Like this",
+                format!(
+                    "gruntas config set {HARNESS_KEY} <{}>",
+                    HARNESS_WORDS.join("|")
+                ),
+            )
+            .into());
     };
     let word = harness_word(parse_harness(value).map_err(|e| fail("bad_config_value", e))?);
     let path = config::global_path()?;
     config::edit(&path, |raw| {
         raw.insert(HARNESS_KEY.into(), serde_json::Value::String(word.into()));
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote(HARNESS_KEY, word, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        HARNESS_KEY,
+        word,
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -237,10 +362,17 @@ const ROLLOVER_ACKNOWLEDGED: &str = "rolloverAcknowledged";
 #[cfg(feature = "harness")]
 fn acknowledge_auto_rollover(ctx: &mut Ctx, path: &std::path::Path) -> Result<(), Error> {
     let raw = gruntas_harness::connect::read_config(path).map_err(|e| fail("bad_config", e))?;
-    if raw.get(ROLLOVER_ACKNOWLEDGED).is_some_and(|v| v.is_string()) {
+    if raw
+        .get(ROLLOVER_ACKNOWLEDGED)
+        .is_some_and(|v| v.is_string())
+    {
         return Ok(());
     }
-    super::chain::need_person(ctx, "gruntas config set rollover auto first asks you to accept how your accounts are used", false)?;
+    super::chain::need_person(
+        ctx,
+        "gruntas config set rollover auto first asks you to accept how your accounts are used",
+        false,
+    )?;
     let _ = writeln!(
         ctx.io.stderr,
         "rollover auto moves a session to another of your accounts when one runs out, and gruntas run --account auto starts on the one with the most room.\nYou are responsible for how your accounts are used under each vendor's terms."
@@ -250,9 +382,17 @@ fn acknowledge_auto_rollover(ctx: &mut Ctx, path: &std::path::Path) -> Result<()
     }
     let today = jiff::Zoned::now().date().to_string();
     config::edit(path, |raw| {
-        raw.insert(ROLLOVER_ACKNOWLEDGED.into(), serde_json::Value::String(today));
+        raw.insert(
+            ROLLOVER_ACKNOWLEDGED.into(),
+            serde_json::Value::String(today),
+        );
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })
 }
 
 /// `config set steer`, `config set decide` and `config set rename`: how far
@@ -267,42 +407,81 @@ fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(
     use gruntas_harness::steer::Setting;
     let valid = Setting::NAMES.join("|");
     let Some(value) = value else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set {key} <{valid}>")).into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix("Like this", format!("gruntas config set {key} <{valid}>"))
+            .into());
     };
-    let setting = Setting::parse(value).map_err(|e| fail("bad_config_value", e.replace("a steer setting", &format!("a {key} setting"))))?;
+    let setting = Setting::parse(value).map_err(|e| {
+        fail(
+            "bad_config_value",
+            e.replace("a steer setting", &format!("a {key} setting")),
+        )
+    })?;
     let (what, lets) = if key == "decide" {
         let lets = match setting {
-            Setting::Children => "an agent answer only the decisions on a list held by a session it started",
-            Setting::Attended => "an attended session, or the one that started a list's holder, answer its decisions, and an unattended one only those of the sessions it started",
+            Setting::Children => {
+                "an agent answer only the decisions on a list held by a session it started"
+            }
+            Setting::Attended => {
+                "an attended session, or the one that started a list's holder, answer its decisions, and an unattended one only those of the sessions it started"
+            }
             Setting::Any => "every agent answer every decision on this machine's lists",
         };
-        ("which agents may answer the decisions on this machine's lists", lets)
+        (
+            "which agents may answer the decisions on this machine's lists",
+            lets,
+        )
     } else if key == RENAME_KEY {
         let lets = match setting {
-            Setting::Children => "an agent change your machines' names without asking you only from a session you started; any other asks you",
-            Setting::Attended => "an agent change your machines' names without asking you from a session you attend or started; an unattended one you did not start asks you",
+            Setting::Children => {
+                "an agent change your machines' names without asking you only from a session you started; any other asks you"
+            }
+            Setting::Attended => {
+                "an agent change your machines' names without asking you from a session you attend or started; an unattended one you did not start asks you"
+            }
             Setting::Any => "every agent change your machines' names without asking you",
         };
-        ("which agents may change your machines' names without asking you", lets)
+        (
+            "which agents may change your machines' names without asking you",
+            lets,
+        )
     } else {
         let lets = match setting {
             Setting::Children => "an agent steer only the sessions it started",
-            Setting::Attended => "an attended session steer any session, and an unattended one only the sessions it started",
+            Setting::Attended => {
+                "an attended session steer any session, and an unattended one only the sessions it started"
+            }
             Setting::Any => "every agent steer every session on this machine",
         };
         ("how far an agent may steer your other sessions", lets)
     };
     super::chain::need_person(ctx, &format!("gruntas config set {key} sets {what}"), false)?;
     let _ = writeln!(ctx.io.stderr, "{key} {} lets {lets}.", setting.name());
-    if !super::input::person_yes(ctx, "confirm", &format!("Set {key} to {}? [y/N]", setting.name()))? {
+    if !super::input::person_yes(
+        ctx,
+        "confirm",
+        &format!("Set {key} to {}? [y/N]", setting.name()),
+    )? {
         return Err(crate::output::errors::cancelled());
     }
     let path = config::global_path()?;
     config::edit(&path, |raw| {
         raw.insert(key.into(), serde_json::Value::String(setting.name().into()));
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote(key, setting.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        key,
+        setting.name(),
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -313,16 +492,34 @@ fn config_set_setting(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<(
 #[cfg(feature = "harness")]
 fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
     let Some(value) = value else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", "gruntas config set assistant <on|off>").into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix("Like this", "gruntas config set assistant <on|off>")
+            .into());
     };
     let on = match value.trim() {
         "on" => true,
         "off" => false,
-        other => return Err(fail("bad_config_value", format!("{:?} is not an assistant setting. Use on or off", other.escape_debug().to_string()))),
+        other => {
+            return Err(fail(
+                "bad_config_value",
+                format!(
+                    "{:?} is not an assistant setting. Use on or off",
+                    other.escape_debug().to_string()
+                ),
+            ));
+        }
     };
-    super::chain::need_person(ctx, "gruntas config set assistant sets whether this machine takes the assistant's actions", false)?;
+    super::chain::need_person(
+        ctx,
+        "gruntas config set assistant sets whether this machine takes the assistant's actions",
+        false,
+    )?;
     let name = if on { "on" } else { "off" };
-    let lets = if on { "this machine take the assistant's rule answers and plan steps, when it is in the assistant's reach" } else { "this machine refuse every answer and plan step the assistant sends it, naming this setting" };
+    let lets = if on {
+        "this machine take the assistant's rule answers and plan steps, when it is in the assistant's reach"
+    } else {
+        "this machine refuse every answer and plan step the assistant sends it, naming this setting"
+    };
     let _ = writeln!(ctx.io.stderr, "assistant {name} lets {lets}.");
     if !super::input::person_yes(ctx, "confirm", &format!("Set assistant to {name}? [y/N]"))? {
         return Err(crate::output::errors::cancelled());
@@ -331,8 +528,20 @@ fn config_set_assistant(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error>
     config::edit(&path, |raw| {
         raw.insert("assistant".into(), serde_json::Value::String(name.into()));
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote("assistant", name, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        "assistant",
+        name,
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -347,27 +556,66 @@ fn config_set_permissions(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Erro
     use gruntas_client::remote::{Lowered, PERMISSION_PROMPTS_KEY};
     let values = Lowered::Permissions.values();
     let Some(value) = value.map(str::trim) else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas config set permissions <{}>", values.join("|"))).into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix(
+                "Like this",
+                format!("gruntas config set permissions <{}>", values.join("|")),
+            )
+            .into());
     };
     let Some(value) = values.iter().copied().find(|v| *v == value) else {
-        return Err(fail("bad_config_value", format!("{:?} is not a permissions setting. Use {}", value.escape_debug().to_string(), values.join(", "))));
+        return Err(fail(
+            "bad_config_value",
+            format!(
+                "{:?} is not a permissions setting. Use {}",
+                value.escape_debug().to_string(),
+                values.join(", ")
+            ),
+        ));
     };
-    super::chain::need_person(ctx, "gruntas config set permissions sets whether your phone answers Claude Code's permission prompts here", false)?;
+    super::chain::need_person(
+        ctx,
+        "gruntas config set permissions sets whether your phone answers Claude Code's permission prompts here",
+        false,
+    )?;
     let lets = match value {
         "off" => "Claude Code's permission prompts wait on this machine alone, as before",
-        "deny" => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it in one tap",
-        _ => "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it, or allow it once with a second Face ID (at remote full, under an approval key pinned here)",
+        "deny" => {
+            "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it in one tap"
+        }
+        _ => {
+            "the gruntas plugin hold each Claude Code permission prompt for up to 9 minutes, and your phone deny it, or allow it once with a second Face ID (at remote full, under an approval key pinned here)"
+        }
     };
     let _ = writeln!(ctx.io.stderr, "permissions {value} lets {lets}.");
-    if !super::input::person_yes(ctx, "confirm", &format!("Set permissions to {value}? [y/N]"))? {
+    if !super::input::person_yes(
+        ctx,
+        "confirm",
+        &format!("Set permissions to {value}? [y/N]"),
+    )? {
         return Err(crate::output::errors::cancelled());
     }
     let path = config::global_path()?;
     config::edit(&path, |raw| {
-        raw.insert(PERMISSION_PROMPTS_KEY.into(), serde_json::Value::String(value.into()));
+        raw.insert(
+            PERMISSION_PROMPTS_KEY.into(),
+            serde_json::Value::String(value.into()),
+        );
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote("permissions", value, &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        "permissions",
+        value,
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -377,20 +625,46 @@ fn config_set_permissions(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Erro
 /// it with the `lower` host command.
 #[cfg(feature = "harness")]
 pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
-    use gruntas_client::remote::{Remote, KEY};
+    use gruntas_client::remote::{KEY, Remote};
     let Some(value) = value else {
-        return Err(Problem::new("missing_argument", "Pass the value").fix("Like this", format!("gruntas remote <{}>", Remote::NAMES.join("|"))).into());
+        return Err(Problem::new("missing_argument", "Pass the value")
+            .fix(
+                "Like this",
+                format!("gruntas remote <{}>", Remote::NAMES.join("|")),
+            )
+            .into());
     };
     let level = Remote::parse(value).map_err(|e| fail("bad_config_value", e))?;
-    super::chain::need_person(ctx, "gruntas remote sets how much your phone and other browser clients may do on this machine", false)?;
+    super::chain::need_person(
+        ctx,
+        "gruntas remote sets how much your phone and other browser clients may do on this machine",
+        false,
+    )?;
     // At full, the approval keys to pin (D10): listed, and chosen, before
     // the yes that sets it.
-    let pins = if level == Remote::Full { choose_pins(ctx)? } else { Vec::new() };
-    let _ = writeln!(ctx.io.stderr, "remote {} lets a browser device send {} here.", level.name(), level.commands().join(", "));
+    let pins = if level == Remote::Full {
+        choose_pins(ctx)?
+    } else {
+        Vec::new()
+    };
+    let _ = writeln!(
+        ctx.io.stderr,
+        "remote {} lets a browser device send {} here.",
+        level.name(),
+        level.commands().join(", ")
+    );
     if level == Remote::Full {
-        let _ = writeln!(ctx.io.stderr, "It also takes step-up acts (plan approvals, rules, the lease, resume, permission prompts) signed by an approval key pinned here: {} newly pinned.", pins.len());
+        let _ = writeln!(
+            ctx.io.stderr,
+            "It also takes step-up acts (plan approvals, rules, the lease, resume, permission prompts) signed by an approval key pinned here: {} newly pinned.",
+            pins.len()
+        );
     }
-    if !super::input::person_yes(ctx, "confirm", &format!("Set remote to {}? [y/N]", level.name()))? {
+    if !super::input::person_yes(
+        ctx,
+        "confirm",
+        &format!("Set remote to {}? [y/N]", level.name()),
+    )? {
         return Err(crate::output::errors::cancelled());
     }
     let path = set_remote(level, &pins)?;
@@ -402,9 +676,19 @@ pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<()
     if !pins.is_empty()
         && let Err(e) = publish_pins(ctx, &pins)
     {
-        let _ = writeln!(ctx.io.stderr, "The pins hold here, and your other machines could not be told of them yet: {e}");
+        let _ = writeln!(
+            ctx.io.stderr,
+            "The pins hold here, and your other machines could not be told of them yet: {e}"
+        );
     }
-    let rendered = render::config_wrote(KEY, level.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    let rendered = render::config_wrote(
+        KEY,
+        level.name(),
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -413,18 +697,35 @@ pub(crate) fn config_set_remote(ctx: &mut Ctx, value: Option<&str>) -> Result<()
 /// after a person's yes at a terminal only. `gruntas telegram`'s second yes
 /// (D6) calls it with the new phone's pin and `Remote::Full`.
 #[cfg(feature = "harness")]
-pub(crate) fn set_remote(level: gruntas_client::remote::Remote, pins: &[gruntas_client::approval::Pin]) -> Result<std::path::PathBuf, Error> {
-    use gruntas_client::approval::{Pin, PINS_KEY};
+pub(crate) fn set_remote(
+    level: gruntas_client::remote::Remote,
+    pins: &[gruntas_client::approval::Pin],
+) -> Result<std::path::PathBuf, Error> {
+    use gruntas_client::approval::{PINS_KEY, Pin};
     let path = config::global_path()?;
     config::edit(&path, |raw| {
-        raw.insert(gruntas_client::remote::KEY.into(), serde_json::Value::String(level.name().into()));
+        raw.insert(
+            gruntas_client::remote::KEY.into(),
+            serde_json::Value::String(level.name().into()),
+        );
         if !pins.is_empty() {
-            let mut kept: Vec<Pin> = Pin::read(raw.get(PINS_KEY)).into_iter().filter(|k| !pins.iter().any(|p| p.device == k.device)).collect();
+            let mut kept: Vec<Pin> = Pin::read(raw.get(PINS_KEY))
+                .into_iter()
+                .filter(|k| !pins.iter().any(|p| p.device == k.device))
+                .collect();
             kept.extend(pins.iter().cloned());
-            raw.insert(PINS_KEY.into(), serde_json::to_value(kept).unwrap_or_default());
+            raw.insert(
+                PINS_KEY.into(),
+                serde_json::to_value(kept).unwrap_or_default(),
+            );
         }
     })
-    .map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
+    .map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
     Ok(path)
 }
 
@@ -435,28 +736,63 @@ pub(crate) fn set_remote(level: gruntas_client::remote::Remote, pins: &[gruntas_
 fn publish_pins(ctx: &Ctx, pins: &[gruntas_client::approval::Pin]) -> Result<(), String> {
     use gruntas_client::add_machine::{self, AtTerminal, PinWitness, Record};
     use gruntas_client::approval::ApprovalKeys;
-    use gruntas_client::assistant::{open_record, Fetched, OpenRecord, RecordKind, RecordStore};
+    use gruntas_client::assistant::{Fetched, OpenRecord, RecordKind, RecordStore, open_record};
     use std::io::IsTerminal;
-    let at = AtTerminal::confirm(std::io::stdin().is_terminal(), std::io::stderr().is_terminal(), super::in_ci(ctx)).ok_or("they are pinned only from a terminal")?;
+    let at = AtTerminal::confirm(
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+        super::in_ci(ctx),
+    )
+    .ok_or("they are pinned only from a terminal")?;
     let k = super::synced::keys(ctx).map_err(|e| e.code())?;
     let api = super::synced::signed(ctx, &k, "remote").map_err(|e| e.code())?;
     let person = api.user_id().map_err(|e| e.code())?;
     let signing = k.signing().map_err(|e| e.code())?;
-    let listed = match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
-        Ok(Fetched::Record(row)) => {
-            let at = OpenRecord { person: &person, keys: &k.user, chain: &k.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
-            open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| e.to_string())?.record.listed(&person, &k.chain)
-        }
-        Ok(_) => Vec::new(),
-        Err(e) => return Err(e.message),
-    };
+    let listed =
+        match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
+            Ok(Fetched::Record(row)) => {
+                let at = OpenRecord {
+                    person: &person,
+                    keys: &k.user,
+                    chain: &k.chain,
+                    seen: None,
+                    pins: &[],
+                    epoch: 0,
+                    attributed: false,
+                    floors: gruntas_client::assistant::attributed::Floors::NONE,
+                };
+                open_record::<ApprovalKeys>(&row.sealed, &at)
+                    .map_err(|e| e.to_string())?
+                    .record
+                    .listed(&person, &k.chain)
+            }
+            Ok(_) => Vec::new(),
+            Err(e) => return Err(e.message),
+        };
     let signed = pins
         .iter()
-        .filter_map(|p| listed.iter().find(|l| l.device.to_string() == p.device && l.fingerprint == p.fingerprint))
+        .filter_map(|p| {
+            listed
+                .iter()
+                .find(|l| l.device.to_string() == p.device && l.fingerprint == p.fingerprint)
+        })
         .map(|l| add_machine::pin(&person, &k.device, &signing, l, PinWitness::Terminal(at)))
         .collect::<Result<Vec<_>, String>>()?;
-    let w = gruntas_harness::sync::add_link::Writer { api: &api, person: &person, keys: &k.user, chain: &k.chain, device: k.device, signing: &signing };
-    gruntas_harness::sync::add_link::publish(&w, &Record { pins: signed, locks: Vec::new() })
+    let w = gruntas_harness::sync::add_link::Writer {
+        api: &api,
+        person: &person,
+        keys: &k.user,
+        chain: &k.chain,
+        device: k.device,
+        signing: &signing,
+    };
+    gruntas_harness::sync::add_link::publish(
+        &w,
+        &Record {
+            pins: signed,
+            locks: Vec::new(),
+        },
+    )
 }
 
 /// The person's browser devices with the approval keys they published
@@ -464,12 +800,23 @@ fn publish_pins(ctx: &Ctx, pins: &[gruntas_client::approval::Pin]) -> Result<(),
 /// listed on a machine without sync keys, or when no browser published one.
 #[cfg(feature = "harness")]
 fn choose_pins(ctx: &mut Ctx) -> Result<Vec<gruntas_client::approval::Pin>, Error> {
-    use gruntas_client::approval::{grouped, Pin};
+    use gruntas_client::approval::{Pin, grouped};
     if let Ok(path) = config::global_path() {
-        let raw: Option<serde_json::Map<String, serde_json::Value>> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let kept = raw.map(|raw| Pin::read(raw.get(gruntas_client::approval::PINS_KEY))).unwrap_or_default();
+        let raw: Option<serde_json::Map<String, serde_json::Value>> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let kept = raw
+            .map(|raw| Pin::read(raw.get(gruntas_client::approval::PINS_KEY)))
+            .unwrap_or_default();
         if !kept.is_empty() {
-            let _ = writeln!(ctx.io.stderr, "Pinned here already: {}.", kept.iter().map(|p| grouped(&p.fingerprint)).collect::<Vec<_>>().join(", "));
+            let _ = writeln!(
+                ctx.io.stderr,
+                "Pinned here already: {}.",
+                kept.iter()
+                    .map(|p| grouped(&p.fingerprint))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
     }
     // Pins are optional at full: a list that cannot be read is said, and
@@ -477,39 +824,77 @@ fn choose_pins(ctx: &mut Ctx) -> Result<Vec<gruntas_client::approval::Pin>, Erro
     let listed = match approval_keys(ctx) {
         Ok(Some(l)) => l,
         Ok(None) => {
-            let _ = writeln!(ctx.io.stderr, "This machine has no sync keys, so no approval key can be pinned here yet: step-up acts from a phone stay refused.");
+            let _ = writeln!(
+                ctx.io.stderr,
+                "This machine has no sync keys, so no approval key can be pinned here yet: step-up acts from a phone stay refused."
+            );
             return Ok(Vec::new());
         }
         Err(e) => {
-            let _ = writeln!(ctx.io.stderr, "Your browser devices' approval keys could not be read ({}), so none is pinned now.", e.code());
+            let _ = writeln!(
+                ctx.io.stderr,
+                "Your browser devices' approval keys could not be read ({}), so none is pinned now.",
+                e.code()
+            );
             return Ok(Vec::new());
         }
     };
     let keyed: Vec<&BrowserKey> = listed.iter().filter(|b| b.fingerprint.is_some()).collect();
-    let _ = writeln!(ctx.io.stderr, "Your browser devices and their approval keys:");
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Your browser devices and their approval keys:"
+    );
     if listed.is_empty() {
-        let _ = writeln!(ctx.io.stderr, "  none. Add one with gruntas telegram or gruntas machines add.");
+        let _ = writeln!(
+            ctx.io.stderr,
+            "  none. Add one with gruntas telegram or gruntas machines add."
+        );
     }
     let mut n = 0;
-    for BrowserKey { name, fingerprint, .. } in &listed {
+    for BrowserKey {
+        name, fingerprint, ..
+    } in &listed
+    {
         match fingerprint {
             Some(fp) => {
                 n += 1;
-                let _ = writeln!(ctx.io.stderr, "  {n}. {} · approval key {}", super::sync::printable(name), grouped(fp));
+                let _ = writeln!(
+                    ctx.io.stderr,
+                    "  {n}. {} · approval key {}",
+                    super::sync::printable(name),
+                    grouped(fp)
+                );
             }
             None => {
-                let _ = writeln!(ctx.io.stderr, "  -  {} · no approval key published yet", super::sync::printable(name));
+                let _ = writeln!(
+                    ctx.io.stderr,
+                    "  -  {} · no approval key published yet",
+                    super::sync::printable(name)
+                );
             }
         }
     }
     if keyed.is_empty() {
         return Ok(Vec::new());
     }
-    let _ = writeln!(ctx.io.stderr, "Compare each key with the one under Settings on that device before you pin it.");
-    let q = crate::output::problem::Question::text("pins", "Pin which approval keys? Their numbers (1,2), or Enter for none").person_only();
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Compare each key with the one under Settings on that device before you pin it."
+    );
+    let q = crate::output::problem::Question::text(
+        "pins",
+        "Pin which approval keys? Their numbers (1,2), or Enter for none",
+    )
+    .person_only();
     let typed = super::input::text(ctx, &q, None)?;
     let picked = picked(&typed, keyed.len()).ok_or_else(crate::output::errors::cancelled)?;
-    Ok(picked.into_iter().map(|i| Pin { device: keyed[i].device.clone(), fingerprint: keyed[i].fingerprint.clone().unwrap_or_default() }).collect())
+    Ok(picked
+        .into_iter()
+        .map(|i| Pin {
+            device: keyed[i].device.clone(),
+            fingerprint: keyed[i].fingerprint.clone().unwrap_or_default(),
+        })
+        .collect())
 }
 
 /// The 0-based picks in `typed`, numbers from 1 to `most` split by commas
@@ -548,7 +933,7 @@ fn approval_keys(_ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
 #[cfg(all(feature = "harness", unix))]
 fn approval_keys(ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
     use gruntas_client::approval::ApprovalKeys;
-    use gruntas_client::assistant::{open_record, Fetched, OpenRecord, RecordKind, RecordStore};
+    use gruntas_client::assistant::{Fetched, OpenRecord, RecordKind, RecordStore, open_record};
     use gruntas_client::device_chain::Kind;
     match super::synced::keys(ctx) {
         Err(e) if e.code() == "not_set_up" => return Ok(None),
@@ -559,20 +944,50 @@ fn approval_keys(ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
     let k = super::synced::keys(ctx)?;
     let api = super::synced::signed(ctx, &k, "remote")?;
     let person = api.user_id()?;
-    let published = match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
-        Ok(Fetched::Record(row)) => {
-            let at = OpenRecord { person: &person, keys: &k.user, chain: &k.chain, seen: None, pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
-            open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| fail(e.code(), format!("your published approval keys are refused: {e}")))?.record.listed(&person, &k.chain)
-        }
-        Ok(_) => Vec::new(),
-        Err(e) => return Err(fail(&e.code, format!("could not read your published approval keys: {}", e.message))),
-    };
+    let published =
+        match gruntas_harness::sync::records::Registry(&api).get(RecordKind::ApprovalKeys, 0) {
+            Ok(Fetched::Record(row)) => {
+                let at = OpenRecord {
+                    person: &person,
+                    keys: &k.user,
+                    chain: &k.chain,
+                    seen: None,
+                    pins: &[],
+                    epoch: 0,
+                    attributed: false,
+                    floors: gruntas_client::assistant::attributed::Floors::NONE,
+                };
+                open_record::<ApprovalKeys>(&row.sealed, &at)
+                    .map_err(|e| {
+                        fail(
+                            e.code(),
+                            format!("your published approval keys are refused: {e}"),
+                        )
+                    })?
+                    .record
+                    .listed(&person, &k.chain)
+            }
+            Ok(_) => Vec::new(),
+            Err(e) => {
+                return Err(fail(
+                    &e.code,
+                    format!("could not read your published approval keys: {}", e.message),
+                ));
+            }
+        };
     Ok(Some(
         k.chain
             .devices()
             .iter()
             .filter(|d| d.kind == Kind::Browser)
-            .map(|d| BrowserKey { device: d.id().to_string(), name: d.name.clone(), fingerprint: published.iter().find(|p| p.device == d.id()).map(|p| p.fingerprint.clone()) })
+            .map(|d| BrowserKey {
+                device: d.id().to_string(),
+                name: d.name.clone(),
+                fingerprint: published
+                    .iter()
+                    .find(|p| p.device == d.id())
+                    .map(|p| p.fingerprint.clone()),
+            })
             .collect(),
     ))
 }
@@ -580,13 +995,21 @@ fn approval_keys(ctx: &Ctx) -> Result<Option<Vec<BrowserKey>>, Error> {
 /// `config get <key>`: the effective value and the layer it came from.
 pub(crate) fn config_get(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(key) = args.first() else {
-        return Err(Problem::new("missing_argument", "Pass the key").why(format!("Keys: {}", config::known_keys().join(", "))).fix("Like this", "gruntas config get workspace").into());
+        return Err(Problem::new("missing_argument", "Pass the key")
+            .why(format!("Keys: {}", config::known_keys().join(", ")))
+            .fix("Like this", "gruntas config get workspace")
+            .into());
     };
     config::known(key).map_err(|e| fail("unknown_config_key", e))?;
     let (value, source) = match key.as_str() {
         "workspace" => {
-            let cfg = config::load("", ctx.io.env, &ctx.f.workspace).map_err(|e| fail("bad_config", e))?;
-            let source = cfg.sources.get("workspace").cloned().unwrap_or_else(|| "none".into());
+            let cfg = config::load("", ctx.io.env, &ctx.f.workspace)
+                .map_err(|e| fail("bad_config", e))?;
+            let source = cfg
+                .sources
+                .get("workspace")
+                .cloned()
+                .unwrap_or_else(|| "none".into());
             (cfg.workspace, source)
         }
         #[cfg(feature = "harness")]
@@ -613,20 +1036,41 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
             None => ("on".into(), "default".into()),
             Some(v) if v.as_str() == Some("on") => ("on".into(), "global".into()),
             Some(v) if v.as_str() == Some("off") => ("off".into(), "global".into()),
-            Some(_) => return Err(fail("bad_config", format!("{}: assistant is neither on nor off, so this machine refuses the assistant's actions", config::global_text()))),
+            Some(_) => {
+                return Err(fail(
+                    "bad_config",
+                    format!(
+                        "{}: assistant is neither on nor off, so this machine refuses the assistant's actions",
+                        config::global_text()
+                    ),
+                ));
+            }
         });
     }
     if key == "permissions" {
         use gruntas_client::remote::{Lowered, PERMISSION_PROMPTS_KEY};
         // As the daemon reads it (`sync::remote::permission_prompts`): off
         // unless a value it knows is named.
-        return Ok(match raw.get(PERMISSION_PROMPTS_KEY).filter(|v| !v.is_null()) {
-            None => ("off".into(), "default".into()),
-            Some(v) => match v.as_str().filter(|s| Lowered::Permissions.rank(s).is_some()) {
-                Some(s) => (s.into(), "global".into()),
-                None => return Err(fail("bad_config", format!("{}: permissionPrompts is not off, deny or allow, so this machine holds no permission prompt", config::global_text()))),
+        return Ok(
+            match raw.get(PERMISSION_PROMPTS_KEY).filter(|v| !v.is_null()) {
+                None => ("off".into(), "default".into()),
+                Some(v) => match v
+                    .as_str()
+                    .filter(|s| Lowered::Permissions.rank(s).is_some())
+                {
+                    Some(s) => (s.into(), "global".into()),
+                    None => {
+                        return Err(fail(
+                            "bad_config",
+                            format!(
+                                "{}: permissionPrompts is not off, deny or allow, so this machine holds no permission prompt",
+                                config::global_text()
+                            ),
+                        ));
+                    }
+                },
             },
-        });
+        );
     }
     #[cfg(not(unix))]
     if key == HARNESS_KEY {
@@ -634,14 +1078,28 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
     }
     #[cfg(unix)]
     if key == HARNESS_KEY {
-        use gruntas_harness::sync::start_engine::{harness_word, parse_harness, DEFAULT_HARNESS};
+        use gruntas_harness::sync::start_engine::{DEFAULT_HARNESS, harness_word, parse_harness};
         // Global only, as a start reads it; a value that does not read is
         // said, never shown as the default.
         return Ok(match raw.get(key).filter(|v| !v.is_null()) {
             None => (harness_word(DEFAULT_HARNESS).into(), "default".into()),
             Some(v) => {
-                let h = v.as_str().map(parse_harness).transpose().map_err(|e| fail("bad_config", format!("{}: harness: {e}", config::global_text())))?;
-                (harness_word(h.ok_or_else(|| fail("bad_config", format!("{}: harness is not a string", config::global_text())))?).into(), "global".into())
+                let h = v.as_str().map(parse_harness).transpose().map_err(|e| {
+                    fail(
+                        "bad_config",
+                        format!("{}: harness: {e}", config::global_text()),
+                    )
+                })?;
+                (
+                    harness_word(h.ok_or_else(|| {
+                        fail(
+                            "bad_config",
+                            format!("{}: harness is not a string", config::global_text()),
+                        )
+                    })?)
+                    .into(),
+                    "global".into(),
+                )
             }
         });
     }
@@ -662,35 +1120,101 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
         // environment layer names either, and a value that does not read
         // is said, never shown as the default. Only the key asked is read:
         // the other one unreadable is not this one's error.
-        let only: serde_json::Map<String, serde_json::Value> = raw.get(key).map(|v| (key.to_string(), v.clone())).into_iter().collect();
-        let settings = autoupgrade::Settings::read(&serde_json::Value::Object(only)).map_err(|e| fail("bad_config", format!("{}: {e}, so this machine does not upgrade itself", config::global_text())))?;
-        let value = if key == autoupgrade::MODE_KEY { settings.mode.name().to_string() } else { settings.window.to_string() };
-        let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
+        let only: serde_json::Map<String, serde_json::Value> = raw
+            .get(key)
+            .map(|v| (key.to_string(), v.clone()))
+            .into_iter()
+            .collect();
+        let settings =
+            autoupgrade::Settings::read(&serde_json::Value::Object(only)).map_err(|e| {
+                fail(
+                    "bad_config",
+                    format!(
+                        "{}: {e}, so this machine does not upgrade itself",
+                        config::global_text()
+                    ),
+                )
+            })?;
+        let value = if key == autoupgrade::MODE_KEY {
+            settings.mode.name().to_string()
+        } else {
+            settings.window.to_string()
+        };
+        let source = if raw.get(key).is_some_and(|v| !v.is_null()) {
+            "global"
+        } else {
+            "default"
+        };
         return Ok((value, source.into()));
     }
     if key == gruntas_harness::start_settings::KEY {
         // As the daemon reads it (`start_settings::dial`): Go ahead only
         // when it says go.
-        let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
-        return Ok((gruntas_harness::start_settings::Dial::of(&raw).name().into(), source.into()));
+        let source = if raw.get(key).is_some_and(|v| !v.is_null()) {
+            "global"
+        } else {
+            "default"
+        };
+        return Ok((
+            gruntas_harness::start_settings::Dial::of(&raw)
+                .name()
+                .into(),
+            source.into(),
+        ));
     }
     if key == "steer" || key == "decide" || key == RENAME_KEY {
         // Global only: no repository or environment layer names it.
         return Ok(match raw.get(key).filter(|v| !v.is_null()) {
-            None => (gruntas_harness::steer::Setting::default().name().into(), "default".into()),
+            None => (
+                gruntas_harness::steer::Setting::default().name().into(),
+                "default".into(),
+            ),
             Some(v) => {
-                let s = v.as_str().map(gruntas_harness::steer::Setting::parse).transpose().map_err(|e| fail("bad_config", format!("{}: {key}: {e}", config::global_text())))?;
-                (s.ok_or_else(|| fail("bad_config", format!("{}: {key} is not a string", config::global_text())))?.name().into(), "global".into())
+                let s = v
+                    .as_str()
+                    .map(gruntas_harness::steer::Setting::parse)
+                    .transpose()
+                    .map_err(|e| {
+                        fail(
+                            "bad_config",
+                            format!("{}: {key}: {e}", config::global_text()),
+                        )
+                    })?;
+                (
+                    s.ok_or_else(|| {
+                        fail(
+                            "bad_config",
+                            format!("{}: {key} is not a string", config::global_text()),
+                        )
+                    })?
+                    .name()
+                    .into(),
+                    "global".into(),
+                )
             }
         });
     }
     let cwd = std::env::current_dir().unwrap_or_default();
-    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
-    let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
-    let permissions = super::prompt::permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
-    let loaded = permissions::settings::load(&permissions, &cwd).map_err(super::prompt::bad_settings)?;
+    let home = Some(ctx.env("HOME"))
+        .filter(|h| !h.trim().is_empty())
+        .map(std::path::PathBuf::from);
+    let store = trust::Store::new(
+        Some(super::providers::gruntas_dir()?.join(trust::FILE)),
+        home,
+    );
+    let permissions = super::prompt::permissions_config(
+        ctx,
+        &config,
+        Arc::new(move |root: &std::path::Path| store.trusts(root)),
+        false,
+    );
+    let loaded =
+        permissions::settings::load(&permissions, &cwd).map_err(super::prompt::bad_settings)?;
     if key == "rollover" {
-        let global = settings::global_rollover(&raw).map(|v| gruntas_harness::protocol::Rollover::parse(&v)).transpose().map_err(|e| fail("bad_config", format!("{}: {e}", config::global_text())))?;
+        let global = settings::global_rollover(&raw)
+            .map(|v| gruntas_harness::protocol::Rollover::parse(&v))
+            .transpose()
+            .map_err(|e| fail("bad_config", format!("{}: {e}", config::global_text())))?;
         let (r, source) = settings::effective_rollover(loaded.rollover, global);
         return Ok((settings::rollover_name(r).into(), source.into()));
     }
@@ -708,15 +1232,37 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
 
 pub(crate) fn config_unset(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let Some(key) = args.first() else {
-        return Err(Problem::new("missing_argument", "Pass the key").why(format!("Keys: {}", config::known_keys().join(", "))).fix("Like this", "gruntas config unset workspace").into());
+        return Err(Problem::new("missing_argument", "Pass the key")
+            .why(format!("Keys: {}", config::known_keys().join(", ")))
+            .fix("Like this", "gruntas config unset workspace")
+            .into());
     };
     if config::GLOBAL_ONLY.contains(&key.as_str()) {
-        return Err(Problem::new("bad_config_key", format!("{key} cannot be removed")).fix("Set it to a value instead", format!("gruntas config set {key} <value>")).into());
+        return Err(
+            Problem::new("bad_config_key", format!("{key} cannot be removed"))
+                .fix(
+                    "Set it to a value instead",
+                    format!("gruntas config set {key} <value>"),
+                )
+                .into(),
+        );
     }
     config::known(key).map_err(|e| fail("unknown_config_key", e))?;
     let path = config_file(ctx)?;
-    config::unset(&path, key).map_err(|e| fail("config_unwritable", format!("could not write {}: {e}", path.display())))?;
-    let rendered = render::config_wrote(key, "", &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    config::unset(&path, key).map_err(|e| {
+        fail(
+            "config_unwritable",
+            format!("could not write {}: {e}", path.display()),
+        )
+    })?;
+    let rendered = render::config_wrote(
+        key,
+        "",
+        &path.display().to_string(),
+        ctx.format,
+        ctx.f.quiet,
+        ctx.colour,
+    );
     ctx.emit(&rendered)
 }
 
@@ -743,7 +1289,9 @@ fn ask_for_workspace(ctx: &Ctx, title: &str, otherwise: Error) -> Result<String,
     }
     let stored = creds::stored_workspaces();
     if stored.is_empty() {
-        return Err(crate::output::errors::not_signed_in("No keys are stored to pick from"));
+        return Err(crate::output::errors::not_signed_in(
+            "No keys are stored to pick from",
+        ));
     }
     pick_workspace(title, &stored)
 }
@@ -752,13 +1300,21 @@ fn pick_workspace(title: &str, stored: &[WorkspaceKey]) -> Result<String, Error>
     let labels: Vec<String> = stored
         .iter()
         .map(|k| {
-            let mut label = if k.workspace_name.is_empty() { k.name.clone() } else { format!("{}  ·  {}", k.workspace_name, k.name) };
+            let mut label = if k.workspace_name.is_empty() {
+                k.name.clone()
+            } else {
+                format!("{}  ·  {}", k.workspace_name, k.name)
+            };
             if k.default {
                 label += "  (default)";
             }
             label
         })
         .collect();
-    let at = super::input::here::select(&crate::output::problem::Question::select("workspace", title, labels))?;
+    let at = super::input::here::select(&crate::output::problem::Question::select(
+        "workspace",
+        title,
+        labels,
+    ))?;
     Ok(stored[at].name.clone())
 }

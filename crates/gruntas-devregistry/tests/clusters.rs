@@ -33,31 +33,78 @@ struct Who {
 
 fn person(server: &Server, name: &'static str) -> Who {
     let (key, signing) = (DeviceKey::generate(), SigningKey::generate());
-    let me = Subject { kind: Kind::Device, name: "laptop".into(), os: "linux".into(), device: key.public(), signing: signing.public() };
+    let me = Subject {
+        kind: Kind::Device,
+        name: "laptop".into(),
+        os: "linux".into(),
+        device: key.public(),
+        signing: signing.public(),
+    };
     let (chain, batch) = Chain::start(me, &signing, None, T).unwrap();
-    let post = ListPost { entries: batch.entries.iter().map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes()))).collect(), links: Vec::new(), wraps: batch.wraps.iter().map(|(d, w)| (d.to_string(), e2e::hex(w))).collect(), start_over: false };
+    let post = ListPost {
+        entries: batch
+            .entries
+            .iter()
+            .map(|e| (e2e::hex(&e.bytes), e2e::hex(&e.signatures_bytes())))
+            .collect(),
+        links: Vec::new(),
+        wraps: batch
+            .wraps
+            .iter()
+            .map(|(d, w)| (d.to_string(), e2e::hex(w)))
+            .collect(),
+        start_over: false,
+    };
     let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
-    let client = Client::new(&server.at("/v1"), &format!("krowk_sk_business_{name}#laptop")).signed_by(DeviceSigner::new(key.id(), own).shared());
+    let client = Client::new(
+        &server.at("/v1"),
+        &format!("krowk_sk_business_{name}#laptop"),
+    )
+    .signed_by(DeviceSigner::new(key.id(), own).shared());
     client.init_device_list(&post).unwrap();
-    Who { client, chain, device: key.id(), signing, name }
+    Who {
+        client,
+        chain,
+        device: key.id(),
+        signing,
+        name,
+    }
 }
 
 impl Who {
     fn me(&self) -> Person {
-        Person { root: self.chain.root(), epoch: 1, device_seq: self.chain.head().seq, user: format!("user_{}", self.name), name: self.name.into() }
+        Person {
+            root: self.chain.root(),
+            epoch: 1,
+            device_seq: self.chain.head().seq,
+            user: format!("user_{}", self.name),
+            name: self.name.into(),
+        }
     }
     fn signer(&self) -> Signer {
-        Signer { root: self.chain.root(), device_seq: self.chain.head().seq, device: self.device }
+        Signer {
+            root: self.chain.root(),
+            device_seq: self.chain.head().seq,
+            device: self.device,
+        }
     }
     fn sign(&self, list: &PeopleList, change: Change, at: u64) -> SignedEntry {
-        list.next_entry(change, self.signer(), at).sign(&self.signing).unwrap()
+        list.next_entry(change, self.signer(), at)
+            .sign(&self.signing)
+            .unwrap()
     }
 }
 
 const T: u64 = 1_790_000_000;
 
-fn append(c: &Client, es: &[&SignedEntry]) -> Result<Option<gruntas_api::clusters::Head>, gruntas_api::error::Error> {
-    let refs: Vec<(&[u8], &[u8])> = es.iter().map(|e| (&e.bytes[..], &e.signature[..])).collect();
+fn append(
+    c: &Client,
+    es: &[&SignedEntry],
+) -> Result<Option<gruntas_api::clusters::Head>, gruntas_api::error::Error> {
+    let refs: Vec<(&[u8], &[u8])> = es
+        .iter()
+        .map(|e| (&e.bytes[..], &e.signature[..]))
+        .collect();
     c.append_people(WS, &refs)
 }
 
@@ -73,13 +120,24 @@ fn cl01_the_stand_in_serves_and_appends_the_people_list_refusing_a_write_that_do
 
     let empty = alice.client.people_list(WS).unwrap();
     assert_eq!((empty.entries.len(), empty.head), (0, None));
-    let (l0, e0) = PeopleList::start(WS, alice.me(), &alice.chain, alice.device, &alice.signing, T).unwrap();
+    let (l0, e0) = PeopleList::start(
+        WS,
+        alice.me(),
+        &alice.chain,
+        alice.device,
+        &alice.signing,
+        T,
+    )
+    .unwrap();
     let e1 = alice.sign(&l0, Change::Add(bob.me()), T + 1);
     let l1 = l0.extend(&e1, &chains).unwrap();
     let e2 = alice.sign(&l1, Change::CreateCluster("design".into()), T + 2);
     let l2 = l1.extend(&e2, &chains).unwrap();
     // Not starting at 0.
-    assert_eq!(append(&alice.client, &[&e1]).unwrap_err().code(), "people_list_conflict");
+    assert_eq!(
+        append(&alice.client, &[&e1]).unwrap_err().code(),
+        "people_list_conflict"
+    );
 
     let head = append(&alice.client, &[&e0, &e1]).unwrap().unwrap();
     assert_eq!((head.seq, head.hash), (1, l1.head().hash.to_vec()));
@@ -88,22 +146,39 @@ fn cl01_the_stand_in_serves_and_appends_the_people_list_refusing_a_write_that_do
     let fork = alice.sign(&l1, Change::Refresh, T + 2);
     for bad in [vec![&e3], vec![&e1], vec![&e2, &fork]] {
         let e = append(&alice.client, &bad).unwrap_err();
-        assert_eq!((e.status, e.code()), (409, "people_list_conflict".to_owned()));
+        assert_eq!(
+            (e.status, e.code()),
+            (409, "people_list_conflict".to_owned())
+        );
         assert_eq!(e.body["details"]["head"]["seq"], 1);
     }
     // An entry that chains but no reader takes — bob is not an admin — is
     // refused before it is kept, so it can never freeze the list.
     let by_bob = bob.sign(&l1, Change::Refresh, T + 2);
     let e = append(&bob.client, &[&by_bob]).unwrap_err();
-    assert_eq!((e.status, e.code(), e.body["details"]["code"].as_str()), (422, "people_list_refused".to_owned(), Some("not_admin")));
+    assert_eq!(
+        (e.status, e.code(), e.body["details"]["code"].as_str()),
+        (422, "people_list_refused".to_owned(), Some("not_admin"))
+    );
     assert_eq!(alice.client.people_list(WS).unwrap().entries.len(), 2);
     // Another workspace's reader refuses this one's entry 0 on the stand-in too.
-    assert_eq!(alice.client.append_people("ws_other", &[(&e0.bytes[..], &e0.signature[..])]).unwrap_err().code(), "people_list_refused");
+    assert_eq!(
+        alice
+            .client
+            .append_people("ws_other", &[(&e0.bytes[..], &e0.signature[..])])
+            .unwrap_err()
+            .code(),
+        "people_list_refused"
+    );
 
     append(&alice.client, &[&e2, &e3]).unwrap();
     let served = bob.client.people_list(WS).unwrap();
     assert_eq!(served.head.unwrap().seq, 3);
-    let es: Vec<SignedEntry> = served.entries.iter().map(|e| SignedEntry::from_parts(e.bytes.clone(), &e.signature).unwrap()).collect();
+    let es: Vec<SignedEntry> = served
+        .entries
+        .iter()
+        .map(|e| SignedEntry::from_parts(e.bytes.clone(), &e.signature).unwrap())
+        .collect();
     assert_eq!(es, vec![e0, e1, e2, e3], "byte for byte, in order");
     let l = PeopleList::verify(&es, Some(l1.head()), &chains, WS).unwrap();
     assert!(l.cluster("design").is_some() && l.person(&bob.chain.root()).is_some());
@@ -174,7 +249,12 @@ fn cl01_the_stand_in_keeps_each_machines_newest_cluster_record_at_the_next_revis
 #[test]
 fn cl04b_a_holder_writes_a_teammates_session_into_their_sessions_and_nowhere_else() {
     let server = Server::new();
-    let (maya, dana, eve, mallory) = (person(&server, "maya"), person(&server, "dana"), person(&server, "eve"), person(&server, "mallory"));
+    let (maya, dana, eve, mallory) = (
+        person(&server, "maya"),
+        person(&server, "dana"),
+        person(&server, "eve"),
+        person(&server, "mallory"),
+    );
     let ws = maya.client.verify_key().unwrap().workspace;
     for who in [&dana, &eve] {
         let email = who.client.verify_key().unwrap().email;
@@ -184,26 +264,81 @@ fn cl04b_a_holder_writes_a_teammates_session_into_their_sessions_and_nowhere_els
     let id = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
     let wrapped = format!("01{}", "ab".repeat(73));
     let desk = maya.client.holder_for(&ws, &dana_user);
-    desk.put_sync_session(id, &wrapped, None, None, None).unwrap();
-    let lease = desk.acquire_lease(id, &maya.device.to_string(), 60, "development").unwrap();
-    assert!(!lease.relay_ticket.is_empty(), "a host ticket for the holder's device");
+    desk.put_sync_session(id, &wrapped, None, None, None)
+        .unwrap();
+    let lease = desk
+        .acquire_lease(id, &maya.device.to_string(), 60, "development")
+        .unwrap();
+    assert!(
+        !lease.relay_ticket.is_empty(),
+        "a host ticket for the holder's device"
+    );
     // Dana's: read with her own calls, and nobody's else.
     let s = dana.client.show_sync_session(id).unwrap();
-    assert_eq!((s.owner_user_id.as_str(), s.wrapped_key.as_str()), (dana_user.as_str(), wrapped.as_str()));
-    assert_eq!(maya.client.show_sync_session(id).unwrap_err().status, 404, "never in the holder's own sessions");
+    assert_eq!(
+        (s.owner_user_id.as_str(), s.wrapped_key.as_str()),
+        (dana_user.as_str(), wrapped.as_str())
+    );
+    assert_eq!(
+        maya.client.show_sync_session(id).unwrap_err().status,
+        404,
+        "never in the holder's own sessions"
+    );
     // Another member can't reach the session Maya's machine hosts, nor
     // hold for Dana's own sessions; an outsider holds for no one; nobody
     // holds for themselves.
     let other = eve.client.holder_for(&ws, &dana_user);
     assert_eq!(other.show_sync_session(id).unwrap_err().status, 404);
-    assert_eq!(other.acquire_lease(id, &eve.device.to_string(), 60, "development").unwrap_err().status, 404);
+    assert_eq!(
+        other
+            .acquire_lease(id, &eve.device.to_string(), 60, "development")
+            .unwrap_err()
+            .status,
+        404
+    );
     let own = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c";
-    dana.client.put_sync_session(own, &wrapped, None, None, None).unwrap();
-    assert_eq!(desk.acquire_lease(own, &maya.device.to_string(), 60, "development").unwrap_err().status, 404, "a teammate's own session is never a holder's");
-    assert_eq!(mallory.client.holder_for(&ws, &dana_user).put_sync_session("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d", &wrapped, None, None, None).unwrap_err().status, 404);
+    dana.client
+        .put_sync_session(own, &wrapped, None, None, None)
+        .unwrap();
+    assert_eq!(
+        desk.acquire_lease(own, &maya.device.to_string(), 60, "development")
+            .unwrap_err()
+            .status,
+        404,
+        "a teammate's own session is never a holder's"
+    );
+    assert_eq!(
+        mallory
+            .client
+            .holder_for(&ws, &dana_user)
+            .put_sync_session(
+                "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5d",
+                &wrapped,
+                None,
+                None,
+                None
+            )
+            .unwrap_err()
+            .status,
+        404
+    );
     let maya_user = maya.client.verify_key().unwrap().user_id;
-    assert_eq!(dana.client.holder_for(&ws, &dana_user).show_sync_session(id).unwrap_err().status, 404);
-    assert_eq!(dana.client.holder_for(&ws, &maya_user).show_sync_session(own).unwrap_err().status, 404);
+    assert_eq!(
+        dana.client
+            .holder_for(&ws, &dana_user)
+            .show_sync_session(id)
+            .unwrap_err()
+            .status,
+        404
+    );
+    assert_eq!(
+        dana.client
+            .holder_for(&ws, &maya_user)
+            .show_sync_session(own)
+            .unwrap_err()
+            .status,
+        404
+    );
     // Sessions alone: nothing else of Dana's is under it.
     assert_eq!(desk.list_sync_sessions("", 10).unwrap_err().status, 404);
 }

@@ -37,8 +37,10 @@
 //! here parses one, and every byte of one is held in `Login`, which prints
 //! a placeholder and is wiped when dropped (R-LOGIN-11).
 
-use crate::device_chain::{refused_in_name, Chain, Kind as DeviceKind};
-use crate::e2e::{self, DeviceId, DeviceKey, Error, SigningKey, DEVICES_OVERHEAD, DEVICE_RECIPIENT};
+use crate::device_chain::{Chain, Kind as DeviceKind, refused_in_name};
+use crate::e2e::{
+    self, DEVICE_RECIPIENT, DEVICES_OVERHEAD, DeviceId, DeviceKey, Error, SigningKey,
+};
 use zeroize::Zeroizing;
 
 /// The label the body is sealed and signed under.
@@ -134,7 +136,9 @@ impl Kind {
     }
 
     fn of(b: u8) -> Option<Kind> {
-        [Kind::Claude, Kind::Codex].into_iter().find(|k| k.byte() == b)
+        [Kind::Claude, Kind::Codex]
+            .into_iter()
+            .find(|k| k.byte() == b)
     }
 }
 
@@ -152,7 +156,12 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 4] = [Reason::NotShared, Reason::NotFile, Reason::TooLarge, Reason::Unreadable];
+    pub const ALL: [Reason; 4] = [
+        Reason::NotShared,
+        Reason::NotFile,
+        Reason::TooLarge,
+        Reason::Unreadable,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -187,8 +196,15 @@ impl Reason {
 /// names the account not installed otherwise.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Entry {
-    Login { account: String, kind: Kind, login: Login },
-    NotShared { account: String, reason: Reason },
+    Login {
+        account: String,
+        kind: Kind,
+        login: Login,
+    },
+    NotShared {
+        account: String,
+        reason: Reason,
+    },
 }
 
 impl Entry {
@@ -211,7 +227,9 @@ fn err(s: &str) -> Error {
 }
 
 fn refused() -> Error {
-    err("the logins answer does not check out: it was changed, or was not sealed by the machine asked, for this machine and this command. Nothing is written")
+    err(
+        "the logins answer does not check out: it was changed, or was not sealed by the machine asked, for this machine and this command. Nothing is written",
+    )
 }
 
 /// Whether `s` is an account name an answer or a `logins` command carries:
@@ -221,7 +239,12 @@ fn refused() -> Error {
 /// and not `.` or `..`. The target makes an account's directory from its
 /// name, so a name that could leave the accounts directory is no name.
 pub fn account_fits(s: &str) -> bool {
-    !s.is_empty() && s.len() <= MAX_ACCOUNT && !matches!(s, "." | "..") && !s.chars().any(|c| c == '/' || c == '\\' || c.is_whitespace() || c.is_control() || refused_in_name(c))
+    !s.is_empty()
+        && s.len() <= MAX_ACCOUNT
+        && !matches!(s, "." | "..")
+        && !s.chars().any(|c| {
+            c == '/' || c == '\\' || c.is_whitespace() || c.is_control() || refused_in_name(c)
+        })
 }
 
 fn id_fits(id: &str) -> bool {
@@ -261,17 +284,23 @@ fn fit(sorted: &[&Entry], room: usize) -> Option<Vec<bool>> {
 /// What the entries add to a body, each login carried or not as `carried`
 /// says.
 fn entries_len(sorted: &[&Entry], carried: &[bool]) -> usize {
-    sorted.iter().zip(carried).map(|(e, c)| match e {
-        Entry::Login { login, .. } if *c => named_len(e) + carried_len(login),
-        _ => named_len(e),
-    }).sum()
+    sorted
+        .iter()
+        .zip(carried)
+        .map(|(e, c)| match e {
+            Entry::Login { login, .. } if *c => named_len(e) + carried_len(login),
+            _ => named_len(e),
+        })
+        .sum()
 }
 
 /// The body for the command `id` (lower case already): each login of
 /// `sorted` carried when `carried` says so, else named `too_large`. Built
 /// in one allocation, wiped when dropped.
 fn body(sorted: &[&Entry], id: &str, carried: &[bool]) -> Zeroizing<Vec<u8>> {
-    let mut v = Zeroizing::new(Vec::with_capacity(2 + id.len() + 2 + entries_len(sorted, carried)));
+    let mut v = Zeroizing::new(Vec::with_capacity(
+        2 + id.len() + 2 + entries_len(sorted, carried),
+    ));
     v.push(BODY_V1);
     v.push(id.len() as u8);
     v.extend_from_slice(id.as_bytes());
@@ -283,7 +312,11 @@ fn body(sorted: &[&Entry], id: &str, carried: &[bool]) -> Zeroizing<Vec<u8>> {
     };
     for (e, c) in sorted.iter().zip(carried) {
         match e {
-            Entry::Login { account, kind, login } if *c => {
+            Entry::Login {
+                account,
+                kind,
+                login,
+            } if *c => {
                 named(&mut v, ENTRY_LOGIN, account);
                 v.push(kind.byte());
                 v.extend_from_slice(&(login.len() as u32).to_be_bytes());
@@ -313,19 +346,29 @@ fn body(sorted: &[&Entry], id: &str, carried: &[bool]) -> Zeroizing<Vec<u8>> {
 /// over `MAX_SEALED`, it carries the logins that fit, taken in that order,
 /// and names the rest `too_large`: a login too big for what is left is
 /// named, and a later, smaller one is still carried.
-pub fn seal(answer: &Answer, id: &str, me: (DeviceId, &SigningKey), asker: &DeviceId, chain: &Chain) -> Result<Vec<u8>, Error> {
+pub fn seal(
+    answer: &Answer,
+    id: &str,
+    me: (DeviceId, &SigningKey),
+    asker: &DeviceId,
+    chain: &Chain,
+) -> Result<Vec<u8>, Error> {
     let to = chain
         .devices()
         .iter()
         .find(|d| d.id() == *asker && d.kind == DeviceKind::Device && d.id() != me.0)
-        .ok_or_else(|| err("logins go only to another of your own machines on your verified device list"))?;
+        .ok_or_else(|| {
+            err("logins go only to another of your own machines on your verified device list")
+        })?;
     let id = id.to_ascii_lowercase();
     if !id_fits(&id) {
         return Err(err("the command's id is not one a logins answer binds"));
     }
     let mut sorted: Vec<&Entry> = answer.entries.iter().collect();
     sorted.sort_by(|a, b| a.account().cmp(b.account()));
-    if sorted.len() > usize::from(u16::MAX) || sorted.windows(2).any(|w| w[0].account() == w[1].account()) {
+    if sorted.len() > usize::from(u16::MAX)
+        || sorted.windows(2).any(|w| w[0].account() == w[1].account())
+    {
         return Err(err("a logins answer names each account once"));
     }
     for e in &sorted {
@@ -334,12 +377,22 @@ pub fn seal(answer: &Answer, id: &str, me: (DeviceId, &SigningKey), asker: &Devi
             Entry::NotShared { .. } => true,
         };
         if !account_fits(e.account()) || !fits {
-            return Err(err("a logins answer has an account name that is empty, too long, cannot be shown or cannot name an account, or an empty login"));
+            return Err(err(
+                "a logins answer has an account name that is empty, too long, cannot be shown or cannot name an account, or an empty login",
+            ));
         }
     }
     let room = MAX_SEALED - DEVICES_OVERHEAD - DEVICE_RECIPIENT - (2 + id.len() + 2);
-    let carried = fit(&sorted, room).ok_or_else(|| err("the accounts' names alone do not fit one logins answer"))?;
-    e2e::seal_to_devices(LABEL_LOGINS_V1, LABEL_LOGINS_V1_KEY, &me.0, me.1, &[to.device], &body(&sorted, &id, &carried))
+    let carried = fit(&sorted, room)
+        .ok_or_else(|| err("the accounts' names alone do not fit one logins answer"))?;
+    e2e::seal_to_devices(
+        LABEL_LOGINS_V1,
+        LABEL_LOGINS_V1_KEY,
+        &me.0,
+        me.1,
+        &[to.device],
+        &body(&sorted, &id, &carried),
+    )
 }
 
 fn take<'a>(b: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
@@ -367,17 +420,37 @@ fn account(b: &mut &[u8]) -> Result<String, Error> {
 /// machine; the record's one recipient is this machine; and the command id
 /// its body binds is `id`. Anything else is refused, and a refusal does
 /// not say which check failed.
-pub fn open(sealed: &[u8], id: &str, me: &DeviceKey, asked: &DeviceId, chain: &Chain) -> Result<Answer, Error> {
+pub fn open(
+    sealed: &[u8],
+    id: &str,
+    me: &DeviceKey,
+    asked: &DeviceId,
+    chain: &Chain,
+) -> Result<Answer, Error> {
     let mine = me.id();
     if sealed.len() > MAX_SEALED || sealed.len() < 4 + 16 || *asked == mine {
         return Err(refused());
     }
-    let signer = chain.devices().iter().find(|d| d.id() == *asked && d.kind == DeviceKind::Device).ok_or_else(refused)?;
+    let signer = chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == *asked && d.kind == DeviceKind::Device)
+        .ok_or_else(refused)?;
     // Exactly one recipient, and it is this machine.
     if sealed[2..4] != [0, 1] || sealed[4..20] != mine.0 {
         return Err(refused());
     }
-    let plain = Zeroizing::new(e2e::open_from_devices(sealed, LABEL_LOGINS_V1, LABEL_LOGINS_V1_KEY, asked, &signer.signing, me).map_err(|_| refused())?);
+    let plain = Zeroizing::new(
+        e2e::open_from_devices(
+            sealed,
+            LABEL_LOGINS_V1,
+            LABEL_LOGINS_V1_KEY,
+            asked,
+            &signer.signing,
+            me,
+        )
+        .map_err(|_| refused())?,
+    );
     let mut b = &plain[..];
     if take(&mut b, 1)?[0] != BODY_V1 {
         return Err(refused());
@@ -388,7 +461,9 @@ pub fn open(sealed: &[u8], id: &str, me: &DeviceKey, asked: &DeviceId, chain: &C
     if !id_fits(&sent) || bound != sent.as_bytes() {
         return Err(refused());
     }
-    let count = usize::from(u16::from_be_bytes(take(&mut b, 2)?.try_into().expect("2 bytes")));
+    let count = usize::from(u16::from_be_bytes(
+        take(&mut b, 2)?.try_into().expect("2 bytes"),
+    ));
     let mut entries: Vec<Entry> = Vec::new();
     for _ in 0..count {
         let tag = take(&mut b, 1)?[0];
@@ -404,9 +479,16 @@ pub fn open(sealed: &[u8], id: &str, me: &DeviceKey, asked: &DeviceId, chain: &C
                 if n == 0 {
                     return Err(refused());
                 }
-                Entry::Login { account: name, kind, login: Login::new(take(&mut b, n)?.to_vec()) }
+                Entry::Login {
+                    account: name,
+                    kind,
+                    login: Login::new(take(&mut b, n)?.to_vec()),
+                }
             }
-            ENTRY_NOT_SHARED => Entry::NotShared { account: name, reason: Reason::of(take(&mut b, 1)?[0]).ok_or_else(refused)? },
+            ENTRY_NOT_SHARED => Entry::NotShared {
+                account: name,
+                reason: Reason::of(take(&mut b, 1)?[0]).ok_or_else(refused)?,
+            },
             _ => return Err(refused()),
         });
     }
@@ -423,39 +505,92 @@ mod tests {
     #[test]
     fn the_body_is_the_documented_layout() {
         let entries = [
-            Entry::Login { account: "claude:work".into(), kind: Kind::Claude, login: Login::new(b"placeholder-token-1".to_vec()) },
-            Entry::NotShared { account: "codex".into(), reason: Reason::NotFile },
-            Entry::Login { account: "codex:team".into(), kind: Kind::Codex, login: Login::new(b"{}".to_vec()) },
+            Entry::Login {
+                account: "claude:work".into(),
+                kind: Kind::Claude,
+                login: Login::new(b"placeholder-token-1".to_vec()),
+            },
+            Entry::NotShared {
+                account: "codex".into(),
+                reason: Reason::NotFile,
+            },
+            Entry::Login {
+                account: "codex:team".into(),
+                kind: Kind::Codex,
+                login: Login::new(b"{}".to_vec()),
+            },
         ];
         let sorted: Vec<&Entry> = entries.iter().collect();
         let all = [true, false, true];
         let got = body(&sorted, "ab", &all);
         let want = [
-            &[1u8, 2][..], b"ab", &[0, 3],
-            &[1, 11], b"claude:work", &[1, 0, 0, 0, 19], b"placeholder-token-1",
-            &[2, 5], b"codex", &[2],
-            &[1, 10], b"codex:team", &[2, 0, 0, 0, 2], b"{}",
+            &[1u8, 2][..],
+            b"ab",
+            &[0, 3],
+            &[1, 11],
+            b"claude:work",
+            &[1, 0, 0, 0, 19],
+            b"placeholder-token-1",
+            &[2, 5],
+            b"codex",
+            &[2],
+            &[1, 10],
+            b"codex:team",
+            &[2, 0, 0, 0, 2],
+            b"{}",
         ]
         .concat();
         assert_eq!(&got[..], &want[..]);
         assert_eq!(got.len(), 2 + 2 + 2 + entries_len(&sorted, &all));
         // A login not carried is named and nothing more.
         let cut = body(&sorted, "ab", &[true, false, false]);
-        assert_eq!(&cut[cut.len() - 13..], &[&[2u8, 10][..], b"codex:team", &[3]].concat()[..]);
-        assert_eq!(cut.len(), 2 + 2 + 2 + entries_len(&sorted, &[true, false, false]));
+        assert_eq!(
+            &cut[cut.len() - 13..],
+            &[&[2u8, 10][..], b"codex:team", &[3]].concat()[..]
+        );
+        assert_eq!(
+            cut.len(),
+            2 + 2 + 2 + entries_len(&sorted, &[true, false, false])
+        );
     }
 
     #[test]
     fn each_login_is_carried_when_it_still_fits_in_name_order() {
-        let login = |account: &str, n: usize| Entry::Login { account: account.into(), kind: Kind::Codex, login: Login::new(vec![b'x'; n]) };
-        let entries = [login("a", 100), Entry::NotShared { account: "b".into(), reason: Reason::NotFile }, login("c", 50), login("d", 10)];
+        let login = |account: &str, n: usize| Entry::Login {
+            account: account.into(),
+            kind: Kind::Codex,
+            login: Login::new(vec![b'x'; n]),
+        };
+        let entries = [
+            login("a", 100),
+            Entry::NotShared {
+                account: "b".into(),
+                reason: Reason::NotFile,
+            },
+            login("c", 50),
+            login("d", 10),
+        ];
         let sorted: Vec<&Entry> = entries.iter().collect();
         let names: usize = sorted.iter().map(|e| named_len(e)).sum();
-        assert_eq!(fit(&sorted, names + 104 + 54 + 14), Some(vec![true, false, true, true]), "all of them");
+        assert_eq!(
+            fit(&sorted, names + 104 + 54 + 14),
+            Some(vec![true, false, true, true]),
+            "all of them"
+        );
         // One too big for the room is named, and the smaller ones after it are still carried.
-        assert_eq!(fit(&sorted, names + 54 + 14), Some(vec![false, false, true, true]));
-        assert_eq!(fit(&sorted, names + 104 + 13), Some(vec![true, false, false, false]), "one byte short of the last");
-        assert_eq!(fit(&sorted, names + 104 + 14), Some(vec![true, false, false, true]));
+        assert_eq!(
+            fit(&sorted, names + 54 + 14),
+            Some(vec![false, false, true, true])
+        );
+        assert_eq!(
+            fit(&sorted, names + 104 + 13),
+            Some(vec![true, false, false, false]),
+            "one byte short of the last"
+        );
+        assert_eq!(
+            fit(&sorted, names + 104 + 14),
+            Some(vec![true, false, false, true])
+        );
         assert_eq!(fit(&sorted, names), Some(vec![false; 4]));
         assert_eq!(fit(&sorted, names - 1), None, "the names alone do not fit");
         for room in [names, names + 14, names + 68, names + 172] {
@@ -469,9 +604,16 @@ mod tests {
         let l = Login::new(b"placeholder-token-1".to_vec());
         assert_eq!(format!("{l}"), PLACEHOLDER);
         assert_eq!(format!("{l:?}"), PLACEHOLDER);
-        let e = Entry::Login { account: "claude:work".into(), kind: Kind::Claude, login: l };
+        let e = Entry::Login {
+            account: "claude:work".into(),
+            kind: Kind::Claude,
+            login: l,
+        };
         let shown = format!("{:?}", Answer { entries: vec![e] });
-        assert!(!shown.contains("placeholder-token") && shown.contains(PLACEHOLDER), "{shown}");
+        assert!(
+            !shown.contains("placeholder-token") && shown.contains(PLACEHOLDER),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -479,8 +621,14 @@ mod tests {
         for r in Reason::ALL {
             assert_eq!(Reason::of(r.byte()), Some(r));
         }
-        assert_eq!(Reason::ALL.map(Reason::code), ["not_shared", "not_file", "too_large", "unreadable"]);
-        assert_eq!((Kind::of(1), Kind::of(2), Kind::of(3), Reason::of(0)), (Some(Kind::Claude), Some(Kind::Codex), None, None));
+        assert_eq!(
+            Reason::ALL.map(Reason::code),
+            ["not_shared", "not_file", "too_large", "unreadable"]
+        );
+        assert_eq!(
+            (Kind::of(1), Kind::of(2), Kind::of(3), Reason::of(0)),
+            (Some(Kind::Claude), Some(Kind::Codex), None, None)
+        );
         assert_eq!(Reason::of(5), None);
     }
 }

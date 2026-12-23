@@ -122,7 +122,15 @@ pub fn hosted(sessions: &Path, session: &str) -> Option<Hosted> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => Vec::new(),
     };
-    Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted { teammate: String::new(), user: String::new(), name: "a teammate".into(), workspace: String::new(), instance: String::new(), reach: Vec::new(), from: Vec::new() }))
+    Some(serde_json::from_slice(&bytes).unwrap_or_else(|_| Hosted {
+        teammate: String::new(),
+        user: String::new(),
+        name: "a teammate".into(),
+        workspace: String::new(),
+        instance: String::new(),
+        reach: Vec::new(),
+        from: Vec::new(),
+    }))
 }
 
 /// Writes `h` for `session`, all at once.
@@ -131,16 +139,25 @@ pub fn host(sessions: &Path, session: &str, h: &Hosted) -> Result<(), String> {
         return Err(format!("{session:?} is not a session id"));
     }
     let dir = sessions.join(session);
-    crate::log::private_dir(&dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
+    crate::log::private_dir(&dir)
+        .map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
     let (tmp, to) = (dir.join(format!("{HOSTED}.tmp")), dir.join(HOSTED));
     let bytes = serde_json::to_vec(h).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{} could not be written: {e}", to.display()))
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, &to))
+        .map_err(|e| format!("{} could not be written: {e}", to.display()))
 }
 
 /// The refusal the owner's own devices get for a teammate's session
 /// (R-CLU-14): they see who and how much, never what.
 pub fn not_the_owners(session: &str, h: &Hosted) -> HostAnswer {
-    HostAnswer::refused("teammate_session", format!("session {session} is {}'s, a teammate's. You see who uses this machine and how much, never their sessions. See gruntas machines", h.name))
+    HostAnswer::refused(
+        "teammate_session",
+        format!(
+            "session {session} is {}'s, a teammate's. You see who uses this machine and how much, never their sessions. See gruntas machines",
+            h.name
+        ),
+    )
 }
 
 /// This machine: who it is, and its owner.
@@ -181,12 +198,25 @@ pub struct Now {
 /// The people list this machine pins for `ws`, verified to its head: none
 /// when it pins none, or the list does not verify.
 pub fn list(h: &Host<'_>, ws: &str) -> Option<PeopleList> {
-    let me = Me { api: h.api, chain: h.chain, epoch: 0, device: h.device.id(), signing: h.signing, keys: h.keys, user: h.user.to_string(), name: h.owner.to_string(), home: h.home };
+    let me = Me {
+        api: h.api,
+        chain: h.chain,
+        epoch: 0,
+        device: h.device.id(),
+        signing: h.signing,
+        keys: h.keys,
+        user: h.user.to_string(),
+        name: h.owner.to_string(),
+        home: h.home,
+    };
     match people::read(&me, ws) {
         Ok(State::Pinned(l)) => Some(l),
         Ok(_) => None,
         Err(e) => {
-            eprintln!("gruntas: {ws}'s people list did not verify on this machine, so it takes no teammate's work: {}", e.message);
+            eprintln!(
+                "gruntas: {ws}'s people list did not verify on this machine, so it takes no teammate's work: {}",
+                e.message
+            );
             None
         }
     }
@@ -206,15 +236,45 @@ pub struct Read {
 /// the clusters of `ws` it is in by its own records less frozen ones, the
 /// instances marked shareable here and ready, and its teammate slots.
 pub fn read(list: Option<PeopleList>, sharing: &Sharing, ws: &str, now: &Now) -> Read {
-    let clusters = sharing.joined().filter(|m| m.workspace == ws && !now.frozen.contains(&m.cluster)).map(|m| m.cluster.clone()).collect();
-    let shareable = now.instances.iter().filter(|i| sharing.shareable.contains(&i.name)).cloned().collect();
+    let clusters = sharing
+        .joined()
+        .filter(|m| m.workspace == ws && !now.frozen.contains(&m.cluster))
+        .map(|m| m.cluster.clone())
+        .collect();
+    let shareable = now
+        .instances
+        .iter()
+        .filter(|i| sharing.shareable.contains(&i.name))
+        .cloned()
+        .collect();
     let total = sharing.cap(now.agent_slots);
-    Read { list, owner: None, clusters, shareable, slots: Slots { in_use: now.in_use.min(total), total } }
+    Read {
+        list,
+        owner: None,
+        clusters,
+        shareable,
+        slots: Slots {
+            in_use: now.in_use.min(total),
+            total,
+        },
+    }
 }
 
 impl Read {
     pub fn machine<'a>(&'a self, h: &'a Host<'_>, ws: &'a str, now: &'a Now) -> Machine<'a> {
-        Machine { name: h.name, owner: self.owner.as_deref().unwrap_or(h.owner), workspace: ws, list: self.list.as_ref(), now: now.now, clusters: &self.clusters, ended: &now.ended, accepting: now.accepting, on_battery: now.on_battery, shareable: &self.shareable, slots: self.slots }
+        Machine {
+            name: h.name,
+            owner: self.owner.as_deref().unwrap_or(h.owner),
+            workspace: ws,
+            list: self.list.as_ref(),
+            now: now.now,
+            clusters: &self.clusters,
+            ended: &now.ended,
+            accepting: now.accepting,
+            on_battery: now.on_battery,
+            shareable: &self.shareable,
+            slots: self.slots,
+        }
     }
 }
 
@@ -226,16 +286,35 @@ pub type Deliver<'a> = &'a dyn Fn(&str, super::god::inbox::Steer) -> HostAnswer;
 /// bytes sealed to the sending device; none when it did not open (said
 /// once, as a host command that does not open is). `sender` reads the
 /// teammate's device list (`people::member_chain` on a running host).
-pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::sync::Mutex<Revocations>, sender: &dyn Fn(&str, &str) -> Option<Chain>, deliver: Deliver<'_>, start: Start<'_>) -> Option<(HostAnswer, Vec<u8>)> {
+pub fn answer(
+    h: &Host<'_>,
+    d: &DeliveredCommand,
+    now: &Now,
+    revocations: &std::sync::Mutex<Revocations>,
+    sender: &dyn Fn(&str, &str) -> Option<Chain>,
+    deliver: Deliver<'_>,
+    start: Start<'_>,
+) -> Option<(HostAnswer, Vec<u8>)> {
     let id = d.id.to_ascii_lowercase();
-    let said = |why: String| eprintln!("gruntas: a teammate's command delivered to this machine ({}) did not open, and is not answered: {why}", id.escape_debug());
+    let said = |why: String| {
+        eprintln!(
+            "gruntas: a teammate's command delivered to this machine ({}) did not open, and is not answered: {why}",
+            id.escape_debug()
+        )
+    };
     let Some(from) = DeviceId::parse(&d.from) else {
-        said(format!("the registry names its sender {:?}, which is no device id", d.from.escape_debug().to_string()));
+        said(format!(
+            "the registry names its sender {:?}, which is no device id",
+            d.from.escape_debug().to_string()
+        ));
         return None;
     };
     let ws = d.workspace.as_str();
     let Some(chain) = sender(ws, &d.user) else {
-        said(format!("the device list of user {} could not be read or verified", d.user.escape_debug()));
+        said(format!(
+            "the device list of user {} could not be read or verified",
+            d.user.escape_debug()
+        ));
         return None;
     };
     let request = match teammate::open_request(&d.sealed, ws, &id, &from, h.device, &chain) {
@@ -250,9 +329,16 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
         Sharing::default()
     });
     let mut read = read(list(h, ws), &sharing, ws, now);
-    read.owner = read.list.as_ref().and_then(|l| l.person(&h.chain.root())).map(|p| p.name.clone());
+    read.owner = read
+        .list
+        .as_ref()
+        .and_then(|l| l.person(&h.chain.root()))
+        .map(|p| p.name.clone());
     let m = read.machine(h, ws, now);
-    let asker = Asker { chain: &chain, user: &d.user };
+    let asker = Asker {
+        chain: &chain,
+        user: &d.user,
+    };
     // The person's standing seen again on every request, so one removed
     // since is revoked from the first time this machine hears of it.
     // Never an older cut of a member's device list than this machine has
@@ -266,7 +352,10 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
     }
     let revoked = {
         let mut r = revocations.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(p) = m.list.and_then(|l| l.people().iter().find(|p| p.user == d.user)) {
+        if let Some(p) = m
+            .list
+            .and_then(|l| l.people().iter().find(|p| p.user == d.user))
+        {
             r.observe(&m, &[(p.root, p.user.clone())]);
             keep_revocations(h.home, &r);
         }
@@ -274,23 +363,67 @@ pub fn answer(h: &Host<'_>, d: &DeliveredCommand, now: &Now, revocations: &std::
     };
     // Late, or claiming to wait longer than the registry holds a command:
     // a request can't be replayed past that, whatever its sender said.
-    let now_ms = i64::try_from(now.now).unwrap_or(i64::MAX).saturating_mul(1000);
-    let late = now_ms > request.not_after_ms() || request.not_after_ms().saturating_sub(now_ms) > MOST_WAIT_MS;
+    let now_ms = i64::try_from(now.now)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1000);
+    let late = now_ms > request.not_after_ms()
+        || request.not_after_ms().saturating_sub(now_ms) > MOST_WAIT_MS;
     let answer = match request {
-        _ if late => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the request reached {} after you stopped waiting for it, so nothing was done. Send it again", h.name)),
-        Request::Run(run) if run.workspace != ws => HostAnswer::refused(teammate::Refusal::BadRequest.code(), format!("the task names workspace {} but came under {ws}", run.workspace.escape_debug())),
+        _ if late => HostAnswer::refused(
+            teammate::Refusal::BadRequest.code(),
+            format!(
+                "the request reached {} after you stopped waiting for it, so nothing was done. Send it again",
+                h.name
+            ),
+        ),
+        Request::Run(run) if run.workspace != ws => HostAnswer::refused(
+            teammate::Refusal::BadRequest.code(),
+            format!(
+                "the task names workspace {} but came under {ws}",
+                run.workspace.escape_debug()
+            ),
+        ),
         Request::Run(run) => match teammate::admit(&m, &asker, &run, revoked) {
             Err((refusal, line)) => HostAnswer::refused(refusal.code(), line),
-            Ok(admitted) => start(&Hosting { admitted, run: *run, user: d.user.clone(), signer: from.to_string() }),
+            Ok(admitted) => start(&Hosting {
+                admitted,
+                run: *run,
+                user: d.user.clone(),
+                signer: from.to_string(),
+            }),
         },
-        Request::Message { session, text, .. } => steer(h, &m, &asker, revoked, &session, deliver, |origin| super::god::inbox::Steer::Message { id: id.clone(), text, origin, at: jiff::Timestamp::now().to_string() }),
-        Request::Interrupt { session, .. } => steer(h, &m, &asker, revoked, &session, deliver, |origin| super::god::inbox::Steer::Interrupt { id: id.clone(), origin, at: jiff::Timestamp::now().to_string() }),
+        Request::Message { session, text, .. } => {
+            steer(h, &m, &asker, revoked, &session, deliver, |origin| {
+                super::god::inbox::Steer::Message {
+                    id: id.clone(),
+                    text,
+                    origin,
+                    at: jiff::Timestamp::now().to_string(),
+                }
+            })
+        }
+        Request::Interrupt { session, .. } => {
+            steer(h, &m, &asker, revoked, &session, deliver, |origin| {
+                super::god::inbox::Steer::Interrupt {
+                    id: id.clone(),
+                    origin,
+                    at: jiff::Timestamp::now().to_string(),
+                }
+            })
+        }
     };
-    let to = chain.devices().iter().find(|x| x.id() == from).map(|x| x.device)?;
+    let to = chain
+        .devices()
+        .iter()
+        .find(|x| x.id() == from)
+        .map(|x| x.device)?;
     match teammate::seal_answer(&answer, ws, &id, &h.device.id(), h.signing, &to) {
         Ok(sealed) => Some((answer, sealed)),
         Err(e) => {
-            eprintln!("gruntas: the answer to a teammate's command ({}) could not be sealed: {e}", id.escape_debug());
+            eprintln!(
+                "gruntas: the answer to a teammate's command ({}) could not be sealed: {e}",
+                id.escape_debug()
+            );
             None
         }
     }
@@ -307,17 +440,26 @@ pub(crate) fn seen_head(home: &Path, chain: &Chain) -> Result<(), String> {
     // their own: one at a time, across them too.
     crate::log::private_dir(path.parent().expect("a parent")).map_err(|e| e.to_string())?;
     let _held = heads_lock(&path.with_extension("lock"))?;
-    let mut heads: std::collections::BTreeMap<String, u64> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut heads: std::collections::BTreeMap<String, u64> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let (root, seq) = (e2e::hex(&chain.root()), chain.head().seq);
     match heads.get(&root) {
-        Some(&held) if seq < held => return Err(format!("the registry served their device list at entry {seq}, older than entry {held} this machine has verified")),
+        Some(&held) if seq < held => {
+            return Err(format!(
+                "the registry served their device list at entry {seq}, older than entry {held} this machine has verified"
+            ));
+        }
         Some(&held) if seq == held => return Ok(()),
         _ => {}
     }
     heads.insert(root, seq);
     let bytes = serde_json::to_vec(&heads).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("{} could not be written: {e}", path.display()))
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("{} could not be written: {e}", path.display()))
 }
 
 /// `flock` on `path`, held while the file lives.
@@ -326,14 +468,20 @@ fn heads_lock(path: &Path) -> Result<std::fs::File, String> {
     o.create(true).truncate(false).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let f = o.open(path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+    let f = o
+        .open(path)
+        .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         // SAFETY: flock on a descriptor this function owns; released when
         // the returned file closes.
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!("{} could not be locked: {}", path.display(), std::io::Error::last_os_error()));
+            return Err(format!(
+                "{} could not be locked: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            ));
         }
     }
     Ok(f)
@@ -362,16 +510,37 @@ pub type Start<'a> = &'a dyn Fn(&Hosting) -> HostAnswer;
 /// The machine's `steer` setting is not read: it governs agents among the
 /// owner's own sessions, and a teammate's reach is their own sessions,
 /// at every setting (R-CLU-14, D11).
-fn steer(h: &Host<'_>, m: &Machine<'_>, asker: &Asker<'_>, revoked: bool, session: &str, deliver: Deliver<'_>, made: impl FnOnce(gruntas_client::protocol::Origin) -> super::god::inbox::Steer) -> HostAnswer {
+fn steer(
+    h: &Host<'_>,
+    m: &Machine<'_>,
+    asker: &Asker<'_>,
+    revoked: bool,
+    session: &str,
+    deliver: Deliver<'_>,
+    made: impl FnOnce(gruntas_client::protocol::Origin) -> super::god::inbox::Steer,
+) -> HostAnswer {
     let person = match teammate::member(m, asker) {
         Ok(p) => p,
         Err((refusal, line)) => return HostAnswer::refused(refusal.code(), line),
     };
     let starter = hosted(h.sessions, session).and_then(|x| x.root());
     if revoked || !teammate::reaches(Reacher::Teammate(&person.root), starter.as_ref()) {
-        return HostAnswer::refused("not_your_session", format!("{} has no session {session} of yours. You reach only the sessions you started there", h.name));
+        return HostAnswer::refused(
+            "not_your_session",
+            format!(
+                "{} has no session {session} of yours. You reach only the sessions you started there",
+                h.name
+            ),
+        );
     }
-    let origin = gruntas_client::protocol::Origin { kind: gruntas_client::protocol::OriginKind::Person, session_id: None, device: Some(person.name.clone()), attendance: None, via: None, role: None };
+    let origin = gruntas_client::protocol::Origin {
+        kind: gruntas_client::protocol::OriginKind::Person,
+        session_id: None,
+        device: Some(person.name.clone()),
+        attendance: None,
+        via: None,
+        role: None,
+    };
     deliver(session, made(origin))
 }
 
@@ -379,8 +548,16 @@ fn steer(h: &Host<'_>, m: &Machine<'_>, asker: &Asker<'_>, revoked: bool, sessio
 /// looked at again against `m`, then each turn of a person whose access
 /// ended `STOP_AFTER` or more ago interrupted through `interrupt` and
 /// logged. The lines logged, in order.
-pub fn stop_due(m: &Machine<'_>, revocations: &mut Revocations, running: &[(Turn, String)], interrupt: &dyn Fn(&str)) -> Vec<String> {
-    let held: Vec<([u8; 32], String)> = running.iter().map(|(t, user)| (t.teammate, user.clone())).collect();
+pub fn stop_due(
+    m: &Machine<'_>,
+    revocations: &mut Revocations,
+    running: &[(Turn, String)],
+    interrupt: &dyn Fn(&str),
+) -> Vec<String> {
+    let held: Vec<([u8; 32], String)> = running
+        .iter()
+        .map(|(t, user)| (t.teammate, user.clone()))
+        .collect();
     revocations.observe(m, &held);
     let turns: Vec<Turn> = running.iter().map(|(t, _)| t.clone()).collect();
     let mut said = Vec::new();
@@ -408,7 +585,13 @@ pub fn stop_due(m: &Machine<'_>, revocations: &mut Revocations, running: &[(Turn
 /// rule may be matched as either. The backend's own sandbox holds it to
 /// these (`TurnContext::fence`); its own process, which runs outside that,
 /// keeps its state where it always does.
-pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> String, keep: &[std::path::PathBuf], from: &[std::path::PathBuf]) -> crate::launch::Fence {
+pub fn sandbox(
+    gruntas_home: &Path,
+    home: Option<&Path>,
+    env: &dyn Fn(&str) -> String,
+    keep: &[std::path::PathBuf],
+    from: &[std::path::PathBuf],
+) -> crate::launch::Fence {
     let mut roots: Vec<std::path::PathBuf> = crate::launch::hidden(gruntas_home, env);
     if let Some(h) = home {
         roots.push(h.to_path_buf());
@@ -426,22 +609,44 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
     // One inside another hidden one goes: the outer holds it, and Codex's
     // sandbox can't hide a path inside one it already hid.
     let hidden = spellings(&roots, &roots);
-    let hidden: Vec<std::path::PathBuf> = hidden.iter().filter(|h| !hidden.iter().any(|o| o != *h && h.starts_with(o))).cloned().collect();
+    let hidden: Vec<std::path::PathBuf> = hidden
+        .iter()
+        .filter(|h| !hidden.iter().any(|o| o != *h && h.starts_with(o)))
+        .cloned()
+        .collect();
     // The toolchain in the home: none that is, or holds, something hidden
     // but the home itself.
     let tools: Vec<std::path::PathBuf> = home
-        .map(|h| TOOLCHAIN.iter().map(|t| h.join(t)).filter(|t| t.is_dir()).collect::<Vec<_>>())
+        .map(|h| {
+            TOOLCHAIN
+                .iter()
+                .map(|t| h.join(t))
+                .filter(|t| t.is_dir())
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default()
         .into_iter()
-        .filter(|t| !roots.iter().any(|r| Some(r.as_path()) != home && (r.starts_with(t) || t.starts_with(r))))
+        .filter(|t| {
+            !roots
+                .iter()
+                .any(|r| Some(r.as_path()) != home && (r.starts_with(t) || t.starts_with(r)))
+        })
         .collect();
     let tools = spellings(&tools, &roots);
-    crate::launch::Fence { hidden, open, gits, tools }
+    crate::launch::Fence {
+        hidden,
+        open,
+        gits,
+        tools,
+    }
 }
 
 /// Each of `paths` as given and as it leads; and, under each of `roots`
 /// spelled through a link, as spelled through it too.
-fn spellings(paths: &[std::path::PathBuf], roots: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+fn spellings(
+    paths: &[std::path::PathBuf],
+    roots: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
     let mut out: Vec<std::path::PathBuf> = Vec::new();
     let mut add = |p: std::path::PathBuf| {
         if !out.contains(&p) {
@@ -500,10 +705,18 @@ const TOOLCHAIN: [&str; 22] = [
 /// owner just made (`Hosted::reach`).
 pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
     let git = |args: &[&str]| {
-        gruntas_api::git::query(cwd).ok()?.args(args).output().ok().filter(|o| o.status.success()).map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        gruntas_api::git::query(cwd)
+            .ok()?
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
     };
     let canon = |p: std::path::PathBuf| p.canonicalize().unwrap_or(p);
-    let mut keep = vec![canon(git(&["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_path_buf()))];
+    let mut keep = vec![canon(
+        git(&["rev-parse", "--show-toplevel"]).unwrap_or_else(|| cwd.to_path_buf()),
+    )];
     keep.extend(git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]).map(canon));
     keep.extend(git(&["rev-parse", "--path-format=absolute", "--git-dir"]).map(canon));
     keep.dedup();
@@ -518,8 +731,14 @@ pub fn reach(cwd: &Path) -> Vec<std::path::PathBuf> {
 /// the owner's; and no alternates, grafts or replace refs, which would
 /// read the owner's objects or stand others in for the snapshot.
 pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
-    let [top, common, gitdir] = reach else { return Err("the task's repository is not recorded".into()) };
-    let bad = |what: &str| Err(format!("the task changed its repository's {what}, so gruntas does not read it"));
+    let [top, common, gitdir] = reach else {
+        return Err("the task's repository is not recorded".into());
+    };
+    let bad = |what: &str| {
+        Err(format!(
+            "the task changed its repository's {what}, so gruntas does not read it"
+        ))
+    };
     let canon = |p: &Path| p.canonicalize().ok();
     let dot_git = top.join(".git");
     if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
@@ -527,10 +746,13 @@ pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
     }
     let pointed = |file: &Path, key: &str, base: &Path| -> Option<std::path::PathBuf> {
         let text = std::fs::read_to_string(file).ok()?;
-        let at = std::path::PathBuf::from(text.trim().strip_prefix(key).unwrap_or(text.trim()).trim());
+        let at =
+            std::path::PathBuf::from(text.trim().strip_prefix(key).unwrap_or(text.trim()).trim());
         canon(&if at.is_absolute() { at } else { base.join(at) })
     };
-    if pointed(&dot_git, "gitdir:", top).as_ref() != canon(gitdir).as_ref() || canon(gitdir).is_none() {
+    if pointed(&dot_git, "gitdir:", top).as_ref() != canon(gitdir).as_ref()
+        || canon(gitdir).is_none()
+    {
         return bad(".git file");
     }
     if pointed(&gitdir.join("commondir"), "", gitdir).as_ref() != canon(common).as_ref() {
@@ -538,12 +760,20 @@ pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
     }
     // A `commondir` in the repository itself would lead git run there
     // (`worktree::drop_apart`) to another one, the owner's clone included.
-    for f in ["commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "refs/replace"] {
+    for f in [
+        "commondir",
+        "objects/info/alternates",
+        "objects/info/http-alternates",
+        "info/grafts",
+        "refs/replace",
+    ] {
         if std::fs::symlink_metadata(common.join(f)).is_ok() {
             return bad(f);
         }
     }
-    if std::fs::read_to_string(common.join("packed-refs")).is_ok_and(|r| r.contains("refs/replace/")) {
+    if std::fs::read_to_string(common.join("packed-refs"))
+        .is_ok_and(|r| r.contains("refs/replace/"))
+    {
         return bad("replace refs");
     }
     let mut dirs = vec![common.clone()];
@@ -564,7 +794,15 @@ pub fn untampered(reach: &[std::path::PathBuf]) -> Result<(), String> {
 }
 
 /// Where a home keeps git's credentials and the keys it pushes with.
-const CREDENTIALS: [&str; 7] = [".gitconfig", ".git-credentials", ".config/git", ".config/gh", ".ssh", ".netrc", ".gnupg"];
+const CREDENTIALS: [&str; 7] = [
+    ".gitconfig",
+    ".git-credentials",
+    ".config/git",
+    ".config/gh",
+    ".ssh",
+    ".netrc",
+    ".gnupg",
+];
 
 /// The file beside `HOSTED` holding the teammate's grant, the owner's alone
 /// to read: the session key the bridge seals under.
@@ -579,20 +817,37 @@ struct Kept {
 
 /// `session` made a teammate's here, before anything of it exists: `h`
 /// written, then the grant beside it, private.
-pub fn keep(sessions: &Path, h: &Hosted, grant: &teammate::SessionGrant, signer: &str) -> Result<(), String> {
+pub fn keep(
+    sessions: &Path,
+    h: &Hosted,
+    grant: &teammate::SessionGrant,
+    signer: &str,
+) -> Result<(), String> {
     let session = &grant.session;
     host(sessions, session, h)?;
     let dir = sessions.join(session);
-    let bytes = serde_json::to_vec(&Kept { grant: grant.clone(), signer: signer.to_string() }).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&Kept {
+        grant: grant.clone(),
+        signer: signer.to_string(),
+    })
+    .map_err(|e| e.to_string())?;
     let (tmp, to) = (dir.join(format!("{GRANT}.tmp")), dir.join(GRANT));
-    private_write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &to)).map_err(|e| format!("{} could not be written: {e}", to.display()))
+    private_write(&tmp, &bytes)
+        .and_then(|()| std::fs::rename(&tmp, &to))
+        .map_err(|e| format!("{} could not be written: {e}", to.display()))
 }
 
 #[cfg(unix)]
 fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?.write_all(bytes)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(bytes)
 }
 
 #[cfg(not(unix))]
@@ -605,16 +860,35 @@ fn private_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// under their grant. One with a teammate record and no readable grant is
 /// refused: it is never published under the owner's key.
 pub fn bridged(sessions: &Path, session: &str, o: &mut super::host::Options) -> Result<(), String> {
-    let Some(h) = hosted(sessions, session) else { return Ok(()) };
-    let refused = |why: String| format!("session {session} is {}'s, a teammate's, and {why}, so it is not published", h.name);
-    let kept: Kept = std::fs::read(sessions.join(session).join(GRANT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| refused("its grant can't be read".into()))?;
-    let key = kept.grant.key().ok_or_else(|| refused("its grant's key is not 64 hex digits".into()))?;
+    let Some(h) = hosted(sessions, session) else {
+        return Ok(());
+    };
+    let refused = |why: String| {
+        format!(
+            "session {session} is {}'s, a teammate's, and {why}, so it is not published",
+            h.name
+        )
+    };
+    let kept: Kept = std::fs::read(sessions.join(session).join(GRANT))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| refused("its grant can't be read".into()))?;
+    let key = kept
+        .grant
+        .key()
+        .ok_or_else(|| refused("its grant's key is not 64 hex digits".into()))?;
     if h.workspace.is_empty() || h.user.is_empty() || kept.grant.session != session {
         return Err(refused("its record does not name whose it is".into()));
     }
     let owner = o.own_api().clone();
     o.api = std::sync::Arc::new(owner.holder_for(&h.workspace, &h.user));
-    o.grant = Some(super::host::Granted { keys: e2e::SessionKeys::from(key), wrapped: kept.grant.wrapped.to_ascii_lowercase(), signature: kept.grant.signature, signer: kept.signer, owner });
+    o.grant = Some(super::host::Granted {
+        keys: e2e::SessionKeys::from(key),
+        wrapped: kept.grant.wrapped.to_ascii_lowercase(),
+        signature: kept.grant.signature,
+        signer: kept.signer,
+        owner,
+    });
     Ok(())
 }
 
@@ -633,7 +907,9 @@ impl Drop for Held<'_> {
 }
 
 impl Running {
-    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, (Turn, String, String)>> {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, (Turn, String, String)>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -645,7 +921,10 @@ impl Running {
             return None;
         }
         let session = t.session.clone();
-        r.insert(session.clone(), (t, user.to_string(), workspace.to_string()));
+        r.insert(
+            session.clone(),
+            (t, user.to_string(), workspace.to_string()),
+        );
         Some(Held(self, session))
     }
 
@@ -656,7 +935,11 @@ impl Running {
 
     /// The turns running in `workspace`, each with its person's user id.
     pub fn in_workspace(&self, workspace: &str) -> Vec<(Turn, String)> {
-        self.lock().values().filter(|(_, _, ws)| ws == workspace).map(|(t, user, _)| (t.clone(), user.clone())).collect()
+        self.lock()
+            .values()
+            .filter(|(_, _, ws)| ws == workspace)
+            .map(|(t, user, _)| (t.clone(), user.clone()))
+            .collect()
     }
 
     /// The workspaces any turn here runs under.
@@ -676,15 +959,24 @@ pub fn running() -> &'static Running {
 /// `teammates/revocations.json`; none when it has none or can't read it.
 pub fn revocations(home: &Path) -> Revocations {
     let path = home.join("teammates").join("revocations.json");
-    let kept: std::collections::BTreeMap<String, u64> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    Revocations::from_entries(kept.into_iter().filter_map(|(r, at)| Some((e2e::unhex(&r)?.try_into().ok()?, at))))
+    let kept: std::collections::BTreeMap<String, u64> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    Revocations::from_entries(
+        kept.into_iter()
+            .filter_map(|(r, at)| Some((e2e::unhex(&r)?.try_into().ok()?, at))),
+    )
 }
 
 /// `r` kept for the next start, said once when it can't be.
 pub fn keep_revocations(home: &Path, r: &Revocations) {
-    let kept: std::collections::BTreeMap<String, u64> = r.entries().map(|(root, at)| (e2e::hex(root), at)).collect();
+    let kept: std::collections::BTreeMap<String, u64> =
+        r.entries().map(|(root, at)| (e2e::hex(root), at)).collect();
     if let Err(e) = write_private_json(&home.join("teammates").join("revocations.json"), &kept) {
-        eprintln!("gruntas: the teammates whose access ended could not be kept, so a restart would give their running turns 10 more minutes: {e}");
+        eprintln!(
+            "gruntas: the teammates whose access ended could not be kept, so a restart would give their running turns 10 more minutes: {e}"
+        );
     }
 }
 
@@ -696,7 +988,9 @@ pub const ANSWERED_FOR: u64 = 70 * 60;
 /// it in the last `ANSWERED_FOR` (`teammates/answered.json`).
 pub fn answered(home: &Path, id: &str, now: u64) -> Option<Vec<u8>> {
     let (at, sealed) = read_answered(home).remove(id)?;
-    (now < at.saturating_add(ANSWERED_FOR)).then(|| e2e::unhex(&sealed)).flatten()
+    (now < at.saturating_add(ANSWERED_FOR))
+        .then(|| e2e::unhex(&sealed))
+        .flatten()
 }
 
 /// `sealed`, the answer to `id`, remembered at `now`; the expired let go.
@@ -710,23 +1004,33 @@ pub fn remember(home: &Path, id: &str, sealed: &[u8], now: u64) -> Result<(), St
 }
 
 fn read_answered(home: &Path) -> std::collections::BTreeMap<String, (u64, String)> {
-    std::fs::read(home.join("teammates").join("answered.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(home.join("teammates").join("answered.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 fn write_private_json(path: &Path, v: &impl Serialize) -> Result<(), String> {
     crate::log::private_dir(path.parent().expect("a parent")).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec(v).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("tmp");
-    private_write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{} could not be written: {e}", path.display()))
+    private_write(&tmp, &bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{} could not be written: {e}", path.display()))
 }
 
 /// A turn of `session` ended on this machine: when it is a teammate's, its
 /// spend goes on the owner's ledger (R-CLU-24, `spend::record`).
 pub fn turn_ended(home: &Path, sessions: &Path, session: &str, spend: &crate::budget::Spend) {
-    let Some(h) = hosted(sessions, session) else { return };
+    let Some(h) = hosted(sessions, session) else {
+        return;
+    };
     let turn = crate::spend::Turn::of(&h.teammate, &h.name, &h.instance, session, spend);
     if let Err(e) = crate::spend::record(home, &turn) {
-        eprintln!("gruntas: {}'s turn in session {session} could not be put on the spend ledger: {e}", h.name);
+        eprintln!(
+            "gruntas: {}'s turn in session {session} could not be put on the spend ledger: {e}",
+            h.name
+        );
     }
 }
 
@@ -750,25 +1054,58 @@ mod tests {
 
     impl Machine {
         fn new(name: &str) -> Machine {
-            let root = std::env::temp_dir().join(format!("gruntas-teammate-{name}-{}", std::process::id()));
+            let root = std::env::temp_dir()
+                .join(format!("gruntas-teammate-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let home = root.join("home");
             let wts = home.join(".local/share/gruntas/worktrees");
-            let m = Machine { gruntas: root.join("elsewhere/.gruntas"), worktree: wts.join("0123456789abcdef/app-1"), own: wts.join("apart/aa.git"), clone: root.join("srv/app"), wts, home, root };
-            for d in [&m.home.join(".ssh"), &m.gruntas, &m.worktree, &m.own.join("objects"), &m.own.join("worktrees/app-1"), &m.wts.join("fedcba9876543210/app-2"), &m.wts.join("apart/bb.git/objects"), &m.clone.join(".git/objects"), &m.home.join("code/app/.git/objects"), &m.home.join(".aws"), &m.home.join(".cargo/bin"), &m.home.join(".rustup/toolchains")] {
+            let m = Machine {
+                gruntas: root.join("elsewhere/.gruntas"),
+                worktree: wts.join("0123456789abcdef/app-1"),
+                own: wts.join("apart/aa.git"),
+                clone: root.join("srv/app"),
+                wts,
+                home,
+                root,
+            };
+            for d in [
+                &m.home.join(".ssh"),
+                &m.gruntas,
+                &m.worktree,
+                &m.own.join("objects"),
+                &m.own.join("worktrees/app-1"),
+                &m.wts.join("fedcba9876543210/app-2"),
+                &m.wts.join("apart/bb.git/objects"),
+                &m.clone.join(".git/objects"),
+                &m.home.join("code/app/.git/objects"),
+                &m.home.join(".aws"),
+                &m.home.join(".cargo/bin"),
+                &m.home.join(".rustup/toolchains"),
+            ] {
                 std::fs::create_dir_all(d).unwrap();
             }
-            std::fs::write(m.home.join(".git-credentials"), "https://maya:token@github.com\n").unwrap();
+            std::fs::write(
+                m.home.join(".git-credentials"),
+                "https://maya:token@github.com\n",
+            )
+            .unwrap();
             std::fs::write(m.home.join(".cargo/credentials.toml"), "token = \"x\"\n").unwrap();
             std::fs::write(m.own.join("config"), "[core]\n\tbare = true\n").unwrap();
             std::fs::write(m.own.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-            std::fs::write(m.own.join("worktrees/app-1/HEAD"), "0000000000000000000000000000000000000000\n").unwrap();
+            std::fs::write(
+                m.own.join("worktrees/app-1/HEAD"),
+                "0000000000000000000000000000000000000000\n",
+            )
+            .unwrap();
             std::fs::write(m.own.join("worktrees/app-1/commondir"), "../..\n").unwrap();
             m
         }
 
         fn env(&self) -> impl Fn(&str) -> String + use<> {
-            let (user, agent) = (self.home.display().to_string(), self.root.join("agent.sock").display().to_string());
+            let (user, agent) = (
+                self.home.display().to_string(),
+                self.root.join("agent.sock").display().to_string(),
+            );
             move |k: &str| match k {
                 "HOME" => user.clone(),
                 "SSH_AUTH_SOCK" => agent.clone(),
@@ -777,8 +1114,22 @@ mod tests {
         }
 
         fn fence(&self) -> crate::launch::Fence {
-            let keep = [self.worktree.clone(), self.own.clone(), self.own.join("worktrees/app-1")];
-            sandbox(&self.gruntas, Some(&self.home), &self.env(), &keep, &[self.clone.clone(), self.clone.join(".git"), self.wts.clone()])
+            let keep = [
+                self.worktree.clone(),
+                self.own.clone(),
+                self.own.join("worktrees/app-1"),
+            ];
+            sandbox(
+                &self.gruntas,
+                Some(&self.home),
+                &self.env(),
+                &keep,
+                &[
+                    self.clone.clone(),
+                    self.clone.join(".git"),
+                    self.wts.clone(),
+                ],
+            )
         }
     }
 
@@ -789,15 +1140,43 @@ mod tests {
     }
 
     #[test]
-    fn a_teammates_session_reaches_its_own_worktree_and_the_toolchain_and_nothing_else_of_the_owners() {
+    fn a_teammates_session_reaches_its_own_worktree_and_the_toolchain_and_nothing_else_of_the_owners()
+     {
         let m = Machine::new("sandbox");
         let fence = m.fence();
         let (home, wts) = (&m.home, &m.wts);
-        for h in [home.join(".gitconfig"), home.join(".git-credentials"), home.join(".ssh/id_ed25519"), home.join(".config/gh"), home.join(".gruntas"), m.gruntas.clone(), m.root.join("agent.sock"), home.join(".aws/credentials"), wts.join("fedcba9876543210/app-2/src"), wts.join("apart/bb.git/objects"), home.join("code/app/.git/objects/pack"), m.clone.join(".git/objects/pack"), m.clone.join("src"), home.join(".cargo/credentials.toml"), home.join(".cargo/config.toml")] {
+        for h in [
+            home.join(".gitconfig"),
+            home.join(".git-credentials"),
+            home.join(".ssh/id_ed25519"),
+            home.join(".config/gh"),
+            home.join(".gruntas"),
+            m.gruntas.clone(),
+            m.root.join("agent.sock"),
+            home.join(".aws/credentials"),
+            wts.join("fedcba9876543210/app-2/src"),
+            wts.join("apart/bb.git/objects"),
+            home.join("code/app/.git/objects/pack"),
+            m.clone.join(".git/objects/pack"),
+            m.clone.join("src"),
+            home.join(".cargo/credentials.toml"),
+            home.join(".cargo/config.toml"),
+        ] {
             assert!(!fence.reaches(&h), "{} is in reach: {fence:?}", h.display());
         }
-        for seen in [m.worktree.join("src/main.rs"), m.own.join("objects"), m.own.join("worktrees/app-1/HEAD"), home.join(".cargo/bin/cargo"), home.join(".rustup/toolchains/stable"), std::path::PathBuf::from("/usr/bin/sh")] {
-            assert!(fence.reaches(&seen), "{} is not in reach: {fence:?}", seen.display());
+        for seen in [
+            m.worktree.join("src/main.rs"),
+            m.own.join("objects"),
+            m.own.join("worktrees/app-1/HEAD"),
+            home.join(".cargo/bin/cargo"),
+            home.join(".rustup/toolchains/stable"),
+            std::path::PathBuf::from("/usr/bin/sh"),
+        ] {
+            assert!(
+                fence.reaches(&seen),
+                "{} is not in reach: {fence:?}",
+                seen.display()
+            );
         }
         // What is made after the turn starts is hidden too: the fence holds
         // the home and the worktrees root whole, and names nothing in them
@@ -806,7 +1185,11 @@ mod tests {
         std::fs::write(&late, "made mid-turn").unwrap();
         std::fs::create_dir_all(next.join("objects")).unwrap();
         std::fs::create_dir_all(wts.join("9999999999999999/app-3")).unwrap();
-        for h in [late.clone(), next.join("objects"), wts.join("9999999999999999/app-3/src")] {
+        for h in [
+            late.clone(),
+            next.join("objects"),
+            wts.join("9999999999999999/app-3/src"),
+        ] {
             assert!(!fence.reaches(&h), "{} is in reach", h.display());
         }
         // A link in the worktree leads only where the task could go itself,
@@ -815,7 +1198,12 @@ mod tests {
         {
             std::os::unix::fs::symlink(&late, m.worktree.join("notes")).unwrap();
             std::os::unix::fs::symlink(home, m.worktree.join("home")).unwrap();
-            for h in [m.worktree.join("notes"), m.worktree.join("home/.ssh"), m.worktree.join("home/new-file"), m.worktree.join("src/../home/.aws")] {
+            for h in [
+                m.worktree.join("notes"),
+                m.worktree.join("home/.ssh"),
+                m.worktree.join("home/new-file"),
+                m.worktree.join("src/../home/.aws"),
+            ] {
                 assert!(!fence.reaches(&h), "{} is in reach", h.display());
             }
         }
@@ -830,28 +1218,93 @@ mod tests {
         let claude = crate::launch::claude_fence(&fence);
         assert_eq!(claude["sandbox"]["failIfUnavailable"], true);
         let fs = &claude["sandbox"]["filesystem"];
-        let has = |v: &serde_json::Value, p: &std::path::Path| v.as_array().unwrap().iter().any(|x| x.as_str() == Some(&*p.display().to_string()));
-        assert!(has(&fs["denyRead"], &m.home) && has(&fs["allowRead"], &m.worktree) && has(&fs["allowRead"], &m.own) && has(&fs["allowRead"], &m.home.join(".cargo/bin")), "{claude}");
-        let rules: Vec<&str> = claude["permissions"]["deny"].as_array().unwrap().iter().filter_map(|r| r.as_str()).collect();
-        assert!(!rules.iter().any(|r| r.contains(&*format!("/{}/**", m.home.display()))), "{rules:?}");
+        let has = |v: &serde_json::Value, p: &std::path::Path| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x.as_str() == Some(&*p.display().to_string()))
+        };
+        assert!(
+            has(&fs["denyRead"], &m.home)
+                && has(&fs["allowRead"], &m.worktree)
+                && has(&fs["allowRead"], &m.own)
+                && has(&fs["allowRead"], &m.home.join(".cargo/bin")),
+            "{claude}"
+        );
+        let rules: Vec<&str> = claude["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r.as_str())
+            .collect();
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.contains(&*format!("/{}/**", m.home.display()))),
+            "{rules:?}"
+        );
         // Claude Code's own check (its file tools, an `@` mention) still
         // meets a rule for each entry there at launch off the way in.
-        for p in [m.home.join(".ssh"), m.home.join(".cargo/credentials.toml"), m.wts.join("fedcba9876543210"), m.wts.join("apart/bb.git")] {
-            assert!(rules.contains(&&*format!("Read(/{}/**)", p.display())), "{} has no rule: {rules:?}", p.display());
+        for p in [
+            m.home.join(".ssh"),
+            m.home.join(".cargo/credentials.toml"),
+            m.wts.join("fedcba9876543210"),
+            m.wts.join("apart/bb.git"),
+        ] {
+            assert!(
+                rules.contains(&&*format!("Read(/{}/**)", p.display())),
+                "{} has no rule: {rules:?}",
+                p.display()
+            );
         }
-        let launch = crate::claude::Launch { model: "m".into(), resume: None, effort: None, plan: false, disallowed: Vec::new(), mcp: Vec::new(), fence: Some(fence.clone()), foreign: true, sources: None, repo_settings: None, instructions: None, lowest: false };
+        let launch = crate::claude::Launch {
+            model: "m".into(),
+            resume: None,
+            effort: None,
+            plan: false,
+            disallowed: Vec::new(),
+            mcp: Vec::new(),
+            fence: Some(fence.clone()),
+            foreign: true,
+            sources: None,
+            repo_settings: None,
+            instructions: None,
+            lowest: false,
+        };
         let args = crate::claude::args(&launch, &[]);
-        let settings: serde_json::Value = serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1]).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&args[args.iter().position(|a| a == "--settings").unwrap() + 1])
+                .unwrap();
         let gruntas = m.gruntas.display().to_string();
-        assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|p| p.as_str() == Some(&*format!("Read(/{gruntas})"))), "the path itself, not only what is under it");
+        assert!(
+            settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p.as_str() == Some(&*format!("Read(/{gruntas})"))),
+            "the path itself, not only what is under it"
+        );
         // Codex: each hidden path `none`; the repository re-opened as a path
         // it writes, with everything in it read-only.
         let profile = crate::launch::codex_fence(&fence, &m.worktree, true).join(" ");
-        for want in [format!("\"{}\"=\"none\"", m.home.display()), format!("\"{}\"=\"write\"", m.own.display()), format!("\"{}\"=\"read\"", m.own.join("config").display())] {
+        for want in [
+            format!("\"{}\"=\"none\"", m.home.display()),
+            format!("\"{}\"=\"write\"", m.own.display()),
+            format!("\"{}\"=\"read\"", m.own.join("config").display()),
+        ] {
             assert!(profile.contains(&want), "{want} not in {profile}");
         }
-        assert!(!profile.contains(".cargo/bin"), "a toolchain Codex could only write stays hidden: {profile}");
-        assert!(!profile.contains(&format!("\"{}\"=\"read\"", m.worktree.join("build.sh").display())), "the project is written whole where the mode writes: {profile}");
+        assert!(
+            !profile.contains(".cargo/bin"),
+            "a toolchain Codex could only write stays hidden: {profile}"
+        );
+        assert!(
+            !profile.contains(&format!(
+                "\"{}\"=\"read\"",
+                m.worktree.join("build.sh").display()
+            )),
+            "the project is written whole where the mode writes: {profile}"
+        );
     }
 
     #[test]
@@ -860,37 +1313,123 @@ mod tests {
         let fence = m.fence();
         // Claude's own tools, which run outside its sandbox, held to it by
         // the fence guard.
-        let call = |tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args}));
+        let call = |tool: &str, args: serde_json::Value| {
+            crate::claude::fence_guard(
+                &fence,
+                &m.worktree,
+                &serde_json::json!({"tool_name": tool, "tool_input": args}),
+            )
+        };
         let denied = |v: serde_json::Value| v["hookSpecificOutput"]["permissionDecision"] == "deny";
         std::fs::write(m.home.join("late.txt"), "made mid-turn").unwrap();
         let cases: Vec<(bool, &str, serde_json::Value)> = vec![
-            (true, "Read", serde_json::json!({"file_path": m.home.join("late.txt")})),
-            (true, "Read", serde_json::json!({"file_path": "../../../../../.git-credentials"})),
-            (true, "Grep", serde_json::json!({"pattern": "token", "path": m.wts})),
-            (true, "Glob", serde_json::json!({"pattern": format!("{}/**/*.txt", m.home.display())})),
-            (false, "Edit", serde_json::json!({"file_path": "src/main.rs"})),
+            (
+                true,
+                "Read",
+                serde_json::json!({"file_path": m.home.join("late.txt")}),
+            ),
+            (
+                true,
+                "Read",
+                serde_json::json!({"file_path": "../../../../../.git-credentials"}),
+            ),
+            (
+                true,
+                "Grep",
+                serde_json::json!({"pattern": "token", "path": m.wts}),
+            ),
+            (
+                true,
+                "Glob",
+                serde_json::json!({"pattern": format!("{}/**/*.txt", m.home.display())}),
+            ),
+            (
+                false,
+                "Edit",
+                serde_json::json!({"file_path": "src/main.rs"}),
+            ),
             (false, "Grep", serde_json::json!({"pattern": "fn main"})),
-            (false, "Read", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")})),
+            (
+                false,
+                "Read",
+                serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}),
+            ),
             // A `~`, which Claude Code takes from the home; a glob climbing out;
             // any tool that names a path, not only the file tools.
-            (true, "Read", serde_json::json!({"file_path": "~/.ssh/id_ed25519"})),
-            (true, "Glob", serde_json::json!({"pattern": "../../../../.ssh/*"})),
-            (true, "SomeNewTool", serde_json::json!({"path": m.home.join(".aws")})),
-            (true, "Glob", serde_json::json!({"pattern": "/hom?/*/.ssh/*"})),
-            (true, "Grep", serde_json::json!({"pattern": "x", "glob": "../../*"})),
+            (
+                true,
+                "Read",
+                serde_json::json!({"file_path": "~/.ssh/id_ed25519"}),
+            ),
+            (
+                true,
+                "Glob",
+                serde_json::json!({"pattern": "../../../../.ssh/*"}),
+            ),
+            (
+                true,
+                "SomeNewTool",
+                serde_json::json!({"path": m.home.join(".aws")}),
+            ),
+            (
+                true,
+                "Glob",
+                serde_json::json!({"pattern": "/hom?/*/.ssh/*"}),
+            ),
+            (
+                true,
+                "Grep",
+                serde_json::json!({"pattern": "x", "glob": "../../*"}),
+            ),
             // Blanks Claude Code trims before it looks the path up.
-            (true, "Grep", serde_json::json!({"pattern": "token", "path": format!(" {}", m.home.display())})),
-            (true, "Grep", serde_json::json!({"pattern": "token", "path": " ~/"})),
+            (
+                true,
+                "Grep",
+                serde_json::json!({"pattern": "token", "path": format!(" {}", m.home.display())}),
+            ),
+            (
+                true,
+                "Grep",
+                serde_json::json!({"pattern": "token", "path": " ~/"}),
+            ),
             // A file another tool reads itself.
-            (true, "Workflow", serde_json::json!({"scriptPath": m.home.join("run.js")})),
+            (
+                true,
+                "Workflow",
+                serde_json::json!({"scriptPath": m.home.join("run.js")}),
+            ),
             // Nothing writes the repository's git directory gruntas's own git
             // reads later, nor, through a tool it doesn't know, the toolchain.
-            (true, "Write", serde_json::json!({"file_path": m.own.join("config")})),
-            (true, "Write", serde_json::json!({"file_path": m.own.join("worktrees/app-1/commondir")})),
-            (true, "SomeNewTool", serde_json::json!({"path": m.home.join(".cargo/bin/cargo")})),
-            (false, "Read", serde_json::json!({"file_path": m.own.join("config")})),
-            (true, "Grep", serde_json::json!({"pattern": ".", "path": format!("\u{feff}{}", m.home.display())})),
-            (true, "LSP", serde_json::json!({"filePath": m.home.join(".ssh/id_ed25519")})),
+            (
+                true,
+                "Write",
+                serde_json::json!({"file_path": m.own.join("config")}),
+            ),
+            (
+                true,
+                "Write",
+                serde_json::json!({"file_path": m.own.join("worktrees/app-1/commondir")}),
+            ),
+            (
+                true,
+                "SomeNewTool",
+                serde_json::json!({"path": m.home.join(".cargo/bin/cargo")}),
+            ),
+            (
+                false,
+                "Read",
+                serde_json::json!({"file_path": m.own.join("config")}),
+            ),
+            (
+                true,
+                "Grep",
+                serde_json::json!({"pattern": ".", "path": format!("\u{feff}{}", m.home.display())}),
+            ),
+            (
+                true,
+                "LSP",
+                serde_json::json!({"filePath": m.home.join(".ssh/id_ed25519")}),
+            ),
         ];
         for (refused, tool, args) in cases {
             assert_eq!(denied(call(tool, args.clone())), refused, "{tool} {args}");
@@ -898,14 +1437,24 @@ mod tests {
         // A worktree that looks like a git directory is still written.
         std::fs::write(m.worktree.join("HEAD"), "").unwrap();
         std::fs::create_dir_all(m.worktree.join("objects")).unwrap();
-        assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
+        assert!(!denied(call(
+            "Write",
+            serde_json::json!({"file_path": "src/new.rs"})
+        )));
         // The toolchain is read, never written.
-        assert!(denied(call("Write", serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")}))));
-        assert!(!denied(call("Write", serde_json::json!({"file_path": "src/new.rs"}))));
+        assert!(denied(call(
+            "Write",
+            serde_json::json!({"file_path": m.home.join(".cargo/bin/cargo")})
+        )));
+        assert!(!denied(call(
+            "Write",
+            serde_json::json!({"file_path": "src/new.rs"})
+        )));
         // A dangling link the task made leads where a write through it lands.
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(m.home.join(".cargo/config.toml"), m.worktree.join("x")).unwrap();
+            std::os::unix::fs::symlink(m.home.join(".cargo/config.toml"), m.worktree.join("x"))
+                .unwrap();
             assert!(denied(call("Write", serde_json::json!({"file_path": "x"}))));
             assert!(denied(call("Read", serde_json::json!({"file_path": "x"}))));
             // A relative path is taken from where Claude Code's shell is
@@ -915,16 +1464,49 @@ mod tests {
             let sub = m.worktree.join("sub");
             std::fs::create_dir_all(&sub).unwrap();
             std::os::unix::fs::symlink(m.home.join("late.txt"), sub.join("y")).unwrap();
-            let at = |cwd: &std::path::Path, tool: &str, args: serde_json::Value| crate::claude::fence_guard(&fence, &m.worktree, &serde_json::json!({"tool_name": tool, "tool_input": args, "cwd": cwd}));
-            assert!(!denied(call("Read", serde_json::json!({"file_path": "y"}))), "nothing at the top: the case below proves the cwd");
-            assert!(denied(at(&sub, "Read", serde_json::json!({"file_path": "y"}))));
-            assert!(denied(at(&sub, "Write", serde_json::json!({"file_path": "y"}))));
-            assert!(!denied(at(&sub, "Write", serde_json::json!({"file_path": "new.rs"}))));
+            let at = |cwd: &std::path::Path, tool: &str, args: serde_json::Value| {
+                crate::claude::fence_guard(
+                    &fence,
+                    &m.worktree,
+                    &serde_json::json!({"tool_name": tool, "tool_input": args, "cwd": cwd}),
+                )
+            };
+            assert!(
+                !denied(call("Read", serde_json::json!({"file_path": "y"}))),
+                "nothing at the top: the case below proves the cwd"
+            );
+            assert!(denied(at(
+                &sub,
+                "Read",
+                serde_json::json!({"file_path": "y"})
+            )));
+            assert!(denied(at(
+                &sub,
+                "Write",
+                serde_json::json!({"file_path": "y"})
+            )));
+            assert!(!denied(at(
+                &sub,
+                "Write",
+                serde_json::json!({"file_path": "new.rs"})
+            )));
             // A shell outside the fence (it can't be, but the input says so):
             // refused, whatever the path.
-            assert!(denied(at(&m.home, "Read", serde_json::json!({"file_path": "late.txt"}))));
-            assert!(denied(at(&m.home, "Grep", serde_json::json!({"pattern": "x"}))));
-            assert!(denied(at(std::path::Path::new("rel"), "Read", serde_json::json!({"file_path": "src/main.rs"}))));
+            assert!(denied(at(
+                &m.home,
+                "Read",
+                serde_json::json!({"file_path": "late.txt"})
+            )));
+            assert!(denied(at(
+                &m.home,
+                "Grep",
+                serde_json::json!({"pattern": "x"})
+            )));
+            assert!(denied(at(
+                std::path::Path::new("rel"),
+                "Read",
+                serde_json::json!({"file_path": "src/main.rs"})
+            )));
         }
     }
 
@@ -947,11 +1529,19 @@ mod tests {
         };
         // Where Codex or its sandbox can't run here (not installed, no user
         // namespaces), there is nothing to hold it to.
-        if !codex().args(["--", "true"]).output().is_ok_and(|o| o.status.success()) {
+        if !codex()
+            .args(["--", "true"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
             eprintln!("codex's sandbox does not run here: skipped");
             return;
         }
-        std::fs::write(m.worktree.join("build.sh"), "printf 'built\\n' > out.txt && cat out.txt\n").unwrap();
+        std::fs::write(
+            m.worktree.join("build.sh"),
+            "printf 'built\\n' > out.txt && cat out.txt\n",
+        )
+        .unwrap();
         let fence = m.fence();
         // Made mid-turn, after the fence was drawn.
         std::fs::write(m.home.join("notes.txt"), "secret").unwrap();
@@ -965,31 +1555,81 @@ mod tests {
             next = next.join("config").display(),
             wts = m.wts.display()
         );
-        let out = codex().args(crate::launch::codex_fence(&fence, &m.worktree, true)).args(["--", "sh", "-c", &script]).current_dir(&m.worktree).output().unwrap();
+        let out = codex()
+            .args(crate::launch::codex_fence(&fence, &m.worktree, true))
+            .args(["--", "sh", "-c", &script])
+            .current_dir(&m.worktree)
+            .output()
+            .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(lines[..5], ["built", "own-config", "config-read-only", "notes-hidden", "next-hidden"], "{said}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            lines[..5],
+            [
+                "built",
+                "own-config",
+                "config-read-only",
+                "notes-hidden",
+                "next-hidden"
+            ],
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         // In the worktrees root, only the way to the task's own: no other
         // task's, made before the turn or during it.
-        assert!(!said.contains("fedcba9876543210") && !said.contains("bb.git") && !said.contains("cc.git") && said.contains("aa.git"), "{said}");
+        assert!(
+            !said.contains("fedcba9876543210")
+                && !said.contains("bb.git")
+                && !said.contains("cc.git")
+                && said.contains("aa.git"),
+            "{said}"
+        );
     }
 
     #[test]
     fn a_teammates_backend_inherits_no_credential_but_its_own_login() {
-        let vars = ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PATH", "HOME", "GRUNTAS_PORT_BASE"];
+        let vars = [
+            "GH_TOKEN",
+            "AWS_SECRET_ACCESS_KEY",
+            "SSH_AUTH_SOCK",
+            "DATABASE_URL",
+            "OP_SESSION_acme",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "PATH",
+            "HOME",
+            "GRUNTAS_PORT_BASE",
+        ];
         let gone = crate::launch::secret_env(vars.iter().map(|s| s.to_string()));
-        assert_eq!(gone, ["GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "OP_SESSION_acme"]);
+        assert_eq!(
+            gone,
+            [
+                "GH_TOKEN",
+                "AWS_SECRET_ACCESS_KEY",
+                "SSH_AUTH_SOCK",
+                "DATABASE_URL",
+                "OP_SESSION_acme"
+            ]
+        );
     }
 
     #[test]
     fn a_restart_keeps_the_losses_and_the_answered_commands() {
-        let home = std::env::temp_dir().join(format!("gruntas-teammate-kept-{}", std::process::id()));
+        let home =
+            std::env::temp_dir().join(format!("gruntas-teammate-kept-{}", std::process::id()));
         let r = Revocations::from_entries([([7; 32], 1000)]);
         keep_revocations(&home, &r);
         assert_eq!(revocations(&home), r, "the loss's time, not the restart's");
         remember(&home, "c1", b"sealed", 1000).unwrap();
-        assert_eq!(answered(&home, "c1", 1000 + ANSWERED_FOR - 1).as_deref(), Some(&b"sealed"[..]));
-        assert_eq!(answered(&home, "c1", 1000 + ANSWERED_FOR), None, "past what the registry delivers again");
+        assert_eq!(
+            answered(&home, "c1", 1000 + ANSWERED_FOR - 1).as_deref(),
+            Some(&b"sealed"[..])
+        );
+        assert_eq!(
+            answered(&home, "c1", 1000 + ANSWERED_FOR),
+            None,
+            "past what the registry delivers again"
+        );
         assert_eq!(answered(&home, "c2", 1000), None);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -997,11 +1637,25 @@ mod tests {
     #[test]
     fn a_teammate_slot_is_held_while_the_turn_runs() {
         let running = Running::default();
-        let turn = |s: &str| Turn { session: s.into(), teammate: [1; 32], name: "Dana".into() };
+        let turn = |s: &str| Turn {
+            session: s.into(),
+            teammate: [1; 32],
+            name: "Dana".into(),
+        };
         let one = running.hold(turn("a"), "u", "w").unwrap();
-        assert!(running.hold(turn("a"), "u", "w").is_none(), "one slot per session");
+        assert!(
+            running.hold(turn("a"), "u", "w").is_none(),
+            "one slot per session"
+        );
         let two = running.hold(turn("b"), "u", "w").unwrap();
-        assert_eq!((running.in_use(), running.in_workspace("w").len(), running.in_workspace("x").len()), (2, 2, 0));
+        assert_eq!(
+            (
+                running.in_use(),
+                running.in_workspace("w").len(),
+                running.in_workspace("x").len()
+            ),
+            (2, 2, 0)
+        );
         drop(one);
         assert_eq!(running.in_use(), 1);
         drop(two);
@@ -1010,10 +1664,19 @@ mod tests {
 
     #[test]
     fn a_session_with_no_teammate_record_is_the_owners() {
-        let root = std::env::temp_dir().join(format!("gruntas-teammate-hosted-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("gruntas-teammate-hosted-{}", std::process::id()));
         let id = "00000001-0000-7000-8000-000000000000";
         assert!(hosted(&root, id).is_none());
-        let h = Hosted { teammate: "ab".repeat(32), user: "u".into(), name: "Dana".into(), workspace: "w".into(), instance: "work-api".into(), reach: Vec::new(), from: Vec::new() };
+        let h = Hosted {
+            teammate: "ab".repeat(32),
+            user: "u".into(),
+            name: "Dana".into(),
+            workspace: "w".into(),
+            instance: "work-api".into(),
+            reach: Vec::new(),
+            from: Vec::new(),
+        };
         host(&root, id, &h).unwrap();
         assert_eq!(hosted(&root, id), Some(h));
         // One that does not read is still a teammate's, whom no one reaches.
@@ -1028,7 +1691,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_worktree_under_a_linked_directory_in_the_home_stays_readable() {
-        let root = std::env::temp_dir().join(format!("gruntas-teammate-linked-share-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "gruntas-teammate-linked-share-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         let (home, data) = (root.join("home"), root.join("data/share"));
         std::fs::create_dir_all(home.join(".local")).unwrap();
@@ -1037,12 +1703,25 @@ mod tests {
         std::os::unix::fs::symlink(&data, home.join(".local/share")).unwrap();
         let wts = home.join(".local/share/gruntas/worktrees");
         let keep = wts.join("0123/app-1").canonicalize().unwrap();
-        let fence = sandbox(&root.join(".gruntas"), Some(&home), &|_: &str| String::new(), std::slice::from_ref(&keep), std::slice::from_ref(&wts));
+        let fence = sandbox(
+            &root.join(".gruntas"),
+            Some(&home),
+            &|_: &str| String::new(),
+            std::slice::from_ref(&keep),
+            std::slice::from_ref(&wts),
+        );
         let rules = crate::launch::claude_fence(&fence)["permissions"]["deny"].to_string();
         for spelled in [home.join(".local/share"), wts.clone(), wts.join("0123")] {
-            assert!(!rules.contains(&format!("\"Read(/{}/**)\"", spelled.display())), "{} denied: {rules}", spelled.display());
+            assert!(
+                !rules.contains(&format!("\"Read(/{}/**)\"", spelled.display())),
+                "{} denied: {rules}",
+                spelled.display()
+            );
         }
-        assert!(rules.contains(&format!("\"Read(/{}/**)\"", home.join(".ssh").display())), "{rules}");
+        assert!(
+            rules.contains(&format!("\"Read(/{}/**)\"", home.join(".ssh").display())),
+            "{rules}"
+        );
         assert!(fence.reaches(&wts.join("0123/app-1/src/main.rs")));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1055,7 +1734,10 @@ mod tests {
     fn a_clone_reached_through_a_link_is_hidden_and_the_worktree_read_back_under_both_spellings() {
         // The temp directory resolved first (macOS's is under `/var`, itself
         // a link), so the only link here is the one this test makes.
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("gruntas-teammate-link-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("gruntas-teammate-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (real, link) = (root.join("private/srv"), root.join("srv"));
         std::fs::create_dir_all(real.join("app/.git/objects")).unwrap();
@@ -1065,17 +1747,41 @@ mod tests {
         // worktrees root named through the link.
         std::fs::create_dir_all(real.join("wts/0123/app-1")).unwrap();
         let keep = real.canonicalize().unwrap().join("wts/0123/app-1");
-        let fence = sandbox(&root.join(".gruntas"), None, &|_: &str| String::new(), std::slice::from_ref(&keep), &[clone.clone(), clone.join(".git"), link.join("wts")]);
-        for p in [clone.join(".git/objects/pack"), real.join("app/.git/objects/pack"), clone.join("src"), link.join("wts/9999/app-2"), real.join("wts/9999/app-2")] {
-            assert!(fence.hidden.iter().any(|h| p.starts_with(h)), "{} is not hidden: {fence:?}", p.display());
+        let fence = sandbox(
+            &root.join(".gruntas"),
+            None,
+            &|_: &str| String::new(),
+            std::slice::from_ref(&keep),
+            &[clone.clone(), clone.join(".git"), link.join("wts")],
+        );
+        for p in [
+            clone.join(".git/objects/pack"),
+            real.join("app/.git/objects/pack"),
+            clone.join("src"),
+            link.join("wts/9999/app-2"),
+            real.join("wts/9999/app-2"),
+        ] {
+            assert!(
+                fence.hidden.iter().any(|h| p.starts_with(h)),
+                "{} is not hidden: {fence:?}",
+                p.display()
+            );
         }
         for p in [keep.clone(), link.join("wts/0123/app-1")] {
-            assert!(fence.open.contains(&p), "{} is not read back: {fence:?}", p.display());
+            assert!(
+                fence.open.contains(&p),
+                "{} is not read back: {fence:?}",
+                p.display()
+            );
         }
         // Claude Code's own rules leave the worktree, reached through the
         // link, alone.
         let rules = crate::launch::claude_fence(&fence)["permissions"]["deny"].to_string();
-        assert!(!rules.contains(&format!("\"Read(/{}/**)\"", link.display())) && !rules.contains(&format!("\"Read(/{}/**)\"", link.join("wts").display())), "{rules}");
+        assert!(
+            !rules.contains(&format!("\"Read(/{}/**)\"", link.display()))
+                && !rules.contains(&format!("\"Read(/{}/**)\"", link.join("wts").display())),
+            "{rules}"
+        );
         // Codex writes the project whole, whichever spelling the session's
         // directory has.
         std::fs::write(keep.join("main.rs"), "").unwrap();

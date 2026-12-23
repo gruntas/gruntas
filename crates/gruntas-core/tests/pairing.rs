@@ -5,12 +5,13 @@
 
 use gruntas_core::device_chain::Kind;
 // Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::e2e::{DeviceKey, SigningKey};
 use gruntas_core::pairing::{
-    ALPHABET, AwaitAck, AwaitConfirm, AwaitReply, Binding, NewDevice, PairA, PairB, Paired, PairingCode, PeerKind,
+    ALPHABET, AwaitAck, AwaitConfirm, AwaitReply, Binding, NewDevice, PairA, PairB, Paired,
+    PairingCode, PeerKind,
 };
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const USER: &str = "0192f5a0-7e1c-7cc3-9d1a-5b6f00000001";
 const PAYLOAD: &[u8] = b"chain + wrap + signer key, opaque to pairing";
@@ -28,7 +29,10 @@ fn sides() -> Sides {
         name: "elvinas-macbook".into(),
         os: "macOS".into(),
     };
-    Sides { a_device: DeviceKey::generate().id(), b }
+    Sides {
+        a_device: DeviceKey::generate().id(),
+        b,
+    }
 }
 
 /// The code as B's person types it off A's screen: a new value, since a
@@ -38,7 +42,13 @@ fn typed(a: &PairA) -> PairingCode {
 }
 
 fn binding(s: &Sides) -> Binding {
-    Binding { kind: PeerKind::SamePersonDevice, user_id: USER.into(), a_device: s.a_device, b_device: s.b.id(), b_kind: Kind::Device }
+    Binding {
+        kind: PeerKind::SamePersonDevice,
+        user_id: USER.into(),
+        a_device: s.a_device,
+        b_device: s.b.id(),
+        b_kind: Kind::Device,
+    }
 }
 
 /// Every message of one pairing, in order, and the states each side is
@@ -63,7 +73,16 @@ fn full_run(s: &Sides) -> (Run, Paired, Vec<u8>) {
     assert_eq!(received.payload(), PAYLOAD);
     let (payload, ack) = received.acknowledge();
     let paired = a.receive_ack(&ack).unwrap();
-    (Run { hello, confirm, reply, ack }, paired, payload.to_vec())
+    (
+        Run {
+            hello,
+            confirm,
+            reply,
+            ack,
+        },
+        paired,
+        payload.to_vec(),
+    )
 }
 
 /// A and B up to B waiting for the reply and A holding B's confirmation.
@@ -77,7 +96,11 @@ fn to_confirm(s: &Sides) -> (AwaitConfirm, AwaitReply, Vec<u8>) {
 
 fn to_ack(s: &Sides) -> (AwaitAck, Vec<u8>, Vec<u8>) {
     let (a, b, confirm) = to_confirm(s);
-    let (a, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (a, reply) = a
+        .receive_confirm(&confirm)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
     let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
     (a, reply, ack)
 }
@@ -122,15 +145,44 @@ fn d2_the_code_draws_every_symbol() {
 fn d2_the_code_parser_ignores_case_spaces_and_dashes_only() {
     let want = PairingCode::parse("K7QF-9M3X").unwrap();
     assert_eq!(want.to_string(), "K7QF-9M3X");
-    for typed in ["k7qf9m3x", "k7qf 9m3x", " K7QF - 9M3X ", "k-7-q-f-9-m-3-x", "K7QF-9M3X\n", "\tk7qf-9m3x\r\n"] {
-        assert_eq!(PairingCode::parse(typed).map(|c| *c.as_bytes()), Some(*want.as_bytes()), "{typed:?}");
+    for typed in [
+        "k7qf9m3x",
+        "k7qf 9m3x",
+        " K7QF - 9M3X ",
+        "k-7-q-f-9-m-3-x",
+        "K7QF-9M3X\n",
+        "\tk7qf-9m3x\r\n",
+    ] {
+        assert_eq!(
+            PairingCode::parse(typed).map(|c| *c.as_bytes()),
+            Some(*want.as_bytes()),
+            "{typed:?}"
+        );
     }
-    for typed in ["", "K7QF-9M3", "K7QF-9M3XX", "K7QF-9M30", "K7QF-9M31", "K7QF-9M3O", "K7QF-9M3I", "K7QF-9M3L", "K7QF-9M3U",
-        "K7QF_9M3X", "K7QF\t9M3X", "K7QF\n9M3X", "K7QF.9M3X", "K7QF-9M3Ⅹ", "Ｋ7QF-9M3X"]
-    {
+    for typed in [
+        "",
+        "K7QF-9M3",
+        "K7QF-9M3XX",
+        "K7QF-9M30",
+        "K7QF-9M31",
+        "K7QF-9M3O",
+        "K7QF-9M3I",
+        "K7QF-9M3L",
+        "K7QF-9M3U",
+        "K7QF_9M3X",
+        "K7QF\t9M3X",
+        "K7QF\n9M3X",
+        "K7QF.9M3X",
+        "K7QF-9M3Ⅹ",
+        "Ｋ7QF-9M3X",
+    ] {
         assert!(PairingCode::parse(typed).is_none(), "{typed:?}");
     }
-    assert_eq!(format!("{want:?}"), "PairingCode(…)", "Debug never shows the code");
+    assert_eq!(
+        format!("{want:?}"),
+        "PairingCode(…)",
+        "Debug never shows the code"
+    );
 }
 
 // ----------------------------------------------------------- the flow
@@ -195,7 +247,15 @@ fn d2_the_only_peer_kind_is_same_person_device() {
 #[test]
 fn d2_a_swapped_user_fails() {
     let s = sides();
-    swapped_fails_at_a(Binding { user_id: "someone-else".into(), ..binding(&s) }, PeerKind::SamePersonDevice, USER, &s);
+    swapped_fails_at_a(
+        Binding {
+            user_id: "someone-else".into(),
+            ..binding(&s)
+        },
+        PeerKind::SamePersonDevice,
+        USER,
+        &s,
+    );
 }
 
 /// A registry that routes B to the wrong paired device (or lies to B about
@@ -203,7 +263,15 @@ fn d2_a_swapped_user_fails() {
 #[test]
 fn d2_a_swapped_paired_device_fails() {
     let s = sides();
-    swapped_fails_at_a(Binding { a_device: DeviceKey::generate().id(), ..binding(&s) }, PeerKind::SamePersonDevice, USER, &s);
+    swapped_fails_at_a(
+        Binding {
+            a_device: DeviceKey::generate().id(),
+            ..binding(&s)
+        },
+        PeerKind::SamePersonDevice,
+        USER,
+        &s,
+    );
 }
 
 /// B binds one device id and confirms another key: refused, even with the
@@ -212,7 +280,17 @@ fn d2_a_swapped_paired_device_fails() {
 fn d2_a_new_device_whose_key_is_not_its_id_is_refused() {
     let s = sides();
     let other = DeviceKey::generate().public();
-    assert!(PairB::start(Binding { b_device: other.id(), ..binding(&s) }, PairingCode::generate(), s.b.clone()).is_err());
+    assert!(
+        PairB::start(
+            Binding {
+                b_device: other.id(),
+                ..binding(&s)
+            },
+            PairingCode::generate(),
+            s.b.clone()
+        )
+        .is_err()
+    );
     // At A: rewrite the hello's device id in flight.
     let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
     let (b, mut hello) = PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap();
@@ -225,12 +303,28 @@ fn d2_a_new_device_whose_key_is_not_its_id_is_refused() {
 #[test]
 fn d2_a_name_or_os_a_terminal_would_misprint_is_refused() {
     let s = sides();
-    for (name, os) in [("", "macOS"), ("x", ""), ("evil\x1b[2J", "macOS"), ("x", "mac\nOS"), ("a\u{202E}koobcam", "macOS"), ("elvinas-macbook\u{200B}", "macOS"),
-        ("x", "mac\u{2028}OS"), ("soft\u{00AD}hyphen", "macOS"), ("tag\u{E0041}", "macOS"), ("x", "\u{FEFF}macOS"),
-        (&"n".repeat(129) as &str, "macOS")]
-    {
-        let me = NewDevice { name: name.into(), os: os.into(), ..s.b.clone() };
-        assert!(PairB::start(binding(&s), PairingCode::generate(), me).is_err(), "{name:?} {os:?}");
+    for (name, os) in [
+        ("", "macOS"),
+        ("x", ""),
+        ("evil\x1b[2J", "macOS"),
+        ("x", "mac\nOS"),
+        ("a\u{202E}koobcam", "macOS"),
+        ("elvinas-macbook\u{200B}", "macOS"),
+        ("x", "mac\u{2028}OS"),
+        ("soft\u{00AD}hyphen", "macOS"),
+        ("tag\u{E0041}", "macOS"),
+        ("x", "\u{FEFF}macOS"),
+        (&"n".repeat(129) as &str, "macOS"),
+    ] {
+        let me = NewDevice {
+            name: name.into(),
+            os: os.into(),
+            ..s.b.clone()
+        };
+        assert!(
+            PairB::start(binding(&s), PairingCode::generate(), me).is_err(),
+            "{name:?} {os:?}"
+        );
     }
 }
 
@@ -242,12 +336,17 @@ fn d2_a_tampered_hello_fails() {
     // Every byte: the header, the device id, the SPAKE2 message.
     let probe = {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
-        PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap().1.len()
+        PairB::start(binding(&s), typed(&a), s.b.clone())
+            .unwrap()
+            .1
+            .len()
     };
     for i in 0..probe {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
         let (b, hello) = PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap();
-        let Ok((a, spake)) = a.receive_hello(&flip(&hello, i)) else { continue };
+        let Ok((a, spake)) = a.receive_hello(&flip(&hello, i)) else {
+            continue;
+        };
         let (_, confirm) = b.receive_spake(&spake).unwrap();
         assert!(a.receive_confirm(&confirm).is_err(), "byte {i}");
     }
@@ -260,7 +359,9 @@ fn d2_a_tampered_spake_message_fails() {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
         let (b, hello) = PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap();
         let (a, spake) = a.receive_hello(&hello).unwrap();
-        let Ok((_, confirm)) = b.receive_spake(&flip(&spake, i)) else { continue };
+        let Ok((_, confirm)) = b.receive_spake(&flip(&spake, i)) else {
+            continue;
+        };
         assert!(a.receive_confirm(&confirm).is_err(), "byte {i}");
     }
 }
@@ -278,7 +379,12 @@ fn d2_a_small_order_or_non_canonical_spake_point_is_refused() {
         // The identity again, its y written as p + 1: not canonical.
         "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
     ];
-    let point = |hex: &str| (0..64).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+    let point = |hex: &str| {
+        (0..64)
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect::<Vec<u8>>()
+    };
     for p in bad {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
         let (_, hello) = PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap();
@@ -312,12 +418,23 @@ fn d2_a_tampered_reply_fails() {
     let len = to_ack(&s).1.len();
     for i in 0..len {
         let (a, b, confirm) = to_confirm(&s);
-        let (_, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+        let (_, reply) = a
+            .receive_confirm(&confirm)
+            .unwrap()
+            .approve(PAYLOAD)
+            .unwrap();
         assert!(b.receive_reply(&flip(&reply, i)).is_err(), "byte {i}");
     }
     let (a, b, confirm) = to_confirm(&s);
-    let (_, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
-    assert!(b.receive_reply(&reply[..reply.len() - 1]).is_err(), "truncated");
+    let (_, reply) = a
+        .receive_confirm(&confirm)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
+    assert!(
+        b.receive_reply(&reply[..reply.len() - 1]).is_err(),
+        "truncated"
+    );
 }
 
 #[test]
@@ -336,7 +453,11 @@ fn d2_a_tampered_ack_fails() {
 fn d2_one_mac_cannot_stand_in_for_another() {
     let s = sides();
     let (a, b, confirm) = to_confirm(&s);
-    let (a, _reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (a, _reply) = a
+        .receive_confirm(&confirm)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
     drop(b);
     let forged = [&[1u8, 5][..], &confirm[confirm.len() - 32..]].concat();
     assert!(a.receive_ack(&forged).is_err());
@@ -354,13 +475,22 @@ fn d2_a_replayed_reply_is_refused() {
     let shown = a.code().to_string();
     let (a, spake) = a.receive_hello(&hello).unwrap();
     let (b, confirm) = b.receive_spake(&spake).unwrap();
-    let (_, reply1) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (_, reply1) = a
+        .receive_confirm(&confirm)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
     assert!(b.receive_reply(&reply1).is_ok());
 
     // Session two: a registry holding the code (it never does, but grant it)
     // still cannot make the first reply open, since each side's SPAKE2
     // scalar is fresh.
-    let (b2, _hello2) = PairB::start(binding(&s), PairingCode::parse(&shown).unwrap(), s.b.clone()).unwrap();
+    let (b2, _hello2) = PairB::start(
+        binding(&s),
+        PairingCode::parse(&shown).unwrap(),
+        s.b.clone(),
+    )
+    .unwrap();
     let (b2, _) = b2.receive_spake(&spake).unwrap();
     assert!(b2.receive_reply(&reply1).is_err());
 }
@@ -441,12 +571,21 @@ fn d2_spake2_matches_the_magic_wormhole_vectors() {
         fixed("9fb5e845084e0cbe27ac8b4d3af139b33f3f8a047d4234e2d45d33c5cd367b0f"),
     );
     let hex = gruntas_core::e2e::hex;
-    assert_eq!(hex(&msg_a), "416fc960df73c9cf8ed7198b0c9534e2e96a5984bfc5edc023fd24dacf371f2af9");
-    assert_eq!(hex(&msg_b), "42354e97b88406922b1df4bea1d7870f17aed3dba7c720b313edae315b00959309");
+    assert_eq!(
+        hex(&msg_a),
+        "416fc960df73c9cf8ed7198b0c9534e2e96a5984bfc5edc023fd24dacf371f2af9"
+    );
+    assert_eq!(
+        hex(&msg_b),
+        "42354e97b88406922b1df4bea1d7870f17aed3dba7c720b313edae315b00959309"
+    );
     let ka = sa.finish(&msg_b).unwrap();
     let kb = sb.finish(&msg_a).unwrap();
     assert_eq!(ka, kb);
-    assert_eq!(hex(&ka), "712295de7219c675ddd31942184aa26e0a957cf216bc230d165b215047b520c1");
+    assert_eq!(
+        hex(&ka),
+        "712295de7219c675ddd31942184aa26e0a957cf216bc230d165b215047b520c1"
+    );
 }
 
 // ------------------------------------------------------------- hardening
@@ -458,8 +597,22 @@ fn d2_an_overlong_user_id_is_an_error_not_a_panic() {
     let s = sides();
     for n in [65, 65_504, 65_535, 70_000] {
         let long = "u".repeat(n);
-        assert!(PairA::new(PeerKind::SamePersonDevice, long.clone(), s.a_device).is_err(), "{n}");
-        assert!(PairB::start(Binding { user_id: long, ..binding(&s) }, PairingCode::generate(), s.b.clone()).is_err(), "{n}");
+        assert!(
+            PairA::new(PeerKind::SamePersonDevice, long.clone(), s.a_device).is_err(),
+            "{n}"
+        );
+        assert!(
+            PairB::start(
+                Binding {
+                    user_id: long,
+                    ..binding(&s)
+                },
+                PairingCode::generate(),
+                s.b.clone()
+            )
+            .is_err(),
+            "{n}"
+        );
     }
     assert!(PairA::new(PeerKind::SamePersonDevice, "", s.a_device).is_err());
     assert!(PairA::new(PeerKind::SamePersonDevice, "u".repeat(64), s.a_device).is_ok());
@@ -472,7 +625,8 @@ fn d2_an_overlong_user_id_is_an_error_not_a_panic() {
 /// `PairB::start`'s doc says.
 #[test]
 fn d2_bs_code_is_consumed_by_start() {
-    type Start = fn(Binding, PairingCode, NewDevice) -> Result<(PairB, Vec<u8>), gruntas_core::e2e::Error>;
+    type Start =
+        fn(Binding, PairingCode, NewDevice) -> Result<(PairB, Vec<u8>), gruntas_core::e2e::Error>;
     let _by_value: Start = PairB::start;
     let s = sides();
     let code = PairingCode::generate();
@@ -490,7 +644,10 @@ fn browser_sides() -> Sides {
 }
 
 fn browser_binding(s: &Sides) -> Binding {
-    Binding { b_kind: Kind::Browser, ..binding(s) }
+    Binding {
+        b_kind: Kind::Browser,
+        ..binding(s)
+    }
 }
 
 /// B's hello, A's SPAKE2 message and B's confirmation for `s`, B waiting.
@@ -505,13 +662,21 @@ fn bc02_a_browser_pairs_by_v2_and_a_machine_by_v1() {
     let s = browser_sides();
     let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
     let (b, hello) = PairB::start(browser_binding(&s), typed(&a), s.b.clone()).unwrap();
-    assert_eq!(&hello[..3], &[2, 1, 3], "version 2, hello, the browser kind");
+    assert_eq!(
+        &hello[..3],
+        &[2, 1, 3],
+        "version 2, hello, the browser kind"
+    );
     let (a, spake) = a.receive_hello(&hello).unwrap();
     assert_eq!(&spake[..2], &[2, 2]);
     let (b, confirm) = b.receive_spake(&spake).unwrap();
     assert_eq!(&confirm[..2], &[2, 3]);
     let confirmed = a.receive_confirm(&confirm).unwrap();
-    assert_eq!(confirmed.device(), &s.b, "A shows exactly what B's MAC covered, its kind included");
+    assert_eq!(
+        confirmed.device(),
+        &s.b,
+        "A shows exactly what B's MAC covered, its kind included"
+    );
     assert_eq!(confirmed.device().kind, Kind::Browser);
     assert_eq!(confirmed.binding().b_kind, Kind::Browser);
     let (a, reply) = confirmed.approve(PAYLOAD).unwrap();
@@ -537,7 +702,9 @@ fn bc02_a_kind_changed_in_transit_fails_pairing() {
     let (a, hello) = browser_to_confirm(&s);
     let as_machine = [&[1u8, 1][..], &hello[3..]].concat();
     let (_, spake) = a.receive_hello(&as_machine).unwrap();
-    let b = PairB::start(browser_binding(&s), PairingCode::generate(), s.b.clone()).unwrap().0;
+    let b = PairB::start(browser_binding(&s), PairingCode::generate(), s.b.clone())
+        .unwrap()
+        .0;
     assert!(b.receive_spake(&spake).is_err());
 
     // A machine's hello made a browser's: A answers as for a browser (v2),
@@ -553,7 +720,9 @@ fn bc02_a_kind_changed_in_transit_fails_pairing() {
     // so B's confirmation does not check at A.
     let a = PairA::new(PeerKind::SamePersonDevice, USER, m.a_device).unwrap();
     let (b, hello) = PairB::start(binding(&m), typed(&a), m.b.clone()).unwrap();
-    let (a, spake) = a.receive_hello(&[&[2u8, 1, 3][..], &hello[2..]].concat()).unwrap();
+    let (a, spake) = a
+        .receive_hello(&[&[2u8, 1, 3][..], &hello[2..]].concat())
+        .unwrap();
     // A machine's SPAKE2 message: v1, and without a browser's last byte.
     let mut spake = spake[..spake.len() - 1].to_vec();
     spake[0] = 1;
@@ -579,8 +748,21 @@ fn bc02_b_starts_only_as_the_kind_it_binds() {
     // The binding says machine, the device says browser.
     assert!(PairB::start(binding(&s), PairingCode::generate(), s.b.clone()).is_err());
     // A recovery device never pairs.
-    let kit = NewDevice { kind: Kind::Recovery, ..s.b.clone() };
-    assert!(PairB::start(Binding { b_kind: Kind::Recovery, ..binding(&s) }, PairingCode::generate(), kit).is_err());
+    let kit = NewDevice {
+        kind: Kind::Recovery,
+        ..s.b.clone()
+    };
+    assert!(
+        PairB::start(
+            Binding {
+                b_kind: Kind::Recovery,
+                ..binding(&s)
+            },
+            PairingCode::generate(),
+            kit
+        )
+        .is_err()
+    );
 }
 
 /// B06 (onboarding spec D9): a browser's pairing carries its approval key's
@@ -593,15 +775,24 @@ fn bc02_b_starts_only_as_the_kind_it_binds() {
 fn b06_a_browsers_pairing_carries_its_approval_key() {
     let fp = [0x5Au8; 16];
     let s = browser_sides();
-    let start = |a: &PairA| PairB::start_with_approval(browser_binding(&s), typed(a), s.b.clone(), fp).unwrap();
+    let start = |a: &PairA| {
+        PairB::start_with_approval(browser_binding(&s), typed(a), s.b.clone(), fp).unwrap()
+    };
     // Carried: A reads it once B acked, and the confirmation is 16 bytes longer.
     let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
     let (b, hello) = start(&a);
     let (a, spake) = a.receive_hello(&hello).unwrap();
     let (b, confirm) = b.receive_spake(&spake).unwrap();
-    let (a, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (a, reply) = a
+        .receive_confirm(&confirm)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
     let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
-    assert_eq!(a.receive_ack(&ack).unwrap().approval().as_deref(), Some("5a".repeat(16).as_str()));
+    assert_eq!(
+        a.receive_ack(&ack).unwrap().approval().as_deref(),
+        Some("5a".repeat(16).as_str())
+    );
 
     // Without one, a browser's pairing reads as before, and carries none.
     let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
@@ -621,27 +812,52 @@ fn b06_a_browsers_pairing_carries_its_approval_key() {
     assert_eq!(spake.len(), 2 + 33 + 1, "A says it reads a key");
     let older = &spake[..spake.len() - 1];
     let (b, unpinned) = b.receive_spake(older).unwrap();
-    assert_eq!(unpinned.len(), plain.len(), "no key for an A that reads none");
-    let (a, reply) = a.receive_confirm(&unpinned).unwrap().approve(PAYLOAD).unwrap();
+    assert_eq!(
+        unpinned.len(),
+        plain.len(),
+        "no key for an A that reads none"
+    );
+    let (a, reply) = a
+        .receive_confirm(&unpinned)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
     let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
-    assert_eq!(a.receive_ack(&ack).unwrap().approval(), None, "paired, nothing to pin");
+    assert_eq!(
+        a.receive_ack(&ack).unwrap().approval(),
+        None,
+        "paired, nothing to pin"
+    );
     // Any other trailing byte is refused, and a machine's SPAKE2 message has none.
     let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
     let (b, hello) = start(&a);
     let (_, spake) = a.receive_hello(&hello).unwrap();
-    assert!(b.receive_spake(&[&spake[..spake.len() - 1], &[2u8][..]].concat()).is_err());
+    assert!(
+        b.receive_spake(&[&spake[..spake.len() - 1], &[2u8][..]].concat())
+            .is_err()
+    );
     let m = sides();
     let a = PairA::new(PeerKind::SamePersonDevice, USER, m.a_device).unwrap();
     let (b, hello) = PairB::start(binding(&m), typed(&a), m.b.clone()).unwrap();
     let (_, spake) = a.receive_hello(&hello).unwrap();
-    assert_eq!(spake.len(), 2 + 33, "a machine's SPAKE2 message is unchanged");
-    assert!(b.receive_spake(&[&spake[..], &[1u8][..]].concat()).is_err(), "v1 takes no marker");
+    assert_eq!(
+        spake.len(),
+        2 + 33,
+        "a machine's SPAKE2 message is unchanged"
+    );
+    assert!(
+        b.receive_spake(&[&spake[..], &[1u8][..]].concat()).is_err(),
+        "v1 takes no marker"
+    );
 
     // Changed, stripped or added by the registry: B's MAC fails at A.
     let at = confirm.len() - 32 - 16;
     let changed = |c: &[u8]| flip(c, at);
     let stripped = |c: &[u8]| [&c[..at], &c[at + 16..]].concat();
-    for (what, tamper) in [("changed", &changed as &dyn Fn(&[u8]) -> Vec<u8>), ("stripped", &stripped)] {
+    for (what, tamper) in [
+        ("changed", &changed as &dyn Fn(&[u8]) -> Vec<u8>),
+        ("stripped", &stripped),
+    ] {
         let a = PairA::new(PeerKind::SamePersonDevice, USER, s.a_device).unwrap();
         let (b, hello) = start(&a);
         let (a, spake) = a.receive_hello(&hello).unwrap();
@@ -653,14 +869,24 @@ fn b06_a_browsers_pairing_carries_its_approval_key() {
     let (a, spake) = a.receive_hello(&hello).unwrap();
     let (_, confirm) = b.receive_spake(&spake).unwrap();
     let at = confirm.len() - 32;
-    assert!(a.receive_confirm(&[&confirm[..at], &fp[..], &confirm[at..]].concat()).is_err(), "added");
+    assert!(
+        a.receive_confirm(&[&confirm[..at], &fp[..], &confirm[at..]].concat())
+            .is_err(),
+        "added"
+    );
 
     // A machine carries none: refused at B, and 16 more bytes refused at A.
     let m = sides();
-    assert!(PairB::start_with_approval(binding(&m), PairingCode::generate(), m.b.clone(), fp).is_err());
+    assert!(
+        PairB::start_with_approval(binding(&m), PairingCode::generate(), m.b.clone(), fp).is_err()
+    );
     let (a, _, confirm) = to_confirm(&m);
     let at = confirm.len() - 32;
-    assert!(a.receive_confirm(&[&confirm[..at], &fp[..], &confirm[at..]].concat()).is_err(), "a machine's confirmation with a key");
+    assert!(
+        a.receive_confirm(&[&confirm[..at], &fp[..], &confirm[at..]].concat())
+            .is_err(),
+        "a machine's confirmation with a key"
+    );
 }
 
 // ------------------------------------------------- kind 2, a workspace invite
@@ -670,18 +896,33 @@ const DANA: &str = "usr_dana";
 const WS: &str = "ws_acme";
 
 fn member(root: [u8; 32]) -> gruntas_core::pairing::Member {
-    gruntas_core::pairing::Member { workspace: WS.into(), invitee: DANA.into(), root }
+    gruntas_core::pairing::Member {
+        workspace: WS.into(),
+        invitee: DANA.into(),
+        root,
+    }
 }
 
 fn member_binding(s: &Sides) -> Binding {
-    Binding { kind: PeerKind::WorkspaceMember, user_id: ADMIN.into(), a_device: s.a_device, b_device: s.b.id(), b_kind: Kind::Device }
+    Binding {
+        kind: PeerKind::WorkspaceMember,
+        user_id: ADMIN.into(),
+        a_device: s.a_device,
+        b_device: s.b.id(),
+        b_kind: Kind::Device,
+    }
 }
 
 /// The admin's side to B's confirmation and B's to the reply, with B
 /// claiming `claimed` as its root in the hello and binding `bound`.
-fn invite_run(s: &Sides, bound: gruntas_core::pairing::Member, tamper_root: Option<[u8; 32]>) -> Result<(Paired, Vec<u8>), ()> {
+fn invite_run(
+    s: &Sides,
+    bound: gruntas_core::pairing::Member,
+    tamper_root: Option<[u8; 32]>,
+) -> Result<(Paired, Vec<u8>), ()> {
     let a = PairA::invite(WS, ADMIN, DANA, s.a_device).unwrap();
-    let (b, mut hello) = PairB::join_workspace(member_binding(s), bound, typed(&a), s.b.clone()).unwrap();
+    let (b, mut hello) =
+        PairB::join_workspace(member_binding(s), bound, typed(&a), s.b.clone()).unwrap();
     if let Some(r) = tamper_root {
         hello[18..50].copy_from_slice(&r);
     }
@@ -701,7 +942,11 @@ fn cl02_a_workspace_invite_binds_the_workspace_both_people_and_the_joiners_root(
     let (paired, payload) = invite_run(&s, member([7; 32]), None).unwrap();
     assert_eq!(payload, PAYLOAD);
     assert_eq!(paired.binding().kind, PeerKind::WorkspaceMember);
-    assert_eq!(paired.member(), Some(&member([7; 32])), "A learns the root B's MAC covered");
+    assert_eq!(
+        paired.member(),
+        Some(&member([7; 32])),
+        "A learns the root B's MAC covered"
+    );
 }
 
 #[test]
@@ -716,8 +961,16 @@ fn cl02_a_root_swapped_in_the_hello_fails() {
 fn cl02_another_workspace_or_invitee_fails() {
     let s = sides();
     for other in [
-        gruntas_core::pairing::Member { workspace: "ws_other".into(), invitee: DANA.into(), root: [7; 32] },
-        gruntas_core::pairing::Member { workspace: WS.into(), invitee: "usr_eve".into(), root: [7; 32] },
+        gruntas_core::pairing::Member {
+            workspace: "ws_other".into(),
+            invitee: DANA.into(),
+            root: [7; 32],
+        },
+        gruntas_core::pairing::Member {
+            workspace: WS.into(),
+            invitee: "usr_eve".into(),
+            root: [7; 32],
+        },
     ] {
         assert!(invite_run(&s, other, None).is_err());
     }
@@ -728,12 +981,19 @@ fn cl02_a_device_pairing_and_a_workspace_invite_never_cross() {
     let s = sides();
     // B joins a workspace against a device pairing's code, and the reverse.
     let a = PairA::new(PeerKind::SamePersonDevice, ADMIN, s.a_device).unwrap();
-    let (_, hello) = PairB::join_workspace(member_binding(&s), member([7; 32]), typed(&a), s.b.clone()).unwrap();
-    assert!(a.receive_hello(&hello).is_err(), "a kind 2 hello is longer than kind 1's");
+    let (_, hello) =
+        PairB::join_workspace(member_binding(&s), member([7; 32]), typed(&a), s.b.clone()).unwrap();
+    assert!(
+        a.receive_hello(&hello).is_err(),
+        "a kind 2 hello is longer than kind 1's"
+    );
     let a = PairA::invite(WS, ADMIN, DANA, s.a_device).unwrap();
     let (_, hello) = PairB::start(binding(&s), typed(&a), s.b.clone()).unwrap();
     assert!(a.receive_hello(&hello).is_err());
-    assert!(PairA::new(PeerKind::WorkspaceMember, ADMIN, s.a_device).is_err(), "kind 2 opens by PairA::invite");
+    assert!(
+        PairA::new(PeerKind::WorkspaceMember, ADMIN, s.a_device).is_err(),
+        "kind 2 opens by PairA::invite"
+    );
 }
 
 /// B08 (the onboarding-link spec, D12): a first-ever machine pairs the
@@ -745,23 +1005,53 @@ fn b08_a_first_browser_pairs_under_the_links_code_and_only_a_browser_does() {
     let fp = [0x3Cu8; 16];
     let s = browser_sides();
     let link_code = PairingCode::generate().to_string();
-    let a = PairA::first_browser(USER, s.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
-    let (b, hello) = PairB::start_with_approval(browser_binding(&s), PairingCode::parse(&link_code).unwrap(), s.b.clone(), fp).unwrap();
+    let a =
+        PairA::first_browser(USER, s.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
+    let (b, hello) = PairB::start_with_approval(
+        browser_binding(&s),
+        PairingCode::parse(&link_code).unwrap(),
+        s.b.clone(),
+        fp,
+    )
+    .unwrap();
     let (a, spake) = a.receive_hello(&hello).unwrap();
     let (b, confirm) = b.receive_spake(&spake).unwrap();
-    let (a, reply) = a.receive_confirm(&confirm).unwrap().approve(PAYLOAD).unwrap();
+    let (a, reply) = a
+        .receive_confirm(&confirm)
+        .unwrap()
+        .approve(PAYLOAD)
+        .unwrap();
     let (_, ack) = b.receive_reply(&reply).unwrap().acknowledge();
-    assert_eq!(a.receive_ack(&ack).unwrap().approval().as_deref(), Some("3c".repeat(16).as_str()));
+    assert_eq!(
+        a.receive_ack(&ack).unwrap().approval().as_deref(),
+        Some("3c".repeat(16).as_str())
+    );
 
     // A machine's hello, under the right code: refused.
     let m = sides();
-    let a = PairA::first_browser(USER, m.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
-    let (_, hello) = PairB::start(binding(&m), PairingCode::parse(&link_code).unwrap(), m.b.clone()).unwrap();
-    assert!(a.receive_hello(&hello).is_err(), "a machine is never added by a first browser's pairing");
+    let a =
+        PairA::first_browser(USER, m.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
+    let (_, hello) = PairB::start(
+        binding(&m),
+        PairingCode::parse(&link_code).unwrap(),
+        m.b.clone(),
+    )
+    .unwrap();
+    assert!(
+        a.receive_hello(&hello).is_err(),
+        "a machine is never added by a first browser's pairing"
+    );
 
     // Another code (a browser that never read the link): fails at A.
-    let a = PairA::first_browser(USER, s.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
-    let (b, hello) = PairB::start_with_approval(browser_binding(&s), PairingCode::generate(), s.b.clone(), fp).unwrap();
+    let a =
+        PairA::first_browser(USER, s.a_device, PairingCode::parse(&link_code).unwrap()).unwrap();
+    let (b, hello) = PairB::start_with_approval(
+        browser_binding(&s),
+        PairingCode::generate(),
+        s.b.clone(),
+        fp,
+    )
+    .unwrap();
     let (a, spake) = a.receive_hello(&hello).unwrap();
     let (_, confirm) = b.receive_spake(&spake).unwrap();
     assert!(a.receive_confirm(&confirm).is_err());

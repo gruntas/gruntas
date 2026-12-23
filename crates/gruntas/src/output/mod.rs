@@ -1,6 +1,7 @@
 //! One result rendered three ways: for a person, for an agent, and for
 //! pasting into a pull request.
 
+pub mod errors;
 pub mod fix;
 pub mod history;
 pub mod jq;
@@ -8,12 +9,11 @@ pub mod problem;
 pub mod screen;
 pub mod spinner;
 pub mod ui;
-pub mod errors;
 pub mod workspace;
 
-use gruntas_api::{fail, Artifact, Error, Key, Page, Run, RunPage};
+use gruntas_api::{Artifact, Error, Key, Page, Run, RunPage, fail};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The shape of a rendered result.
@@ -51,24 +51,28 @@ impl Format {
 /// even when --json or --jq would have settled the format anyway.
 pub fn resolve_format(flag: &str, json_flag: bool, tty: bool) -> Result<Format, Error> {
     if flag.is_empty() {
-        return Ok(if json_flag || !tty { Format::Json } else { Format::Human });
+        return Ok(if json_flag || !tty {
+            Format::Json
+        } else {
+            Format::Human
+        });
     }
     match Format::parse(flag) {
         Some(_) if json_flag => Ok(Format::Json),
         Some(f) => Ok(f),
-        None => Err(fail("bad_format", format!("unknown --format {flag} (expected human, json, markdown or url)"))),
+        None => Err(fail(
+            "bad_format",
+            format!("unknown --format {flag} (expected human, json, markdown or url)"),
+        )),
     }
 }
 
 pub const EMBED_SURFACES: &str = "GitHub, Linear, Notion: renders the image";
 pub const PLAIN_SURFACES: &str = "GitHub, Linear, Notion: a plain link, no preview to embed";
 pub const LINK_SURFACES: &str = "Slack, Basecamp: they unfurl the link themselves";
-pub const PRIVATE_EMBED_SURFACES: &str =
-    "GitHub, Linear, Notion: renders the image. The card behind it opens only for a signed-in workspace member";
-pub const PRIVATE_PLAIN_SURFACES: &str =
-    "GitHub, Linear, Notion: a plain link to a card that opens only for a signed-in workspace member";
-pub const PRIVATE_LINK_SURFACES: &str =
-    "a place only workspace members read. Nothing unfurls this link, and the card opens only after they sign in";
+pub const PRIVATE_EMBED_SURFACES: &str = "GitHub, Linear, Notion: renders the image. The card behind it opens only for a signed-in workspace member";
+pub const PRIVATE_PLAIN_SURFACES: &str = "GitHub, Linear, Notion: a plain link to a card that opens only for a signed-in workspace member";
+pub const PRIVATE_LINK_SURFACES: &str = "a place only workspace members read. Nothing unfurls this link, and the card opens only after they sign in";
 
 /// What a visibility this build has never heard of is called: the value, and
 /// no promise — describing an unknown one as private would be the dangerous
@@ -157,7 +161,11 @@ pub struct Breadcrumb {
 }
 
 fn crumb(action: &str, cmd: impl Into<String>, description: impl Into<String>) -> Breadcrumb {
-    Breadcrumb { action: action.into(), cmd: cmd.into(), description: description.into() }
+    Breadcrumb {
+        action: action.into(),
+        cmd: cmd.into(),
+        description: description.into(),
+    }
 }
 
 /// What every JSON result is wrapped in.
@@ -229,7 +237,9 @@ fn parse_time(iso: &str) -> Option<jiff::Timestamp> {
 
 /// "expires in 24h", for an agent, which does better with a number.
 pub fn relative_expiry(iso: &str, now: jiff::Timestamp) -> String {
-    let Some(at) = parse_time(iso) else { return String::new() };
+    let Some(at) = parse_time(iso) else {
+        return String::new();
+    };
     let secs = at.duration_since(now).as_secs_f64();
     if secs <= 0.0 {
         return "expired".into();
@@ -244,25 +254,37 @@ pub fn relative_expiry(iso: &str, now: jiff::Timestamp) -> String {
 /// The same fact said the way a person would: "expires tomorrow" counts
 /// calendar days in the local zone, not elapsed hours.
 fn friendly_expiry(iso: &str, now: &jiff::Zoned) -> String {
-    let Some(at) = parse_time(iso) else { return String::new() };
+    let Some(at) = parse_time(iso) else {
+        return String::new();
+    };
     let at = at.to_zoned(now.time_zone().clone());
     let secs = at.timestamp().duration_since(now.timestamp()).as_secs_f64();
     if secs <= 0.0 {
         return "expired".into();
     }
     if secs < 3600.0 {
-        return format!("expires in {}", plural(((secs / 60.0).round() as i64).max(1), "minute"));
+        return format!(
+            "expires in {}",
+            plural(((secs / 60.0).round() as i64).max(1), "minute")
+        );
     }
     let days = (at.date() - now.date()).get_days();
     match days {
-        0 => format!("expires in {}", plural((secs / 3600.0).round() as i64, "hour")),
+        0 => format!(
+            "expires in {}",
+            plural((secs / 3600.0).round() as i64, "hour")
+        ),
         1 => "expires tomorrow".into(),
         d => format!("expires in {}", plural(d as i64, "day")),
     }
 }
 
 fn plural(n: i64, noun: &str) -> String {
-    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 /// The form this destination wants, from the registry's table: markdown
@@ -281,7 +303,11 @@ fn destination_form(r: &UploadResult, destination: &str) -> String {
 
 /// The result the way the named tool wants it pasted.
 pub fn destination(r: &UploadResult, destination: &str) -> String {
-    if destination_form(r, destination) == "url" { url_result(r) } else { markdown_result(r) }
+    if destination_form(r, destination) == "url" {
+        url_result(r)
+    } else {
+        markdown_result(r)
+    }
 }
 
 /// The one line for stderr when a bare card link was printed for a card no
@@ -344,21 +370,37 @@ fn paste_for_result(r: &UploadResult) -> Option<Paste> {
         .find(|p| !p.destinations.is_empty())
         .map(|p| p.destinations.clone())
         .unwrap_or_default();
-    Some(Paste { markdown: markdown_result(r), url: url_result(r), destinations })
+    Some(Paste {
+        markdown: markdown_result(r),
+        url: url_result(r),
+        destinations,
+    })
 }
 
 fn url_result(r: &UploadResult) -> String {
-    r.artifacts.iter().map(card_for).collect::<Vec<_>>().join("\n")
+    r.artifacts
+        .iter()
+        .map(card_for)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Every artifact's block, a blank line apart: CommonMark folds consecutive
 /// lines into one paragraph.
 fn markdown_result(r: &UploadResult) -> String {
-    r.artifacts.iter().map(block_for).collect::<Vec<_>>().join("\n\n")
+    r.artifacts
+        .iter()
+        .map(block_for)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn summary(r: &UploadResult) -> String {
-    let noun = if r.artifacts.len() == 1 { "artifact" } else { "artifacts" };
+    let noun = if r.artifacts.len() == 1 {
+        "artifact"
+    } else {
+        "artifacts"
+    };
     let mut s = format!("{} {noun}, {}", r.artifacts.len(), human_bytes(r.bytes()));
     let run = summary_run(r);
     if !run.is_empty() {
@@ -373,15 +415,26 @@ fn summary_run(r: &UploadResult) -> String {
     if let Some(run) = &r.run {
         return run.slug.clone();
     }
-    let Some(first) = r.artifacts.first() else { return String::new() };
+    let Some(first) = r.artifacts.first() else {
+        return String::new();
+    };
     let shared = first.run_slug();
-    if r.artifacts.iter().all(|a| a.run_slug() == shared) { shared.into() } else { String::new() }
+    if r.artifacts.iter().all(|a| a.run_slug() == shared) {
+        shared.into()
+    } else {
+        String::new()
+    }
 }
 
 /// A claim per anonymous upload — a token belongs to exactly one — then a
 /// share per artifact.
 fn crumbs_for(r: &UploadResult) -> Vec<Breadcrumb> {
-    let mut out: Vec<Breadcrumb> = r.artifacts.iter().filter(|a| !a.claim_token.is_empty()).map(claim_crumb).collect();
+    let mut out: Vec<Breadcrumb> = r
+        .artifacts
+        .iter()
+        .filter(|a| !a.claim_token.is_empty())
+        .map(claim_crumb)
+        .collect();
     out.extend(r.artifacts.iter().map(share_crumb));
     out
 }
@@ -417,13 +470,33 @@ pub fn claim_crumb(a: &Artifact) -> Breadcrumb {
 
 fn human_result(r: &UploadResult, quiet: bool, colour: bool, now: &jiff::Zoned) -> String {
     let mut lines = Vec::new();
-    if let [a @ Artifact { revision: Some(rev), .. }] = r.artifacts.as_slice() {
-        lines.push(success(colour, &format!("Pushed v{} of {} → {}", rev.n, rev.chain, card_for(a))));
+    if let [
+        a @ Artifact {
+            revision: Some(rev),
+            ..
+        },
+    ] = r.artifacts.as_slice()
+    {
+        lines.push(success(
+            colour,
+            &format!("Pushed v{} of {} → {}", rev.n, rev.chain, card_for(a)),
+        ));
     } else if let [a] = r.artifacts.as_slice() {
-        lines.push(success(colour, &format!("Uploaded {} → {}", a.filename, card_for(a))));
+        lines.push(success(
+            colour,
+            &format!("Uploaded {} → {}", a.filename, card_for(a)),
+        ));
     } else {
-        lines.push(success(colour, &format!("Uploaded {} files", r.artifacts.len())));
-        let width = r.artifacts.iter().map(|a| a.filename.len()).max().unwrap_or(0);
+        lines.push(success(
+            colour,
+            &format!("Uploaded {} files", r.artifacts.len()),
+        ));
+        let width = r
+            .artifacts
+            .iter()
+            .map(|a| a.filename.len())
+            .max()
+            .unwrap_or(0);
         for a in &r.artifacts {
             lines.push(format!("  {:<width$}  {}", a.filename, card_for(a)));
         }
@@ -454,7 +527,11 @@ fn human_result(r: &UploadResult, quiet: bool, colour: bool, now: &jiff::Zoned) 
     }
     // The claim command is the one breadcrumb worth printing to a person: the
     // token is shown exactly once, by this response.
-    for a in r.artifacts.iter().filter(|a| !quiet && !a.claim_token.is_empty()) {
+    for a in r
+        .artifacts
+        .iter()
+        .filter(|a| !quiet && !a.claim_token.is_empty())
+    {
         lines.push(crumb_line("Keep it", &claim_crumb(a).cmd, colour));
     }
     // The block goes last, so whoever copies the final thing shown copies it.
@@ -468,7 +545,11 @@ fn human_result(r: &UploadResult, quiet: bool, colour: bool, now: &jiff::Zoned) 
 /// A breadcrumb for a person: the label dimmed and the command in cyan,
 /// because the command is what gets selected and pasted.
 pub fn crumb_line(label: &str, cmd: &str, colour: bool) -> String {
-    format!("{} {}", paint(colour, DIM, &format!("  {label}:")), paint(colour, CYAN, cmd))
+    format!(
+        "{} {}",
+        paint(colour, DIM, &format!("  {label}:")),
+        paint(colour, CYAN, cmd)
+    )
 }
 
 /// What scoped a page, so the next page's command is the same query.
@@ -492,8 +573,18 @@ fn next_page_cmd(cmd: &str, l: &Listing, next: &str) -> String {
 }
 
 /// A page of artifacts.
-pub fn list(p: &Page, l: &Listing, f: Format, quiet: bool, colour: bool, now: &jiff::Zoned) -> String {
-    let as_result = || UploadResult { artifacts: p.artifacts.clone(), ..UploadResult::default() };
+pub fn list(
+    p: &Page,
+    l: &Listing,
+    f: Format,
+    quiet: bool,
+    colour: bool,
+    now: &jiff::Zoned,
+) -> String {
+    let as_result = || UploadResult {
+        artifacts: p.artifacts.clone(),
+        ..UploadResult::default()
+    };
     match f {
         Format::Markdown => markdown_result(&as_result()),
         Format::Url => url_result(&as_result()),
@@ -503,7 +594,11 @@ pub fn list(p: &Page, l: &Listing, f: Format, quiet: bool, colour: bool, now: &j
             let crumbs = if p.next.is_empty() {
                 Vec::new()
             } else {
-                vec![crumb("next page", next_page_cmd("gruntas artifacts list", l, &p.next), NEXT_PAGE)]
+                vec![crumb(
+                    "next page",
+                    next_page_cmd("gruntas artifacts list", l, &p.next),
+                    NEXT_PAGE,
+                )]
             };
             ok(p, count(p.artifacts.len(), "artifact"), crumbs)
         }
@@ -511,18 +606,37 @@ pub fn list(p: &Page, l: &Listing, f: Format, quiet: bool, colour: bool, now: &j
 }
 
 fn count(n: usize, noun: &str) -> String {
-    if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
 }
 
 fn human_list(p: &Page, l: &Listing, colour: bool, now: &jiff::Zoned) -> String {
     if p.artifacts.is_empty() {
         return paint(colour, DIM, "No artifacts.");
     }
-    let name_w = p.artifacts.iter().map(|a| a.filename.len()).max().unwrap_or(0);
-    let size_w = p.artifacts.iter().map(|a| human_bytes(a.byte_size).len()).max().unwrap_or(0);
+    let name_w = p
+        .artifacts
+        .iter()
+        .map(|a| a.filename.len())
+        .max()
+        .unwrap_or(0);
+    let size_w = p
+        .artifacts
+        .iter()
+        .map(|a| human_bytes(a.byte_size).len())
+        .max()
+        .unwrap_or(0);
     let mut lines = Vec::new();
     for a in &p.artifacts {
-        let mut line = format!("{:<name_w$}  {:>size_w$}  {}", a.filename, human_bytes(a.byte_size), card_for(a));
+        let mut line = format!(
+            "{:<name_w$}  {:>size_w$}  {}",
+            a.filename,
+            human_bytes(a.byte_size),
+            card_for(a)
+        );
         if a.state != "ready" {
             line += &paint(colour, DIM, &format!("  ({})", a.state));
         }
@@ -537,14 +651,21 @@ fn human_list(p: &Page, l: &Listing, colour: bool, now: &jiff::Zoned) -> String 
         lines.push(line);
     }
     if !p.next.is_empty() {
-        lines.push(crumb_line("More", &next_page_cmd("gruntas artifacts list", l, &p.next), colour));
+        lines.push(crumb_line(
+            "More",
+            &next_page_cmd("gruntas artifacts list", l, &p.next),
+            colour,
+        ));
     }
     lines.join("\n")
 }
 
 /// One artifact that already exists — the upload's envelope, a reading line.
 pub fn artifact(a: &Artifact, f: Format, quiet: bool, colour: bool, now: &jiff::Zoned) -> String {
-    let result = UploadResult { artifacts: vec![a.clone()], ..UploadResult::default() };
+    let result = UploadResult {
+        artifacts: vec![a.clone()],
+        ..UploadResult::default()
+    };
     match f {
         Format::Human => human_artifact(a, colour, now),
         Format::Markdown => markdown_result(&result),
@@ -565,7 +686,10 @@ pub fn claimed(a: &Artifact, f: Format, quiet: bool, colour: bool, now: &jiff::Z
     if !a.run_slug().is_empty() || quiet || f != Format::Json {
         return artifact(a, f, quiet, colour, now);
     }
-    let result = UploadResult { artifacts: vec![a.clone()], ..UploadResult::default() };
+    let result = UploadResult {
+        artifacts: vec![a.clone()],
+        ..UploadResult::default()
+    };
     encode(&upload_envelope(&result, vec![attach_crumb(a)]))
 }
 
@@ -579,7 +703,11 @@ fn attach_crumb(a: &Artifact) -> Breadcrumb {
 }
 
 fn push_crumb(why: &str) -> Breadcrumb {
-    crumb("push", "gruntas push <file>", format!("{why}; <file> is the path to upload"))
+    crumb(
+        "push",
+        "gruntas push <file>",
+        format!("{why}; <file> is the path to upload"),
+    )
 }
 
 /// A verified key and the workspace every call with it lands in.
@@ -591,11 +719,20 @@ pub fn key(k: &Key, f: Format, quiet: bool, colour: bool) -> String {
         return ok(
             k,
             format!("{} in {}", k.key_id, k.workspace),
-            vec![push_crumb("the key works, so an upload with it lands in that workspace and does not expire")],
+            vec![push_crumb(
+                "the key works, so an upload with it lands in that workspace and does not expire",
+            )],
         );
     }
-    let workspace = if k.workspace_name.is_empty() { k.workspace.clone() } else { format!("{} ({})", k.workspace_name, k.workspace) };
-    let mut lines = vec![success(colour, &format!("Key {} is valid", k.key_id)), format!("  {:<11} {workspace}", "Workspace")];
+    let workspace = if k.workspace_name.is_empty() {
+        k.workspace.clone()
+    } else {
+        format!("{} ({})", k.workspace_name, k.workspace)
+    };
+    let mut lines = vec![
+        success(colour, &format!("Key {} is valid", k.key_id)),
+        format!("  {:<11} {workspace}", "Workspace"),
+    ];
     if !k.name.is_empty() {
         lines.push(format!("  {:<11} {}", "Name", k.name));
     }
@@ -615,7 +752,12 @@ fn plan_line(k: &Key, tz: &jiff::tz::TimeZone) -> Option<String> {
     let mut chars = k.plan.chars();
     let first = chars.next()?;
     let mut line = first.to_uppercase().chain(chars).collect::<String>();
-    let date = |iso: &str| parse_time(iso).map_or_else(|| iso.to_string(), |t| t.to_zoned(tz.clone()).strftime("%-d %b %Y").to_string());
+    let date = |iso: &str| {
+        parse_time(iso).map_or_else(
+            || iso.to_string(),
+            |t| t.to_zoned(tz.clone()).strftime("%-d %b %Y").to_string(),
+        )
+    };
     if !k.plan_ends_at.is_empty() {
         line += &format!(" · ends {}", date(&k.plan_ends_at));
     } else if !k.plan_renews_at.is_empty() {
@@ -655,7 +797,9 @@ pub fn stored_key(l: &Login, f: Format, quiet: bool, colour: bool) -> String {
         }
         let (mut summary, mut next) = (
             format!("{} stored, uploads land in {}", l.key_id, l.workspace),
-            push_crumb("the key is stored and accepted, so nothing else is needed before uploading"),
+            push_crumb(
+                "the key is stored and accepted, so nothing else is needed before uploading",
+            ),
         );
         if !l.confirmed {
             summary = format!("token stored, unconfirmed: {}", l.reason);
@@ -672,12 +816,22 @@ pub fn stored_key(l: &Login, f: Format, quiet: bool, colour: bool) -> String {
         return ok(l, summary, vec![next]);
     }
     let mut lines = if l.confirmed {
-        vec![success(colour, &format!("Stored key {} in {}", l.key_id, l.path)), format!("  Uploads land in {}", l.workspace)]
+        vec![
+            success(colour, &format!("Stored key {} in {}", l.key_id, l.path)),
+            format!("  Uploads land in {}", l.workspace),
+        ]
     } else {
         vec![
             success(colour, &format!("Stored the token in {}", l.path)),
-            format!("  {}", warning(colour, &format!("Not confirmed yet: {}", l.reason))),
-            crumb_line("Check it once the registry is reachable", "gruntas whoami", colour),
+            format!(
+                "  {}",
+                warning(colour, &format!("Not confirmed yet: {}", l.reason))
+            ),
+            crumb_line(
+                "Check it once the registry is reachable",
+                "gruntas whoami",
+                colour,
+            ),
         ]
     };
     if l.shadowed {
@@ -702,10 +856,18 @@ pub fn authorizing(a: &Authorization, f: Format, colour: bool) -> String {
     if f == Format::Json {
         return encode(&json!({ "authorizing": a })) + "\n";
     }
-    let head = if a.opened { "Your browser is opening. Confirm the code there" } else { "Open this page and confirm the code" };
+    let head = if a.opened {
+        "Your browser is opening. Confirm the code there"
+    } else {
+        "Open this page and confirm the code"
+    };
     [
         head.to_string(),
-        format!("  {}  {}", paint(colour, DIM, "Code"), paint(colour, BOLD, &a.code)),
+        format!(
+            "  {}  {}",
+            paint(colour, DIM, "Code"),
+            paint(colour, BOLD, &a.code)
+        ),
         format!("  {}  {}", paint(colour, DIM, "Page"), a.page),
         paint(colour, DIM, "  Waiting for approval… (Ctrl-C to stop)"),
         String::new(),
@@ -754,12 +916,20 @@ fn human_artifact(a: &Artifact, colour: bool, now: &jiff::Zoned) -> String {
 pub fn removed(slug: &str, f: Format, quiet: bool, colour: bool) -> String {
     if f != Format::Human {
         let data = json!({ "slug": slug, "taken_down": true });
-        return if quiet { encode(&data) } else { ok(data, format!("{slug} taken down"), Vec::new()) };
+        return if quiet {
+            encode(&data)
+        } else {
+            ok(data, format!("{slug} taken down"), Vec::new())
+        };
     }
     format!(
         "{}\n{}",
         success(colour, &format!("Took {slug} down")),
-        paint(colour, DIM, "  The bytes are gone for good, and the link now says so.")
+        paint(
+            colour,
+            DIM,
+            "  The bytes are gone for good, and the link now says so."
+        )
     )
 }
 
@@ -777,7 +947,11 @@ pub fn run(r: &Run, f: Format, quiet: bool, colour: bool) -> String {
             },
         ),
         _ if quiet => encode(r),
-        _ => ok(r, format!("run {} is {}", r.slug, r.status), run_crumbs(r, true)),
+        _ => ok(
+            r,
+            format!("run {} is {}", r.slug, r.status),
+            run_crumbs(r, true),
+        ),
     }
 }
 
@@ -800,12 +974,22 @@ fn run_crumbs(r: &Run, with_push: bool) -> Vec<Breadcrumb> {
     } else {
         artifacts
     };
-    vec![first, crumb("close", format!("gruntas runs finish {}", r.slug), "marks the run finished; a run stays open until something says so")]
+    vec![
+        first,
+        crumb(
+            "close",
+            format!("gruntas runs finish {}", r.slug),
+            "marks the run finished; a run stays open until something says so",
+        ),
+    ]
 }
 
 /// A page of runs.
 pub fn run_list(p: &RunPage, l: &Listing, f: Format, quiet: bool, colour: bool) -> String {
-    let l = Listing { run: String::new(), ..l.clone() };
+    let l = Listing {
+        run: String::new(),
+        ..l.clone()
+    };
     if f != Format::Human {
         if quiet {
             return encode(p);
@@ -813,7 +997,11 @@ pub fn run_list(p: &RunPage, l: &Listing, f: Format, quiet: bool, colour: bool) 
         let crumbs = if p.next.is_empty() {
             Vec::new()
         } else {
-            vec![crumb("next page", next_page_cmd("gruntas runs list", &l, &p.next), NEXT_PAGE)]
+            vec![crumb(
+                "next page",
+                next_page_cmd("gruntas runs list", &l, &p.next),
+                NEXT_PAGE,
+            )]
         };
         return ok(p, count(p.runs.len(), "run"), crumbs);
     }
@@ -835,7 +1023,11 @@ pub fn run_list(p: &RunPage, l: &Listing, f: Format, quiet: bool, colour: bool) 
         })
         .collect();
     if !p.next.is_empty() {
-        lines.push(crumb_line("More", &next_page_cmd("gruntas runs list", &l, &p.next), colour));
+        lines.push(crumb_line(
+            "More",
+            &next_page_cmd("gruntas runs list", &l, &p.next),
+            colour,
+        ));
     }
     lines.join("\n")
 }
@@ -846,7 +1038,11 @@ pub fn run_detail(r: &Run, f: Format, quiet: bool, colour: bool) -> String {
         if quiet {
             return encode(r);
         }
-        return ok(r, format!("run {} is {}", r.slug, r.status), run_crumbs(r, false));
+        return ok(
+            r,
+            format!("run {} is {}", r.slug, r.status),
+            run_crumbs(r, false),
+        );
     }
     let mut lines = vec![format!("{}  {}", r.slug, paint(colour, DIM, &r.status))];
     if !r.started_at.is_empty() {
@@ -874,8 +1070,17 @@ fn metadata_value(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
-        Value::Array(items) if !items.is_empty() && items.iter().all(|i| matches!(i, Value::String(_) | Value::Bool(_) | Value::Number(_))) => {
-            items.iter().map(metadata_value).collect::<Vec<_>>().join("; ")
+        Value::Array(items)
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|i| matches!(i, Value::String(_) | Value::Bool(_) | Value::Number(_))) =>
+        {
+            items
+                .iter()
+                .map(metadata_value)
+                .collect::<Vec<_>>()
+                .join("; ")
         }
         other => serde_json::to_string(other).unwrap_or_default(),
     }
@@ -891,8 +1096,19 @@ fn run_fields(r: &Run) -> serde_json::Map<String, Value> {
 /// The most identifying thing a run knows about itself, on one row.
 fn run_label(r: &Run) -> String {
     let fields = run_fields(r);
-    let text = |k: &str| fields.get(k).and_then(Value::as_str).map(crate::termclean::cell).unwrap_or_default();
-    let first = |keys: &[&str]| keys.iter().map(|k| text(k)).find(|v| !v.is_empty()).unwrap_or_default();
+    let text = |k: &str| {
+        fields
+            .get(k)
+            .and_then(Value::as_str)
+            .map(crate::termclean::cell)
+            .unwrap_or_default()
+    };
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .map(|k| text(k))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
+    };
     let title = first(&["vcs.change.title", "title"]);
     let change = first(&["krowk.change.url", "pull_request"]);
     let repo = first(&["vcs.repository.name", "repo"]);
@@ -927,8 +1143,16 @@ pub fn headline(err: &Error) -> String {
     if let Some(p) = problem::Problem::from_error(err) {
         return p.what;
     }
-    let code = err.body.get("error").and_then(Value::as_str).unwrap_or_default();
-    fix::fix_lines(&err.fix()).first().map(|l| l.say.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| fix::sentence(&code.replace('_', " ")))
+    let code = err
+        .body
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    fix::fix_lines(&err.fix())
+        .first()
+        .map(|l| l.say.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fix::sentence(&code.replace('_', " ")))
 }
 
 /// The error's body as the JSON envelope carries it (D2): its own keys, and
@@ -943,7 +1167,11 @@ pub fn error_body(err: &Error) -> BTreeMap<String, Value> {
     }
     let fix = err.fix();
     if !body.contains_key("message") {
-        let said = if fix.is_empty() { fix::sentence(&err.code().replace('_', " ")) } else { fix::capitalised(&fix) };
+        let said = if fix.is_empty() {
+            fix::sentence(&err.code().replace('_', " "))
+        } else {
+            fix::capitalised(&fix)
+        };
         body.insert("message".into(), json!(said));
     }
     // Not yet a Problem: no command it names is known to run as it is.
@@ -959,7 +1187,15 @@ pub fn error_body(err: &Error) -> BTreeMap<String, Value> {
 pub fn error(err: &Error, f: Format, quiet: bool, colour: bool) -> String {
     let body = error_body(err);
     if f == Format::Json {
-        return if quiet { encode(&body) } else { encode(&Envelope { ok: false, error: Some(body), ..Envelope::default() }) };
+        return if quiet {
+            encode(&body)
+        } else {
+            encode(&Envelope {
+                ok: false,
+                error: Some(body),
+                ..Envelope::default()
+            })
+        };
     }
     let mut out = error_lines(err, colour);
     out += &kept_lines(err, colour);
@@ -972,17 +1208,31 @@ fn error_lines(err: &Error, colour: bool) -> String {
         return p.human(colour).join("\n");
     }
     let fail = |s: &str| format!("{} {}", ui::Glyph::Fail.paint(colour), s);
-    let said = |k: &str| err.body.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let said = |k: &str| {
+        err.body
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     if err.status != 0 {
         let what = fix::sentence(&err.code().replace('_', " "));
         // The client's own remedy, where it wrote one, before the registry's words.
         let why = said("fix").or_else(|| said("message"));
         return match why {
-            Some(why) => format!("{}\n{}", fail(&what), paint(colour, DIM, &format!("  {}", fix::sentence(&why)))),
+            Some(why) => format!(
+                "{}\n{}",
+                fail(&what),
+                paint(colour, DIM, &format!("  {}", fix::sentence(&why)))
+            ),
             None => fail(&what),
         };
     }
-    fail(&said("fix").map(|s| fix::capitalised(&s)).unwrap_or_else(|| fix::sentence(&err.code().replace('_', " "))))
+    fail(
+        &said("fix")
+            .map(|s| fix::capitalised(&s))
+            .unwrap_or_else(|| fix::sentence(&err.code().replace('_', " "))),
+    )
 }
 
 /// What a failure must not lose for a person, under it: the links that
@@ -999,7 +1249,11 @@ fn kept_lines(err: &Error, colour: bool) -> String {
         && let Some(run) = err.body.get("run").and_then(Value::as_str)
         && !err.fix().contains("runs finish")
     {
-        out += &paint(colour, DIM, &format!("\n  Run {run} is still open: gruntas runs finish {run}"));
+        out += &paint(
+            colour,
+            DIM,
+            &format!("\n  Run {run} is still open: gruntas runs finish {run}"),
+        );
     }
     out
 }
@@ -1012,7 +1266,11 @@ pub(crate) const YELLOW: &str = "33";
 const CYAN: &str = "36";
 
 pub fn paint(colour: bool, code: &str, s: &str) -> String {
-    if colour { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+    if colour {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
 }
 
 /// Whether a stream gets colour: a terminal, unless NO_COLOR is set
@@ -1037,18 +1295,35 @@ mod tests {
     use super::*;
 
     fn at(iso: &str) -> jiff::Zoned {
-        iso.parse::<jiff::Timestamp>().unwrap().to_zoned(jiff::tz::TimeZone::UTC)
+        iso.parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC)
     }
 
     #[test]
     fn bytes_and_expiries_read_the_way_a_person_says_them() {
-        assert_eq!((human_bytes(5), human_bytes(2048), human_bytes(20 << 20)), ("5 B".into(), "2.0 KB".into(), "20 MB".into()));
+        assert_eq!(
+            (human_bytes(5), human_bytes(2048), human_bytes(20 << 20)),
+            ("5 B".into(), "2.0 KB".into(), "20 MB".into())
+        );
         let now = at("2026-09-24T23:00:00Z");
-        assert_eq!(friendly_expiry("2026-09-25T22:00:00Z", &now), "expires tomorrow");
-        assert_eq!(friendly_expiry("2026-09-24T23:30:00Z", &now), "expires in 30 minutes");
+        assert_eq!(
+            friendly_expiry("2026-09-25T22:00:00Z", &now),
+            "expires tomorrow"
+        );
+        assert_eq!(
+            friendly_expiry("2026-09-24T23:30:00Z", &now),
+            "expires in 30 minutes"
+        );
         assert_eq!(friendly_expiry("2026-09-24T20:00:00Z", &now), "expired");
-        assert_eq!(friendly_expiry("2026-09-28T23:00:00Z", &now), "expires in 4 days");
-        assert_eq!(relative_expiry("2026-09-25T23:00:00Z", now.timestamp()), "expires in 24h");
+        assert_eq!(
+            friendly_expiry("2026-09-28T23:00:00Z", &now),
+            "expires in 4 days"
+        );
+        assert_eq!(
+            relative_expiry("2026-09-25T23:00:00Z", now.timestamp()),
+            "expires in 24h"
+        );
     }
 
     /// R-BILL-4: the plan, with its date only when the registry gives one,
@@ -1061,15 +1336,36 @@ mod tests {
         assert!(!key(&old, Format::Human, false, false).contains("Plan"));
         let member: Key = serde_json::from_str(r#"{"key_id":"key_1","plan":"business","can_manage_billing":false,"billing_contacts":["a@b.c"]}"#).unwrap();
         assert_eq!(plan_line(&member, &utc).as_deref(), Some("Business"));
-        let renews = Key { plan: "pro".into(), plan_renews_at: "2026-12-19T12:00:00Z".into(), ..Key::default() };
-        assert_eq!(plan_line(&renews, &utc).as_deref(), Some("Pro · renews 19 Dec 2026"));
-        let ends = Key { plan: "pro".into(), plan_ends_at: "2026-12-09T12:00:00Z".into(), ..Key::default() };
-        assert_eq!(plan_line(&ends, &utc).as_deref(), Some("Pro · ends 9 Dec 2026"));
+        let renews = Key {
+            plan: "pro".into(),
+            plan_renews_at: "2026-12-19T12:00:00Z".into(),
+            ..Key::default()
+        };
+        assert_eq!(
+            plan_line(&renews, &utc).as_deref(),
+            Some("Pro · renews 19 Dec 2026")
+        );
+        let ends = Key {
+            plan: "pro".into(),
+            plan_ends_at: "2026-12-09T12:00:00Z".into(),
+            ..Key::default()
+        };
+        assert_eq!(
+            plan_line(&ends, &utc).as_deref(),
+            Some("Pro · ends 9 Dec 2026")
+        );
     }
 
     #[test]
     fn colour_is_for_a_terminal_that_wants_it() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map_or(String::new(), |(_, v)| v.to_string());
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map_or(String::new(), |(_, v)| v.to_string())
+            }
+        };
         assert!(colour_for(true, &env(&[("TERM", "xterm")])));
         assert!(!colour_for(false, &env(&[])));
         assert!(!colour_for(true, &env(&[("NO_COLOR", "1")])));
@@ -1080,45 +1376,115 @@ mod tests {
     fn format_resolution_refuses_a_misspelling_even_under_json() {
         assert_eq!(resolve_format("", false, true).unwrap(), Format::Human);
         assert_eq!(resolve_format("", false, false).unwrap(), Format::Json);
-        assert_eq!(resolve_format("markdown", true, true).unwrap(), Format::Json);
-        assert_eq!(resolve_format("yaml", true, true).unwrap_err().code(), "bad_format");
+        assert_eq!(
+            resolve_format("markdown", true, true).unwrap(),
+            Format::Json
+        );
+        assert_eq!(
+            resolve_format("yaml", true, true).unwrap_err().code(),
+            "bad_format"
+        );
     }
 
     #[test]
     fn a_keyless_upload_carries_a_claim_crumb_per_artifact_and_quiet_drops_them() {
-        let a = |slug: &str| Artifact { slug: slug.into(), claim_token: format!("krowk_claim_{slug}"), url: format!("https://k/a/{slug}"), ..Artifact::default() };
-        let r = UploadResult { artifacts: vec![a("art_1"), a("art_2")], ..UploadResult::default() };
-        let env: Value = serde_json::from_str(&upload(&r, Format::Json, false, false, &at("2026-01-01T00:00:00Z"))).unwrap();
-        let actions: Vec<&str> = env["breadcrumbs"].as_array().unwrap().iter().map(|c| c["action"].as_str().unwrap()).collect();
-        assert_eq!(actions, ["keep past expiry", "keep past expiry", "share", "share"]);
+        let a = |slug: &str| Artifact {
+            slug: slug.into(),
+            claim_token: format!("krowk_claim_{slug}"),
+            url: format!("https://k/a/{slug}"),
+            ..Artifact::default()
+        };
+        let r = UploadResult {
+            artifacts: vec![a("art_1"), a("art_2")],
+            ..UploadResult::default()
+        };
+        let env: Value = serde_json::from_str(&upload(
+            &r,
+            Format::Json,
+            false,
+            false,
+            &at("2026-01-01T00:00:00Z"),
+        ))
+        .unwrap();
+        let actions: Vec<&str> = env["breadcrumbs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            actions,
+            ["keep past expiry", "keep past expiry", "share", "share"]
+        );
         let human = upload(&r, Format::Human, true, false, &at("2026-01-01T00:00:00Z"));
         assert!(!human.contains("gruntas claim") && !human.contains("paste this"));
     }
 
     #[test]
     fn r_cli_2_a_failure_not_yet_a_problem_is_its_text_on_line_1_with_no_code() {
-        let e = fail("not_authenticated", "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
+        let e = fail(
+            "not_authenticated",
+            "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously",
+        );
         let human = error(&e, Format::Human, false, false);
-        assert_eq!(human, "✗ No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
+        assert_eq!(
+            human,
+            "✗ No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously"
+        );
         assert!(!human.contains("Code:"));
         // JSON: the existing keys, and message, fix_command and question.
         let json: Value = serde_json::from_str(&error(&e, Format::Json, false, false)).unwrap();
-        assert_eq!((json["ok"].as_bool(), json["error"]["error"].as_str()), (Some(false), Some("not_authenticated")));
-        assert_eq!(json["error"]["fix"], "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
-        assert_eq!(json["error"]["message"], "No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously");
-        assert!(json["error"]["fix_command"].is_null(), "not yet a Problem: no command is known to run as it is");
+        assert_eq!(
+            (json["ok"].as_bool(), json["error"]["error"].as_str()),
+            (Some(false), Some("not_authenticated"))
+        );
+        assert_eq!(
+            json["error"]["fix"],
+            "no key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously"
+        );
+        assert_eq!(
+            json["error"]["message"],
+            "No key to verify — run `gruntas login --token krowk_sk_...`, or upload anonymously"
+        );
+        assert!(
+            json["error"]["fix_command"].is_null(),
+            "not yet a Problem: no command is known to run as it is"
+        );
         assert!(json["error"]["question"].is_null());
         // No text at all: the code said as words.
-        assert_eq!(error(&fail("selection_cancelled", ""), Format::Human, false, false), "✗ Selection cancelled.");
+        assert_eq!(
+            error(
+                &fail("selection_cancelled", ""),
+                Format::Human,
+                false,
+                false
+            ),
+            "✗ Selection cancelled."
+        );
     }
 
     #[test]
     fn r_cli_2_registry_prose_is_the_why_with_no_arrow() {
-        let bare = Error { status: 502, ..fail("internal_server_error", "") };
-        assert_eq!(error(&bare, Format::Human, false, false), "✗ Internal server error.");
-        let said = Error { status: 409, ..fail("revision_conflict", "the head moved: push again with --revises art_x") };
+        let bare = Error {
+            status: 502,
+            ..fail("internal_server_error", "")
+        };
+        assert_eq!(
+            error(&bare, Format::Human, false, false),
+            "✗ Internal server error."
+        );
+        let said = Error {
+            status: 409,
+            ..fail(
+                "revision_conflict",
+                "the head moved: push again with --revises art_x",
+            )
+        };
         let human = error(&said, Format::Human, false, false);
-        assert_eq!(human, "✗ Revision conflict.\n  The head moved: push again with --revises art_x.");
+        assert_eq!(
+            human,
+            "✗ Revision conflict.\n  The head moved: push again with --revises art_x."
+        );
         assert!(!human.contains('→') && !human.contains("409"));
         let json: Value = serde_json::from_str(&error(&said, Format::Json, false, false)).unwrap();
         assert_eq!(json["error"]["status"], 409);
@@ -1126,10 +1492,23 @@ mod tests {
 
     #[test]
     fn r_cli_2_a_problem_prints_in_four_parts_and_its_json_keeps_fix() {
-        let e: Error = problem::Problem::new("not_set_up", "Not set up on this machine").why("Setup has not run here").fix("Set it up", "gruntas setup").into();
-        assert_eq!(error(&e, Format::Human, false, false), "✗ Not set up on this machine\n  Setup has not run here\n\n→ Set it up:\n    gruntas setup");
+        let e: Error = problem::Problem::new("not_set_up", "Not set up on this machine")
+            .why("Setup has not run here")
+            .fix("Set it up", "gruntas setup")
+            .into();
+        assert_eq!(
+            error(&e, Format::Human, false, false),
+            "✗ Not set up on this machine\n  Setup has not run here\n\n→ Set it up:\n    gruntas setup"
+        );
         let json: Value = serde_json::from_str(&error(&e, Format::Json, false, false)).unwrap();
-        for key in ["error", "fix", "retryable", "message", "fix_command", "question"] {
+        for key in [
+            "error",
+            "fix",
+            "retryable",
+            "message",
+            "fix_command",
+            "question",
+        ] {
             assert!(json["error"].get(key).is_some(), "{key}");
         }
         assert_eq!(json["error"]["fix"], "gruntas setup");

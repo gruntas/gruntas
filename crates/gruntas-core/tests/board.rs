@@ -345,7 +345,13 @@ fn d4_the_daemon_wins_and_remote_rows_cannot_claim_this_machine_or_discovered() 
         machine_id: "M1".into(),
         ..s("mine-in-store")
     };
-    let merged = merge(local, Vec::new(), vec![liar, stale, mine_in_store], Some("m1"), "arch");
+    let merged = merge(
+        local,
+        Vec::new(),
+        vec![liar, stale, mine_in_store],
+        Some("m1"),
+        "arch",
+    );
     let ids: Vec<&str> = merged.iter().map(|x| x.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -488,10 +494,19 @@ fn r_brd_7_the_view_serialises_with_every_row_field() {
 #[test]
 fn d3_a_live_turn_is_running_whatever_was_last_reported() {
     for state in [TaskState::Rejected, TaskState::Canceled] {
-        let x = Session { state, state_source: Some(Provenance::Agent), ..s("a") };
+        let x = Session {
+            state,
+            state_source: Some(Provenance::Agent),
+            ..s("a")
+        };
         assert_eq!(group_of(&x, now()), Some(Group::Running), "{state:?}");
     }
-    let old_done = Session { state: TaskState::Completed, state_source: Some(Provenance::Agent), last_activity: ago(RECENT + 3600), ..s("a") };
+    let old_done = Session {
+        state: TaskState::Completed,
+        state_source: Some(Provenance::Agent),
+        last_activity: ago(RECENT + 3600),
+        ..s("a")
+    };
     assert_eq!(group_of(&old_done, now()), Some(Group::Running));
 }
 
@@ -499,9 +514,17 @@ fn d3_a_live_turn_is_running_whatever_was_last_reported() {
 /// session shows without one.
 #[test]
 fn d2_a_session_with_no_activity_known_shows_only_while_live() {
-    let failed = Session { state: TaskState::Failed, live: false, last_activity: None, ..s("a") };
+    let failed = Session {
+        state: TaskState::Failed,
+        live: false,
+        last_activity: None,
+        ..s("a")
+    };
     assert_eq!(group_of(&failed, now()), None);
-    let running = Session { last_activity: None, ..s("a") };
+    let running = Session {
+        last_activity: None,
+        ..s("a")
+    };
     assert_eq!(group_of(&running, now()), Some(Group::Running));
 }
 
@@ -509,31 +532,73 @@ fn d2_a_session_with_no_activity_known_shows_only_while_live() {
 /// and a live child keeps a top past its windows on the board.
 #[test]
 fn d2_children_are_never_lost_with_their_top() {
-    let old = Session { state: TaskState::Canceled, live: false, ..s("old") };
-    let new = Session { continued_from: Some("old".into()), ..s("new") };
-    let child = Session { parent: Some("old".into()), state: TaskState::InputRequired, waiting_on: Some("which db?".into()), state_source: Some(Provenance::Agent), ..s("child") };
+    let old = Session {
+        state: TaskState::Canceled,
+        live: false,
+        ..s("old")
+    };
+    let new = Session {
+        continued_from: Some("old".into()),
+        ..s("new")
+    };
+    let child = Session {
+        parent: Some("old".into()),
+        state: TaskState::InputRequired,
+        waiting_on: Some("which db?".into()),
+        state_source: Some(Provenance::Agent),
+        ..s("child")
+    };
     let v = sort(&[old, new, child], all(), now());
     let row = &v.rows(Group::NeedsYou)[0];
-    assert_eq!((row.session_id.as_str(), row.reason.as_str()), ("new", "asks: which db?"));
+    assert_eq!(
+        (row.session_id.as_str(), row.reason.as_str()),
+        ("new", "asks: which db?")
+    );
     assert_eq!(v.len(), 1);
 
     // A top past every window stays on the board while a child works,
     // its age the child's; only a child that needs the person raises it.
-    let stale = Session { state: TaskState::Canceled, live: false, last_activity: ago(WEEK + 60), ..s("top") };
-    let worker = Session { parent: Some("top".into()), summary: Some("still at it".into()), ..s("worker") };
+    let stale = Session {
+        state: TaskState::Canceled,
+        live: false,
+        last_activity: ago(WEEK + 60),
+        ..s("top")
+    };
+    let worker = Session {
+        parent: Some("top".into()),
+        summary: Some("still at it".into()),
+        ..s("worker")
+    };
     let v = sort(&[stale.clone(), worker.clone()], all(), now());
     let row = &v.rows(Group::Quiet)[0];
-    assert_eq!((row.session_id.as_str(), row.age_seconds), ("top", Some(60)));
-    let six_days = Session { last_activity: ago(6 * 24 * 3600), ..stale };
+    assert_eq!(
+        (row.session_id.as_str(), row.age_seconds),
+        ("top", Some(60))
+    );
+    let six_days = Session {
+        last_activity: ago(6 * 24 * 3600),
+        ..stale
+    };
     let v = sort(&[six_days, worker], all(), now());
-    assert_eq!((v.rows(Group::Quiet).len(), v.rows(Group::Quiet)[0].age_seconds), (1, Some(60)), "the same at six days");
+    assert_eq!(
+        (
+            v.rows(Group::Quiet).len(),
+            v.rows(Group::Quiet)[0].age_seconds
+        ),
+        (1, Some(60)),
+        "the same at six days"
+    );
 }
 
 /// Review: a live session whose turn ended shows even with no activity
 /// known.
 #[test]
 fn d2_a_live_ended_turn_with_no_activity_known_is_ready() {
-    let x = Session { turn_ended: true, last_activity: None, ..s("a") };
+    let x = Session {
+        turn_ended: true,
+        last_activity: None,
+        ..s("a")
+    };
     assert_eq!(group_of(&x, now()), Some(Group::Ready));
 }
 
@@ -543,7 +608,11 @@ fn d14_a_flood_of_combining_marks_is_cut_quickly() {
     let flood = format!("{}visible text past the cut", "e\u{301}".repeat(500_000));
     let at = std::time::Instant::now();
     let cut_to = sanitise(&flood, 40);
-    assert!(at.elapsed() < std::time::Duration::from_secs(2), "{:?}", at.elapsed());
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        at.elapsed()
+    );
     assert!(board::width(&cut_to) <= 40);
 }
 
@@ -553,15 +622,34 @@ fn d14_a_flood_of_combining_marks_is_cut_quickly() {
 fn d14_the_cut_never_overruns_with_variation_selectors() {
     let smileys = "\u{263a}\u{fe0f}".repeat(12);
     let cut_to = sanitise(&smileys, 10);
-    assert!(board::width(&cut_to) <= 10, "{} columns", board::width(&cut_to));
+    assert!(
+        board::width(&cut_to) <= 10,
+        "{} columns",
+        board::width(&cut_to)
+    );
 }
 
 /// Review: this machine's rows carry its id and name, before sign-in too.
 #[test]
 fn d4_this_machines_rows_carry_its_id_and_name() {
-    let merged = merge(vec![Session { machine_id: String::new(), ..s("a") }], vec![Session { machine_id: String::new(), ..s("b") }], Vec::new(), None, "primevise-arch");
+    let merged = merge(
+        vec![Session {
+            machine_id: String::new(),
+            ..s("a")
+        }],
+        vec![Session {
+            machine_id: String::new(),
+            ..s("b")
+        }],
+        Vec::new(),
+        None,
+        "primevise-arch",
+    );
     for x in &merged {
-        assert_eq!((x.machine_id.as_str(), x.machine_name.as_str()), (board::THIS_MACHINE, "primevise-arch"));
+        assert_eq!(
+            (x.machine_id.as_str(), x.machine_name.as_str()),
+            (board::THIS_MACHINE, "primevise-arch")
+        );
     }
     let signed_in = merge(vec![s("a")], Vec::new(), Vec::new(), Some("abcd"), "arch");
     assert_eq!(signed_in[0].machine_id, "abcd");

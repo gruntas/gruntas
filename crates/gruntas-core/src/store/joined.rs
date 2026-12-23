@@ -14,7 +14,7 @@
 //! it does when there is no record at all. A device that writes an id first
 //! hides the real announcement; it cannot make one a reader accepts.
 
-use super::{IdKey, Kind, Reader, Refusal, Sealed, Stored, Write, Writer, FIRST_VERSION};
+use super::{FIRST_VERSION, IdKey, Kind, Reader, Refusal, Sealed, Stored, Write, Writer};
 use crate::device_chain::{Device, Kind as DeviceKind};
 use crate::e2e::DeviceId;
 use serde::{Deserialize, Serialize};
@@ -70,34 +70,69 @@ pub struct MachineAdded {
 }
 
 /// `added` sealed as the announcement of its device, by the writer.
-pub fn seal_machine_added(added: &MachineAdded, ids: &IdKey, by: &Writer<'_>) -> Result<(super::RecordId, Sealed), Refusal> {
-    let device = DeviceId::parse(&added.device).ok_or_else(|| Refusal::Unreadable("the announcement names no device".into()))?;
+pub fn seal_machine_added(
+    added: &MachineAdded,
+    ids: &IdKey,
+    by: &Writer<'_>,
+) -> Result<(super::RecordId, Sealed), Refusal> {
+    let device = DeviceId::parse(&added.device)
+        .ok_or_else(|| Refusal::Unreadable("the announcement names no device".into()))?;
     let body = serde_json::to_vec(added).expect("an announcement encodes");
     let id = ids.machine_added(&device);
-    super::seal(&Write { kind: Kind::MachineAdded, id, version: FIRST_VERSION, previous: None, body: &body }, by).map(|s| (id, s))
+    super::seal(
+        &Write {
+            kind: Kind::MachineAdded,
+            id,
+            version: FIRST_VERSION,
+            previous: None,
+            body: &body,
+        },
+        by,
+    )
+    .map(|s| (id, s))
 }
 
 /// The announcement of `device` (as the reader's verified chain lists it),
 /// opened and held to it: at its id, naming it and the entry that added it,
 /// signed by another machine on the list.
-pub fn open_machine_added(stored: &Stored, ids: &IdKey, r: &Reader<'_>, device: &Device) -> Result<MachineAdded, Refusal> {
+pub fn open_machine_added(
+    stored: &Stored,
+    ids: &IdKey,
+    r: &Reader<'_>,
+    device: &Device,
+) -> Result<MachineAdded, Refusal> {
     open_machine_added_by(stored, ids, r, device).map(|(added, _)| added)
 }
 
 /// `open_machine_added`, and the machine that signed it: the one that
 /// added `device`.
-pub fn open_machine_added_by(stored: &Stored, ids: &IdKey, r: &Reader<'_>, device: &Device) -> Result<(MachineAdded, DeviceId), Refusal> {
+pub fn open_machine_added_by(
+    stored: &Stored,
+    ids: &IdKey,
+    r: &Reader<'_>,
+    device: &Device,
+) -> Result<(MachineAdded, DeviceId), Refusal> {
     let opened = super::open(stored, None, r)?;
     if opened.kind != Kind::MachineAdded || opened.id != ids.machine_added(&device.id()) {
-        return Err(Refusal::Unreadable("it is not this machine's announcement".into()));
+        return Err(Refusal::Unreadable(
+            "it is not this machine's announcement".into(),
+        ));
     }
     let added: MachineAdded = opened.body()?;
     if added.device != device.id().to_string() || added.added != device.added {
-        return Err(Refusal::Unreadable("it announces another device, or another entry".into()));
+        return Err(Refusal::Unreadable(
+            "it announces another device, or another entry".into(),
+        ));
     }
-    let by_a_machine = r.chain.devices().iter().any(|d| d.id() == opened.signer && d.kind == DeviceKind::Device);
+    let by_a_machine = r
+        .chain
+        .devices()
+        .iter()
+        .any(|d| d.id() == opened.signer && d.kind == DeviceKind::Device);
     if opened.signer == device.id() || !by_a_machine {
-        return Err(Refusal::Unreadable("it is not signed by another of your machines".into()));
+        return Err(Refusal::Unreadable(
+            "it is not signed by another of your machines".into(),
+        ));
     }
     Ok((added, opened.signer))
 }

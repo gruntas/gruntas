@@ -4,8 +4,8 @@
 mod common;
 
 use common::*;
-use jiff::SignedDuration;
 use gruntas_devregistry::EPHEMERAL_LIFETIME;
+use jiff::SignedDuration;
 
 /// A claim answers 200 only to the artifact's own token — a garbage one must
 /// not ride the retry-after-success affordance.
@@ -13,14 +13,29 @@ use gruntas_devregistry::EPHEMERAL_LIFETIME;
 fn a_claim_requires_the_real_token() {
     let s = Server::new();
     let owned = declare(&s, TEST_KEY, "a.txt", "the bytes");
-    assert_eq!(claim(&s, TEST_KEY, str_of(&owned, "slug"), "krowk_claim_garbage").status, 404, "a keyed artifact is never claimable");
+    assert_eq!(
+        claim(&s, TEST_KEY, str_of(&owned, "slug"), "krowk_claim_garbage").status,
+        404,
+        "a keyed artifact is never claimable"
+    );
 
     let anonymous = declare(&s, "", "b.txt", "the bytes");
-    let (slug, token) = (str_of(&anonymous, "slug"), str_of(&anonymous, "claim_token"));
+    let (slug, token) = (
+        str_of(&anonymous, "slug"),
+        str_of(&anonymous, "claim_token"),
+    );
     assert_eq!(claim(&s, TEST_KEY, slug, token).status, 200);
-    assert_eq!(claim(&s, TEST_KEY, slug, token).status, 200, "a retry with the real token");
+    assert_eq!(
+        claim(&s, TEST_KEY, slug, token).status,
+        200,
+        "a retry with the real token"
+    );
     assert_eq!(claim(&s, TEST_KEY, slug, "krowk_claim_garbage").status, 404);
-    assert_eq!(claim(&s, "krowk_sk_other", slug, token).status, 404, "the token is spent for everyone else");
+    assert_eq!(
+        claim(&s, "krowk_sk_other", slug, token).status,
+        404,
+        "the token is spent for everyone else"
+    );
 }
 
 /// The bytes stay where the presigned URL was signed for, so a URL issued
@@ -29,7 +44,16 @@ fn a_claim_requires_the_real_token() {
 fn a_claim_does_not_invalidate_the_upload_url() {
     let s = Server::new();
     let payload = declare(&s, "", "a.txt", "the bytes");
-    assert_eq!(claim(&s, TEST_KEY, str_of(&payload, "slug"), str_of(&payload, "claim_token")).status, 200);
+    assert_eq!(
+        claim(
+            &s,
+            TEST_KEY,
+            str_of(&payload, "slug"),
+            str_of(&payload, "claim_token")
+        )
+        .status,
+        200
+    );
     assert_eq!(put(&upload_url(&payload), "the bytes"), 200);
     assert_eq!(finalize(&s, TEST_KEY, &payload).status, 200);
 }
@@ -43,10 +67,17 @@ fn a_takedown_removes_the_bytes_and_answers_gone_everywhere() {
     let slug = str_of(&payload, "slug");
     assert_eq!(take_down(&s, TEST_KEY, slug, "").status, 204);
 
-    assert_eq!(request("GET", str_of(&payload, "file_url"), "", "", "").status, 404);
+    assert_eq!(
+        request("GET", str_of(&payload, "file_url"), "", "", "").status,
+        404
+    );
     let card = request("GET", str_of(&payload, "url"), "", "", "");
     assert_eq!(card.status, 410);
-    assert!(!card.text().contains("a.txt"), "the taken-down card names the file:\n{}", card.text());
+    assert!(
+        !card.text().contains("a.txt"),
+        "the taken-down card names the file:\n{}",
+        card.text()
+    );
     let r = show(&s, TEST_KEY, slug);
     assert_eq!((r.status, r.code().as_str()), (410, "taken_down"));
     let r = finalize(&s, TEST_KEY, &payload);
@@ -55,8 +86,15 @@ fn a_takedown_removes_the_bytes_and_answers_gone_everywhere() {
     let r = attach(&s, TEST_KEY, slug, &run);
     assert_eq!((r.status, r.code().as_str()), (410, "taken_down"));
     let listing = request("GET", &s.at("/v1/artifacts"), TEST_KEY, "", "").json();
-    assert!(slugs_of(&listing, "artifacts").is_empty(), "the listing still holds the tombstone");
-    assert_eq!(take_down(&s, TEST_KEY, slug, "").status, 204, "a second takedown is the same success");
+    assert!(
+        slugs_of(&listing, "artifacts").is_empty(),
+        "the listing still holds the tombstone"
+    );
+    assert_eq!(
+        take_down(&s, TEST_KEY, slug, "").status,
+        204,
+        "a second takedown is the same success"
+    );
 }
 
 /// A tombstone says it was taken down and nothing else: no time, and an empty
@@ -81,7 +119,11 @@ fn a_keyless_takedown_needs_the_claim_token_and_not_just_the_slug() {
     assert_eq!((r.status, r.code().as_str()), (400, "parameter_missing"));
     let r = take_down(&s, "", slug, "krowk_claim_wrong");
     assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
-    assert_eq!(show(&s, "", slug).status, 200, "a refused takedown took it down anyway");
+    assert_eq!(
+        show(&s, "", slug).status,
+        200,
+        "a refused takedown took it down anyway"
+    );
     assert_eq!(take_down(&s, "", slug, token).status, 204);
     assert_eq!(show(&s, "", slug).code(), "taken_down");
 }
@@ -130,7 +172,10 @@ fn a_takedown_is_reported_ahead_of_an_expiry() {
     let s = Server::new();
     let payload = ready_artifact(&s, "", "the bytes");
     let slug = str_of(&payload, "slug");
-    assert_eq!(take_down(&s, "", slug, str_of(&payload, "claim_token")).status, 204);
+    assert_eq!(
+        take_down(&s, "", slug, str_of(&payload, "claim_token")).status,
+        204
+    );
     s.advance(EPHEMERAL_LIFETIME + SignedDuration::from_mins(1));
     assert_eq!(show(&s, "", slug).code(), "taken_down");
 }
@@ -141,7 +186,19 @@ fn a_takedown_is_reported_ahead_of_an_expiry() {
 fn a_takedown_spends_an_outstanding_upload_url() {
     let s = Server::new();
     let payload = declare(&s, "", "a.txt", "the bytes");
-    assert_eq!(take_down(&s, "", str_of(&payload, "slug"), str_of(&payload, "claim_token")).status, 204);
+    assert_eq!(
+        take_down(
+            &s,
+            "",
+            str_of(&payload, "slug"),
+            str_of(&payload, "claim_token")
+        )
+        .status,
+        204
+    );
     assert_eq!(put(&upload_url(&payload), "the bytes"), 403);
-    assert_eq!(request("GET", str_of(&payload, "file_url"), "", "", "").status, 404);
+    assert_eq!(
+        request("GET", str_of(&payload, "file_url"), "", "", "").status,
+        404
+    );
 }

@@ -2,7 +2,7 @@
 //! read from where the last import stopped — rewound to the start of the line
 //! the offset falls in, and to the very start when the file shrank.
 
-use crate::{home_path, Env, ImportError, JsonlCursor, ReadResult, Ref};
+use crate::{Env, ImportError, JsonlCursor, ReadResult, Ref, home_path};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 /// A line longer than this is skipped, not read into memory whole.
@@ -28,7 +28,10 @@ pub fn read_jsonl(
     file.seek(SeekFrom::Start(start))?;
     let mut reader = BufReader::with_capacity(64 << 10, file);
     let (mut offset, mut line_no) = (start, 0usize);
-    let at = |offset: u64| JsonlCursor { offset, size: size.max(offset) };
+    let at = |offset: u64| JsonlCursor {
+        offset,
+        size: size.max(offset),
+    };
     loop {
         let mut line = Vec::new();
         let (consumed, too_long, terminated) = read_line(&mut reader, &mut line)?;
@@ -37,7 +40,10 @@ pub fn read_jsonl(
             // stays in front of it so a later append completes it — unless
             // it is already past the cap, when nothing will.
             if too_long {
-                return Err(ImportError::Other(format!("line {}: line exceeds the maximum length", line_no + 1)));
+                return Err(ImportError::Other(format!(
+                    "line {}: line exceeds the maximum length",
+                    line_no + 1
+                )));
             }
             break;
         }
@@ -63,7 +69,11 @@ pub fn read_jsonl(
         match f(line_no, payload) {
             Ok(()) => {}
             Err(LineError::Skip(why)) => res.skip(line_no, line_start, &why),
-            Err(LineError::Abort(why)) => return Err(ImportError::Other(format!("line {line_no}: {why}: abort this file"))),
+            Err(LineError::Abort(why)) => {
+                return Err(ImportError::Other(format!(
+                    "line {line_no}: {why}: abort this file"
+                )));
+            }
         }
     }
     Ok((at(offset), res))
@@ -83,7 +93,10 @@ pub fn decode_line(raw: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
 }
 
 fn replace_lone_surrogates(s: &str) -> String {
-    let hex = |at: usize| s.get(at..at + 4).and_then(|h| u16::from_str_radix(h, 16).ok());
+    let hex = |at: usize| {
+        s.get(at..at + 4)
+            .and_then(|h| u16::from_str_radix(h, 16).ok())
+    };
     let (mut out, mut i) = (String::with_capacity(s.len()), 0);
     let bytes = s.as_bytes();
     while i < bytes.len() {
@@ -98,7 +111,9 @@ fn replace_lone_surrogates(s: &str) -> String {
             && let Some(cp) = hex(i + 2)
             && (0xD800..=0xDFFF).contains(&cp)
         {
-            let low = (cp < 0xDC00 && s.get(i + 6..i + 8) == Some("\\u")).then(|| hex(i + 8)).flatten();
+            let low = (cp < 0xDC00 && s.get(i + 6..i + 8) == Some("\\u"))
+                .then(|| hex(i + 8))
+                .flatten();
             if low.is_some_and(|l| (0xDC00..=0xDFFF).contains(&l)) {
                 out.push_str(&s[i..i + 12]);
                 i += 12;
@@ -180,7 +195,9 @@ fn line_start_before(file: &mut std::fs::File, off: u64) -> u64 {
     while end > 0 {
         let n = CHUNK.min(end);
         let at = end - n;
-        if file.seek(SeekFrom::Start(at)).is_err() || file.read_exact(&mut buf[..n as usize]).is_err() {
+        if file.seek(SeekFrom::Start(at)).is_err()
+            || file.read_exact(&mut buf[..n as usize]).is_err()
+        {
             return 0;
         }
         if let Some(i) = buf[..n as usize].iter().rposition(|b| *b == b'\n') {
@@ -194,11 +211,16 @@ fn line_start_before(file: &mut std::fs::File, off: u64) -> u64 {
 /// A JSONL transcript is unchanged when it is still the size its cursor
 /// recorded — a sync leaves it unread.
 pub fn jsonl_unchanged(env: Env, r: &Ref, cursor: &str) -> bool {
-    let Ok(c) = crate::decode_jsonl_cursor(cursor) else { return false };
+    let Ok(c) = crate::decode_jsonl_cursor(cursor) else {
+        return false;
+    };
     if c.offset == 0 {
         return false;
     }
-    home_path(env, &r.path).ok().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() == c.size)
+    home_path(env, &r.path)
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .is_some_and(|m| m.len() == c.size)
 }
 
 #[cfg(test)]
@@ -206,7 +228,11 @@ mod tests {
     use super::*;
 
     fn file(body: &str) -> (std::fs::File, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!("gruntas-jsonl-{}-{}", std::process::id(), body.len()));
+        let path = std::env::temp_dir().join(format!(
+            "gruntas-jsonl-{}-{}",
+            std::process::id(),
+            body.len()
+        ));
         std::fs::write(&path, body).unwrap();
         (std::fs::File::open(&path).unwrap(), path)
     }
@@ -221,27 +247,66 @@ mod tests {
         })
         .unwrap();
         assert_eq!((seen.len(), res.lines, res.skipped_count), (3, 4, 1));
-        assert_eq!(cur.offset, cur.size - 9, "an unterminated tail is left for the next read");
+        assert_eq!(
+            cur.offset,
+            cur.size - 9,
+            "an unterminated tail is left for the next read"
+        );
         // An offset in the middle of the second line rewinds to its start.
         let mut again = Vec::new();
-        read_jsonl(&mut f, JsonlCursor { offset: 10, size: cur.size }, |_, l| {
-            again.push(String::from_utf8_lossy(l).into_owned());
-            Ok(())
-        })
+        read_jsonl(
+            &mut f,
+            JsonlCursor {
+                offset: 10,
+                size: cur.size,
+            },
+            |_, l| {
+                again.push(String::from_utf8_lossy(l).into_owned());
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(again[0], "{\"b\":2}");
-        let (_, res) = read_jsonl(&mut f, JsonlCursor { offset: 5, size: cur.size + 100 }, |_, _| Ok(())).unwrap();
-        assert_eq!(res.lines, 4, "a file smaller than the cursor recorded is read from the start");
+        let (_, res) = read_jsonl(
+            &mut f,
+            JsonlCursor {
+                offset: 5,
+                size: cur.size + 100,
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            res.lines, 4,
+            "a file smaller than the cursor recorded is read from the start"
+        );
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn lone_surrogates_and_bad_utf8_decode_as_go_does() {
-        assert_eq!(decode_line(br#"{"t":"a\ud83d"}"#).unwrap()["t"], "a\u{fffd}");
-        assert_eq!(decode_line(br#"{"t":"\udc00b"}"#).unwrap()["t"], "\u{fffd}b");
-        assert_eq!(decode_line(br#"{"t":"\ud83d\ude00"}"#).unwrap()["t"], "😀", "a real pair is kept");
-        assert_eq!(decode_line(br#"{"t":"\\ud83d"}"#).unwrap()["t"], "\\ud83d", "an escaped backslash is not an escape");
-        assert_eq!(decode_line(b"{\"t\":\"a\xffb\"}").unwrap()["t"], "a\u{fffd}b");
+        assert_eq!(
+            decode_line(br#"{"t":"a\ud83d"}"#).unwrap()["t"],
+            "a\u{fffd}"
+        );
+        assert_eq!(
+            decode_line(br#"{"t":"\udc00b"}"#).unwrap()["t"],
+            "\u{fffd}b"
+        );
+        assert_eq!(
+            decode_line(br#"{"t":"\ud83d\ude00"}"#).unwrap()["t"],
+            "😀",
+            "a real pair is kept"
+        );
+        assert_eq!(
+            decode_line(br#"{"t":"\\ud83d"}"#).unwrap()["t"],
+            "\\ud83d",
+            "an escaped backslash is not an escape"
+        );
+        assert_eq!(
+            decode_line(b"{\"t\":\"a\xffb\"}").unwrap()["t"],
+            "a\u{fffd}b"
+        );
         assert!(decode_line(b"{\"t\":").is_err());
     }
 }

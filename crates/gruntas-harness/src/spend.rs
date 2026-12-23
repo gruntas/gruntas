@@ -99,7 +99,10 @@ pub fn record(home: &Path, turn: &Turn) -> std::io::Result<()> {
 /// does not read (one cut short by a crash) is skipped, not fatal.
 pub fn read(home: &Path) -> std::io::Result<Vec<Turn>> {
     match std::fs::read_to_string(ledger(home)) {
-        Ok(s) => Ok(s.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()),
+        Ok(s) => Ok(s
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
@@ -120,7 +123,9 @@ pub fn seen_by<'a>(turns: &'a [Turn], reader: Reader<'_>) -> impl Iterator<Item 
         Reader::Owner => None,
         Reader::Teammate(root) => Some(root.to_string()),
     };
-    turns.iter().filter(move |t| only.as_deref().is_none_or(|r| r == t.teammate))
+    turns
+        .iter()
+        .filter(move |t| only.as_deref().is_none_or(|r| r == t.teammate))
 }
 
 /// One row per teammate and instance, by name then instance. The name is
@@ -128,9 +133,18 @@ pub fn seen_by<'a>(turns: &'a [Turn], reader: Reader<'_>) -> impl Iterator<Item 
 pub fn totals<'a>(turns: impl IntoIterator<Item = &'a Turn>) -> Vec<TeammateSpend> {
     let mut rows: BTreeMap<(String, String), (TeammateSpend, BTreeSet<String>)> = BTreeMap::new();
     for t in turns {
-        let (row, sessions) = rows.entry((t.teammate.clone(), t.instance.clone())).or_insert_with(|| {
-            (TeammateSpend { teammate: t.teammate.clone(), instance: t.instance.clone(), ..TeammateSpend::default() }, BTreeSet::new())
-        });
+        let (row, sessions) = rows
+            .entry((t.teammate.clone(), t.instance.clone()))
+            .or_insert_with(|| {
+                (
+                    TeammateSpend {
+                        teammate: t.teammate.clone(),
+                        instance: t.instance.clone(),
+                        ..TeammateSpend::default()
+                    },
+                    BTreeSet::new(),
+                )
+            });
         row.name = t.name.clone();
         row.tokens += t.input + t.output + t.reasoning + t.cache_read + t.cache_write;
         row.generated += t.output + t.reasoning;
@@ -145,7 +159,9 @@ pub fn totals<'a>(turns: impl IntoIterator<Item = &'a Turn>) -> Vec<TeammateSpen
             row
         })
         .collect();
-    out.sort_by(|a, b| (&a.name, &a.instance, &a.teammate).cmp(&(&b.name, &b.instance, &b.teammate)));
+    out.sort_by(|a, b| {
+        (&a.name, &a.instance, &a.teammate).cmp(&(&b.name, &b.instance, &b.teammate))
+    });
     out
 }
 
@@ -161,7 +177,15 @@ mod tests {
     }
 
     fn spend(input: i64, output: i64, usd: f64) -> Spend {
-        Spend { usage: Usage { input_tokens: input, output_tokens: output, ..Usage::default() }, known_usd: usd, unpriced: Default::default() }
+        Spend {
+            usage: Usage {
+                input_tokens: input,
+                output_tokens: output,
+                ..Usage::default()
+            },
+            known_usd: usd,
+            unpriced: Default::default(),
+        }
     }
 
     #[test]
@@ -178,14 +202,35 @@ mod tests {
         }
         let turns = read(&home).unwrap();
         let rows = totals(seen_by(&turns, Reader::Owner));
-        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.instance.as_str(), r.sessions, r.tokens, r.generated)).collect();
-        assert_eq!(got, [("Dana", "work-api", 2, 1815, 305), ("Lee", "gateway", 1, 2, 1), ("Lee", "work-api", 1, 330, 30)]);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.name.as_str(),
+                    r.instance.as_str(),
+                    r.sessions,
+                    r.tokens,
+                    r.generated,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Dana", "work-api", 2, 1815, 305),
+                ("Lee", "gateway", 1, 2, 1),
+                ("Lee", "work-api", 1, 330, 30)
+            ]
+        );
         assert!((rows[0].usd - 0.36).abs() < 1e-9);
     }
 
     #[test]
     fn a_teammate_sees_only_their_own_rows() {
-        let turns = [Turn::of("aa", "Dana", "work-api", "s1", &spend(1, 1, 0.1)), Turn::of("bb", "Lee", "work-api", "s2", &spend(2, 2, 0.2))];
+        let turns = [
+            Turn::of("aa", "Dana", "work-api", "s1", &spend(1, 1, 0.1)),
+            Turn::of("bb", "Lee", "work-api", "s2", &spend(2, 2, 0.2)),
+        ];
         let rows = totals(seen_by(&turns, Reader::Teammate("bb")));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "Lee");
@@ -206,7 +251,18 @@ mod tests {
     fn the_ledger_is_private_to_this_user() {
         use std::os::unix::fs::PermissionsExt;
         let home = home("private");
-        record(&home, &Turn::of("aa", "Dana", "gw", "s1", &spend(1, 1, 0.0))).unwrap();
-        assert_eq!(std::fs::metadata(ledger(&home)).unwrap().permissions().mode() & 0o777, 0o600);
+        record(
+            &home,
+            &Turn::of("aa", "Dana", "gw", "s1", &spend(1, 1, 0.0)),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(ledger(&home))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 }

@@ -37,7 +37,11 @@ fn args() -> Args {
     let mut a = std::env::args().skip(1);
     let (mut budgets, mut lean, mut full, mut work, mut strict) = (None, None, None, None, false);
     while let Some(flag) = a.next() {
-        let mut value = || a.next().map(PathBuf::from).unwrap_or_else(|| usage(&format!("{flag} needs a value")));
+        let mut value = || {
+            a.next()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| usage(&format!("{flag} needs a value")))
+        };
         match flag.as_str() {
             "--budgets" => budgets = Some(value()),
             "--lean" => lean = Some(value()),
@@ -47,18 +51,28 @@ fn args() -> Args {
             _ => usage(&format!("unknown argument {flag}")),
         }
     }
-    let need = |v: Option<PathBuf>, name: &str| v.unwrap_or_else(|| usage(&format!("{name} is required")));
-    Args { budgets: need(budgets, "--budgets"), lean: need(lean, "--lean"), full: need(full, "--full"), work: need(work, "--work"), strict }
+    let need =
+        |v: Option<PathBuf>, name: &str| v.unwrap_or_else(|| usage(&format!("{name} is required")));
+    Args {
+        budgets: need(budgets, "--budgets"),
+        lean: need(lean, "--lean"),
+        full: need(full, "--full"),
+        work: need(work, "--work"),
+        strict,
+    }
 }
 
 fn usage(why: &str) -> ! {
-    eprintln!("gruntas-bench: {why}\nusage: gruntas-bench --budgets FILE --lean BIN --full BIN --work DIR [--strict]");
+    eprintln!(
+        "gruntas-bench: {why}\nusage: gruntas-bench --budgets FILE --lean BIN --full BIN --work DIR [--strict]"
+    );
     exit(2)
 }
 
 fn main() {
     let args = args();
-    let text = std::fs::read_to_string(&args.budgets).unwrap_or_else(|e| usage(&format!("{}: {e}", args.budgets.display())));
+    let text = std::fs::read_to_string(&args.budgets)
+        .unwrap_or_else(|e| usage(&format!("{}: {e}", args.budgets.display())));
     let file = budgets::parse(&text).unwrap_or_else(|e| {
         eprintln!("gruntas-bench: {}: {e}", args.budgets.display());
         exit(2)
@@ -85,8 +99,18 @@ fn main() {
                     "lean.size" => measure::size(&lean),
                     "lean.deps" => measure::lean_deps(),
                     "full.size" => measure::size(&full),
-                    "startup.version" => measure::startup(&lean, &["--version"], runs, &measure::fresh_dir(&work, "startup-version")),
-                    "startup.sessions" => measure::startup(&full, &["sessions"], runs, &measure::fresh_dir(&work, "startup-sessions")),
+                    "startup.version" => measure::startup(
+                        &lean,
+                        &["--version"],
+                        runs,
+                        &measure::fresh_dir(&work, "startup-version"),
+                    ),
+                    "startup.sessions" => measure::startup(
+                        &full,
+                        &["sessions"],
+                        runs,
+                        &measure::fresh_dir(&work, "startup-sessions"),
+                    ),
                     "log.append" => measure::log_append(&measure::fresh_dir(&work, "log"), runs),
                     #[cfg(unix)]
                     "remote.attach" => measure::remote_attach(runs, false),
@@ -94,19 +118,32 @@ fn main() {
                     "remote.resume" => measure::remote_attach(runs, true),
                     "engine.idle_cpu" | "engine.idle_wakeups" | "engine.idle_rss" => {
                         let window = Duration::from_secs(b.window_s.unwrap_or(10));
-                        let sample = idle.get_or_insert_with(|| engine_idle(&full, &measure::fresh_dir(&work, "engine-idle"), window));
+                        let sample = idle.get_or_insert_with(|| {
+                            engine_idle(&full, &measure::fresh_dir(&work, "engine-idle"), window)
+                        });
                         let note = format!("{} s window", window.as_secs());
                         match sample {
-                            Ok(s) if b.id == "engine.idle_cpu" => Outcome::Measured { value: s.ticks as f64, note },
-                            Ok(s) if b.id == "engine.idle_wakeups" => Outcome::Measured { value: s.wakeups as f64, note },
-                            Ok(s) => Outcome::Measured { value: s.rss_mb, note: String::new() },
+                            Ok(s) if b.id == "engine.idle_cpu" => Outcome::Measured {
+                                value: s.ticks as f64,
+                                note,
+                            },
+                            Ok(s) if b.id == "engine.idle_wakeups" => Outcome::Measured {
+                                value: s.wakeups as f64,
+                                note,
+                            },
+                            Ok(s) => Outcome::Measured {
+                                value: s.rss_mb,
+                                note: String::new(),
+                            },
                             Err(e) if e == NOT_LINUX => Outcome::Skipped(e.clone()),
                             Err(e) => Outcome::Error(e.clone()),
                         }
                     }
                     // Enforced with nothing to measure it: turning a budget
                     // on means writing its measurement in the same change.
-                    other => Outcome::Error(format!("gruntas-bench has no measurement for {other}")),
+                    other => {
+                        Outcome::Error(format!("gruntas-bench has no measurement for {other}"))
+                    }
                 })
             }
         };
@@ -117,7 +154,11 @@ fn main() {
     println!("\n{table}");
     if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write;
-        let appended = std::fs::OpenOptions::new().append(true).create(true).open(&summary).and_then(|mut f| f.write_all(table.as_bytes()));
+        let appended = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&summary)
+            .and_then(|mut f| f.write_all(table.as_bytes()));
         if let Err(e) = appended {
             eprintln!("gruntas-bench: could not write the job summary: {e}");
         }
@@ -125,7 +166,10 @@ fn main() {
     let failed: Vec<_> = rows.iter().filter(|r| r.verdict == Verdict::Fail).collect();
     let annotate = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
     for r in &failed {
-        let line = format!("budget {} ({}) broken: {} — {}", r.budget.id, r.budget.req, r.budget.what, r.reason);
+        let line = format!(
+            "budget {} ({}) broken: {} — {}",
+            r.budget.id, r.budget.req, r.budget.what, r.reason
+        );
         if annotate {
             eprintln!("::error title=budget {} broken::{line}", r.budget.id);
         } else {
@@ -133,7 +177,11 @@ fn main() {
         }
     }
     if !failed.is_empty() {
-        eprintln!("{} budget(s) broken. A number in {} changes only with a line of justification in the PR.", failed.len(), args.budgets.display());
+        eprintln!(
+            "{} budget(s) broken. A number in {} changes only with a line of justification in the PR.",
+            failed.len(),
+            args.budgets.display()
+        );
         exit(1);
     }
 }

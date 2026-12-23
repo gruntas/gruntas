@@ -29,7 +29,16 @@ use jiff::Timestamp;
 use std::collections::{HashMap, HashSet};
 
 /// The kinds there are.
-const KINDS: [&str; 8] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key", "people_pins", "machine_names", "approver_pins"];
+const KINDS: [&str; 8] = [
+    "assistant",
+    "notebook",
+    "approvalKeys",
+    "assistantV2",
+    "id_key",
+    "people_pins",
+    "machine_names",
+    "approver_pins",
+];
 /// The most sealed bytes a record takes (`PersonRecord::SEALED_BYTES`).
 const SEALED_BYTES: usize = gruntas_client::assistant::MAX_SEALED;
 /// The highest revision: whole numbers a JSON client reads back exactly.
@@ -50,7 +59,16 @@ fn person(req: &Req) -> String {
 }
 
 fn kind_of(kind: &str) -> Result<(), Resp> {
-    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook, approvalKeys, assistantV2, id_key, people_pins, machine_names or approver_pins", None)) }
+    if KINDS.contains(&kind) {
+        Ok(())
+    } else {
+        Err(error(
+            404,
+            "unknown_record_kind",
+            "records are of kind assistant, notebook, approvalKeys, assistantV2, id_key, people_pins, machine_names or approver_pins",
+            None,
+        ))
+    }
 }
 
 /// Room for the hex of a full record and its JSON around it
@@ -60,20 +78,35 @@ const BODY_BYTES: u64 = 1 << 20;
 /// Whether the body is over `BODY_BYTES`, refused as the registry does,
 /// before the signature is checked.
 pub fn oversized(req: &Req) -> bool {
-    req.header("Content-Length").and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n > BODY_BYTES)
+    req.header("Content-Length")
+        .and_then(|n| n.parse::<u64>().ok())
+        .is_some_and(|n| n > BODY_BYTES)
 }
 
 pub fn too_large() -> Resp {
-    error(413, "record_too_large", &format!("a record is at most {SEALED_BYTES} bytes sealed"), None)
+    error(
+        413,
+        "record_too_large",
+        &format!("a record is at most {SEALED_BYTES} bytes sealed"),
+        None,
+    )
 }
 
 /// A JSON whole number from `least` to `MOST_REVISION`.
 fn number(given: &[crate::json::Member], field: &str, least: u64) -> Result<u64, Resp> {
     let n = match given.iter().find(|m| m.key == field).map(|m| &m.value) {
-        Some(Value::Num(n)) => n.parse::<u64>().ok().filter(|n| (least..=MOST_REVISION).contains(n)),
+        Some(Value::Num(n)) => n
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (least..=MOST_REVISION).contains(n)),
         _ => None,
     };
-    n.ok_or_else(|| invalid(field, &format!("must be a whole number from {least} to {MOST_REVISION}")))
+    n.ok_or_else(|| {
+        invalid(
+            field,
+            &format!("must be a whole number from {least} to {MOST_REVISION}"),
+        )
+    })
 }
 
 /// PUT /v1/users/:user_id/records/:kind, signed by `device`: `record:
@@ -82,7 +115,9 @@ fn number(given: &[crate::json::Member], field: &str, least: u64) -> Result<u64,
 /// in `details.revision`.
 pub fn put(app: &App, req: &mut Req, kind: &str, device: &str) -> Resp {
     let mut run = || -> Result<Resp, Resp> {
-        let body = req.read_body(4 << 20).map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
+        let body = req
+            .read_body(4 << 20)
+            .map_err(|_| error(400, "bad_request", "the body could not be read", None))?;
         kind_of(kind)?;
         let mut s = app.lock();
         let now = s.now();
@@ -103,21 +138,39 @@ pub fn put(app: &App, req: &mut Req, kind: &str, device: &str) -> Resp {
         let replaces = number(given, "replaces", 0)?;
         let revision = number(given, "revision", 1)?;
         if revision <= replaces {
-            return Err(invalid("revision", "must be above the revision it replaces"));
+            return Err(invalid(
+                "revision",
+                "must be above the revision it replaces",
+            ));
         }
         let key = (person(req), kind.to_owned());
         let stored = s.sync.person_records.get(&key).map_or(0, |r| r.revision);
         if stored != replaces {
             let details = Json::map([("revision", Json::Int(stored as i64))]);
-            return Err(error(409, "record_conflict", &format!("the record is at revision {stored}, not the one this write replaces"), Some(details)));
+            return Err(error(
+                409,
+                "record_conflict",
+                &format!("the record is at revision {stored}, not the one this write replaces"),
+                Some(details),
+            ));
         }
-        let row = PersonRecord { sealed, revision, device: device.to_owned(), updated_at: now };
+        let row = PersonRecord {
+            sealed,
+            revision,
+            device: device.to_owned(),
+            updated_at: now,
+        };
         if let Some(h) = &mut s.sync.person_hostile.history {
             h.entry(key.clone()).or_default().push(row.clone());
         }
         s.sync.person_hostile.forced.remove(&key);
         s.sync.person_records.insert(key, row);
-        let record = Json::map([("kind", Json::str(kind)), ("revision", Json::Int(revision as i64)), ("device", Json::str(device)), ("updated_at", Json::str(rfc3339_nano(now)))]);
+        let record = Json::map([
+            ("kind", Json::str(kind)),
+            ("revision", Json::Int(revision as i64)),
+            ("device", Json::str(device)),
+            ("updated_at", Json::str(rfc3339_nano(now))),
+        ]);
         Ok(Resp::json(200, &Json::map([("record", record)])))
     };
     run().unwrap_or_else(|r| r)
@@ -131,12 +184,37 @@ pub fn show(app: &App, req: &Req, kind: &str) -> Resp {
         // A bare `known`, as Rack reads it, is none.
         let known = match req.query.split('&').any(|p| p.starts_with("known=")) {
             false => None,
-            true => Some(req.query_get("known").parse::<u64>().ok().filter(|n| *n <= MOST_REVISION).ok_or_else(|| invalid("known", &format!("must be a whole number from 0 to {MOST_REVISION}")))?),
+            true => Some(
+                req.query_get("known")
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n <= MOST_REVISION)
+                    .ok_or_else(|| {
+                        invalid(
+                            "known",
+                            &format!("must be a whole number from 0 to {MOST_REVISION}"),
+                        )
+                    })?,
+            ),
         };
         let s = app.lock();
         let key = (person(req), kind.to_owned());
-        let row = s.sync.person_hostile.frozen.get(&key).or_else(|| s.sync.person_records.get(&key)).ok_or_else(|| error(404, "no_record", &format!("no {kind} record has been written"), None))?;
-        if known.is_some_and(|k| row.revision <= k) && !s.sync.person_hostile.forced.contains(&key) {
+        let row = s
+            .sync
+            .person_hostile
+            .frozen
+            .get(&key)
+            .or_else(|| s.sync.person_records.get(&key))
+            .ok_or_else(|| {
+                error(
+                    404,
+                    "no_record",
+                    &format!("no {kind} record has been written"),
+                    None,
+                )
+            })?;
+        if known.is_some_and(|k| row.revision <= k) && !s.sync.person_hostile.forced.contains(&key)
+        {
             return Ok(Resp::empty(204));
         }
         let record = Json::map([
@@ -189,9 +267,19 @@ pub fn hostile(app: &App, req: &Req) -> Resp {
     match act.as_str() {
         "record" => sync.person_hostile.history = Some(HashMap::new()),
         "serve" => {
-            let index = req.query_get("index").parse::<usize>().unwrap_or(usize::MAX);
+            let index = req
+                .query_get("index")
+                .parse::<usize>()
+                .unwrap_or(usize::MAX);
             let revision = req.query_get("revision").parse::<u64>().ok();
-            let kept: Vec<_> = sync.person_hostile.history.iter().flatten().filter(|((_, k), _)| *k == kind).filter_map(|(key, w)| w.get(index).map(|r| (key.clone(), r.clone()))).collect();
+            let kept: Vec<_> = sync
+                .person_hostile
+                .history
+                .iter()
+                .flatten()
+                .filter(|((_, k), _)| *k == kind)
+                .filter_map(|(key, w)| w.get(index).map(|r| (key.clone(), r.clone())))
+                .collect();
             for (key, mut row) in kept {
                 row.revision = revision.unwrap_or(row.revision);
                 sync.person_hostile.forced.insert(key.clone());
@@ -200,7 +288,12 @@ pub fn hostile(app: &App, req: &Req) -> Resp {
             }
         }
         "withhold" => {
-            let now: Vec<_> = sync.person_records.iter().filter(|((_, k), _)| *k == kind).map(|(key, r)| (key.clone(), r.clone())).collect();
+            let now: Vec<_> = sync
+                .person_records
+                .iter()
+                .filter(|((_, k), _)| *k == kind)
+                .map(|(key, r)| (key.clone(), r.clone()))
+                .collect();
             sync.person_hostile.frozen.extend(now);
         }
         _ => sync.person_hostile.frozen.retain(|(_, k), _| *k != kind),

@@ -8,7 +8,7 @@
 
 #![cfg(all(feature = "harness", unix))]
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,7 +23,8 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(name: &str) -> Home {
-        let root = PathBuf::from("/tmp").join(format!("gruntas-pj04-{name}-{}", std::process::id()));
+        let root =
+            PathBuf::from("/tmp").join(format!("gruntas-pj04-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let repo = root.join("work/scratch/.git");
         std::fs::create_dir_all(repo.join("gruntas")).unwrap();
@@ -34,7 +35,13 @@ impl Home {
         std::fs::write(repo.join("gruntas/local-id"), LOCAL_ID).unwrap();
         let h = Home(root);
         let env = h.env();
-        let dir = gruntas_harness::daemon::dir(&|k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).unwrap_or_default()).unwrap();
+        let dir = gruntas_harness::daemon::dir(&|k: &str| {
+            env.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        })
+        .unwrap();
         let at = "2026-12-01T00:00:00Z";
         let list = |project: &str, key: &str, tasks: Value| json!({"project": project, "key": key, "title": key, "state": "working", "holder": {"session": "s1", "since": at}, "tasks": tasks, "createdAt": at, "updatedAt": at});
         let lists = json!({
@@ -71,16 +78,43 @@ impl Home {
     /// `gruntas <args> --json` run in `cwd`: whether it succeeded, and its
     /// envelope.
     fn cli(&self, args: &[&str], cwd: &Path) -> (bool, Value) {
-        let out = self.command(env!("CARGO_BIN_EXE_gruntas"), cwd).args(args).arg("--json").output().unwrap();
-        let said = if out.status.success() { &out.stdout } else { &out.stderr };
-        (out.status.success(), serde_json::from_slice(said).unwrap_or_else(|e| panic!("{args:?}: {e}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
+        let out = self
+            .command(env!("CARGO_BIN_EXE_gruntas"), cwd)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let said = if out.status.success() {
+            &out.stdout
+        } else {
+            &out.stderr
+        };
+        (
+            out.status.success(),
+            serde_json::from_slice(said).unwrap_or_else(|e| {
+                panic!(
+                    "{args:?}: {e}: {}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            }),
+        )
     }
 
     /// gruntas_projects called with `args` through gruntas-mcp in `cwd`:
     /// its result.
     fn mcp(&self, args: Value, cwd: &Path) -> Value {
-        let mut child = self.command(env!("CARGO_BIN_EXE_gruntas-mcp"), cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let calls = [json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gruntas_projects", "arguments": args}})];
+        let mut child = self
+            .command(env!("CARGO_BIN_EXE_gruntas-mcp"), cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let calls = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "gruntas_projects", "arguments": args}}),
+        ];
         {
             let mut stdin = child.stdin.take().unwrap();
             for c in calls {
@@ -101,42 +135,77 @@ impl Drop for Home {
 }
 
 #[test]
-fn pj04_a_project_argument_goes_through_the_d10_resolver_and_an_unknown_one_gets_the_close_match_error() {
+fn pj04_a_project_argument_goes_through_the_d10_resolver_and_an_unknown_one_gets_the_close_match_error()
+ {
     let h = Home::new("d10");
     let here = h.scratch();
     // Every step of D10 that names the train's project names its page.
-    for arg in ["gruntas", "GRUNTAS", "github.com/trip1/gruntas", "https://github.com/Trip1/Gruntas.git", "trip1/gruntas"] {
+    for arg in [
+        "gruntas",
+        "GRUNTAS",
+        "github.com/trip1/gruntas",
+        "https://github.com/Trip1/Gruntas.git",
+        "trip1/gruntas",
+    ] {
         let (ok, v) = h.cli(&["project", arg], &here);
         assert!(ok, "{arg}: {v}");
-        assert_eq!((v["data"]["alias"].as_str(), v["data"]["origin"].as_str()), (Some("gruntas"), Some(ORIGIN)), "{arg}");
+        assert_eq!(
+            (v["data"]["alias"].as_str(), v["data"]["origin"].as_str()),
+            (Some("gruntas"), Some(ORIGIN)),
+            "{arg}"
+        );
     }
     // `.` is the resolver's, and the local project reads by its alias.
     for arg in [".", "scratch", "local:scratch"] {
         let (ok, v) = h.cli(&["project", arg], &here);
         assert!(ok, "{arg}: {v}");
-        assert_eq!((v["data"]["alias"].as_str(), v["data"]["local"].as_bool()), (Some("scratch"), Some(true)), "{arg}: {v}");
+        assert_eq!(
+            (v["data"]["alias"].as_str(), v["data"]["local"].as_bool()),
+            (Some("scratch"), Some(true)),
+            "{arg}: {v}"
+        );
     }
     // Unknown: an error naming the close match and gruntas projects, never
     // an empty page; the MCP tool says the same.
     let (ok, v) = h.cli(&["project", "grunt"], &here);
     assert!(!ok);
     assert_eq!(v["error"]["error"], "unknown_project");
-    assert_eq!((v["error"]["message"].as_str(), v["error"]["why"].as_str(), v["error"]["fix_command"].as_str()), (Some("No project called grunt"), Some("Did you mean gruntas (github.com/trip1/gruntas)?"), Some("gruntas projects")));
+    assert_eq!(
+        (
+            v["error"]["message"].as_str(),
+            v["error"]["why"].as_str(),
+            v["error"]["fix_command"].as_str()
+        ),
+        (
+            Some("No project called grunt"),
+            Some("Did you mean gruntas (github.com/trip1/gruntas)?"),
+            Some("gruntas projects")
+        )
+    );
     let r = h.mcp(json!({"project": "grunt"}), &here);
     assert_eq!(r["isError"], true);
     assert!(r["content"][0]["text"].as_str().unwrap().contains("No project called grunt. Did you mean gruntas (github.com/trip1/gruntas)? See every project: gruntas projects"), "{r}");
 }
 
 #[test]
-fn pj04_gruntas_projects_returns_the_overview_and_with_project_the_page_and_its_json_matches_json() {
+fn pj04_gruntas_projects_returns_the_overview_and_with_project_the_page_and_its_json_matches_json()
+{
     let h = Home::new("mcp");
     let here = h.scratch();
     let (ok, overview) = h.cli(&["projects"], &here);
     assert!(ok, "{overview}");
     let r = h.mcp(json!({}), &here);
     assert_eq!(r["isError"], false, "{r}");
-    assert_eq!(r["structuredContent"], overview["data"], "the overview's JSON is `gruntas projects --json`'s");
-    let aliases: Vec<&str> = overview["data"]["projects"].as_array().unwrap().iter().map(|p| p["alias"].as_str().unwrap()).collect();
+    assert_eq!(
+        r["structuredContent"], overview["data"],
+        "the overview's JSON is `gruntas projects --json`'s"
+    );
+    let aliases: Vec<&str> = overview["data"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["alias"].as_str().unwrap())
+        .collect();
     assert_eq!(aliases, ["gruntas", "scratch"]);
     let text = r["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with("<agent-text from \"gruntas projects\">\ngruntas   github.com/trip1/gruntas    lists 1/3 · 1 blocked   1 decision\n"), "the agents' text, framed as theirs: {text}");
@@ -145,12 +214,25 @@ fn pj04_gruntas_projects_returns_the_overview_and_with_project_the_page_and_its_
         let (ok, page) = h.cli(&["project", p], &here);
         assert!(ok, "{page}");
         let r = h.mcp(json!({"project": p}), &here);
-        assert_eq!(r["structuredContent"], page["data"], "{p}'s page is `gruntas project {p} --json`'s");
+        assert_eq!(
+            r["structuredContent"], page["data"],
+            "{p}'s page is `gruntas project {p} --json`'s"
+        );
     }
     let r = h.mcp(json!({"project": "gruntas"}), &here);
-    assert_eq!(r["structuredContent"]["lists"][0]["blockedTasks"][0], json!({"id": "PJ04", "title": "views", "why": "waiting on PJ02"}));
-    assert_eq!(r["structuredContent"]["decisions"][0]["question"], "Merge order for the train?");
-    assert_eq!(h.mcp(json!({"project": 3}), &here)["isError"], true, "a project is a name");
+    assert_eq!(
+        r["structuredContent"]["lists"][0]["blockedTasks"][0],
+        json!({"id": "PJ04", "title": "views", "why": "waiting on PJ02"})
+    );
+    assert_eq!(
+        r["structuredContent"]["decisions"][0]["question"],
+        "Merge order for the train?"
+    );
+    assert_eq!(
+        h.mcp(json!({"project": 3}), &here)["isError"],
+        true,
+        "a project is a name"
+    );
 }
 
 /// PJ08 (D22, R-PRJ-18): `gruntas project set cluster <c>` and `set cluster
@@ -166,23 +248,68 @@ fn pj08_project_set_cluster_and_none_write_the_record_and_show_in_both_views() {
     let here = h.scratch();
     let (ok, v) = h.cli(&["project", "set", "cluster", "acme/design"], &here);
     assert!(ok, "{v}");
-    assert_eq!((v["alias"].as_str(), v["cluster"].as_str()), (Some("scratch"), Some("acme/design")), "{v}");
+    assert_eq!(
+        (v["alias"].as_str(), v["cluster"].as_str()),
+        (Some("scratch"), Some("acme/design")),
+        "{v}"
+    );
     let (_, overview) = h.cli(&["projects"], &here);
-    let row = overview["data"]["projects"].as_array().unwrap().iter().find(|p| p["alias"] == "scratch").cloned().unwrap();
+    let row = overview["data"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["alias"] == "scratch")
+        .cloned()
+        .unwrap();
     assert_eq!(row["cluster"], "acme/design", "{overview}");
     let (_, page) = h.cli(&["project", "."], &here);
     assert_eq!(page["data"]["cluster"], "acme/design", "{page}");
-    let text = h.command(env!("CARGO_BIN_EXE_gruntas"), &here).args(["project", "scratch", "--format", "human"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&text.stdout).lines().any(|l| l == "Cluster    acme/design"), "{}", String::from_utf8_lossy(&text.stdout));
+    let text = h
+        .command(env!("CARGO_BIN_EXE_gruntas"), &here)
+        .args(["project", "scratch", "--format", "human"])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .lines()
+            .any(|l| l == "Cluster    acme/design"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
 
-    let said = h.command(env!("CARGO_BIN_EXE_gruntas"), &here).args(["project", "set", "cluster", "acme/design", "--format", "human"]).output().unwrap();
+    let said = h
+        .command(env!("CARGO_BIN_EXE_gruntas"), &here)
+        .args([
+            "project",
+            "set",
+            "cluster",
+            "acme/design",
+            "--format",
+            "human",
+        ])
+        .output()
+        .unwrap();
     let said = String::from_utf8_lossy(&said.stdout);
-    assert!(said.starts_with("scratch's cluster is design in workspace acme (not checked: "), "{said}");
+    assert!(
+        said.starts_with("scratch's cluster is design in workspace acme (not checked: "),
+        "{said}"
+    );
     let (ok, v) = h.cli(&["project", "set", "cluster", "none"], &here);
     assert!(ok, "{v}");
-    assert_eq!((v["alias"].as_str(), &v["cluster"]), (Some("scratch"), &Value::Null), "{v}");
+    assert_eq!(
+        (v["alias"].as_str(), &v["cluster"]),
+        (Some("scratch"), &Value::Null),
+        "{v}"
+    );
     let (_, overview) = h.cli(&["projects"], &here);
-    assert!(overview["data"]["projects"].as_array().unwrap().iter().all(|p| p["cluster"].is_null()), "{overview}");
+    assert!(
+        overview["data"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["cluster"].is_null()),
+        "{overview}"
+    );
     let (_, page) = h.cli(&["project", "."], &here);
     assert!(page["data"]["cluster"].is_null(), "{page}");
 

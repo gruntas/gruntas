@@ -55,11 +55,13 @@
 //! until it is upgraded.
 
 use super::{
-    designation, open_stored, seal_record, stored, ApprovedPlan, AssistantRecord, Body, Designation, Fetched, Opened, OpenRecord, PutError, RecordKind, RecordRefusal, RecordStore, Rule, Stored, StoreRefusal, LEASE_SECONDS,
+    ApprovedPlan, AssistantRecord, Body, Designation, Fetched, LEASE_SECONDS, OpenRecord, Opened,
+    PutError, RecordKind, RecordRefusal, RecordStore, Rule, StoreRefusal, Stored, designation,
+    open_stored, seal_record, stored,
 };
 use crate::approval::{self, Act, Approval, ApprovalKey, Pin};
 use crate::device_chain::{Chain, Device, Kind};
-use crate::e2e::{self, DeviceId, SigningKey, LABEL_RECORD_ENTRY_V1};
+use crate::e2e::{self, DeviceId, LABEL_RECORD_ENTRY_V1, SigningKey};
 use crate::lists::Refusal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -127,21 +129,28 @@ impl Entry for Rule {
 impl Entry for ApprovedPlan {
     const TAG: u8 = 3;
     fn act(&self) -> Option<Act> {
-        Some(Act::Plan { steps: self.steps.clone(), approved_at: self.approved_at.clone() })
+        Some(Act::Plan {
+            steps: self.steps.clone(),
+            approved_at: self.approved_at.clone(),
+        })
     }
 }
 
 impl Entry for Lease {
     const TAG: u8 = 4;
     fn act(&self) -> Option<Act> {
-        Some(Act::Lease { lapses: self.lapses.clone() })
+        Some(Act::Lease {
+            lapses: self.lapses.clone(),
+        })
     }
 }
 
 impl Entry for Resume {
     const TAG: u8 = 5;
     fn act(&self) -> Option<Act> {
-        Some(Act::Resume { day: self.day.clone() })
+        Some(Act::Resume {
+            day: self.day.clone(),
+        })
     }
 }
 
@@ -149,22 +158,44 @@ impl Entry for Resume {
 /// epoch (8) ‖ device (16) ‖ the person's length (4) and the person ‖ the
 /// entry's JSON`, the JSON as this build writes it: an entry a later build
 /// adds fields to does not verify here, and counts nowhere it is not read.
-pub fn entry_message<T: Entry>(person: &str, device: &DeviceId, epoch: u64, entry: &T) -> Result<Vec<u8>, String> {
+pub fn entry_message<T: Entry>(
+    person: &str,
+    device: &DeviceId,
+    epoch: u64,
+    entry: &T,
+) -> Result<Vec<u8>, String> {
     let mut m = LABEL_RECORD_ENTRY_V1.to_vec();
     m.push(T::TAG);
     m.extend_from_slice(&epoch.to_be_bytes());
     m.extend_from_slice(&device.0);
     m.extend_from_slice(&(person.len() as u32).to_be_bytes());
     m.extend_from_slice(person.as_bytes());
-    m.extend_from_slice(&serde_json::to_vec(entry).map_err(|e| format!("an entry does not encode: {e}"))?);
+    m.extend_from_slice(
+        &serde_json::to_vec(entry).map_err(|e| format!("an entry does not encode: {e}"))?,
+    );
     Ok(m)
 }
 
 /// `entry` added by `me` under `epoch`, signed, with `approval` when a
 /// browser adds it.
-pub fn sign<T: Entry>(entry: T, epoch: u64, person: &str, me: &DeviceId, signing: &SigningKey, approval: Option<Approval>) -> Result<Signed<T>, String> {
-    let signature = signing.sign_record_entry(&entry_message(person, me, epoch, &entry)?).map_err(|e| e.0)?;
-    Ok(Signed { entry, device: me.to_string(), epoch, signature: e2e::hex(&signature), approval })
+pub fn sign<T: Entry>(
+    entry: T,
+    epoch: u64,
+    person: &str,
+    me: &DeviceId,
+    signing: &SigningKey,
+    approval: Option<Approval>,
+) -> Result<Signed<T>, String> {
+    let signature = signing
+        .sign_record_entry(&entry_message(person, me, epoch, &entry)?)
+        .map_err(|e| e.0)?;
+    Ok(Signed {
+        entry,
+        device: me.to_string(),
+        epoch,
+        signature: e2e::hex(&signature),
+        approval,
+    })
 }
 
 /// Why an entry does not count here.
@@ -177,15 +208,36 @@ enum Uncounted {
 }
 
 /// The listed device whose signature over `s` verifies.
-fn signer<'c, T: Entry>(s: &Signed<T>, person: &str, chain: &'c Chain) -> Result<&'c Device, Uncounted> {
-    let id = DeviceId::parse(&s.device).filter(|d| d.to_string() == s.device).ok_or_else(|| Uncounted::Bad("its device is not a device id".into()))?;
-    let device = chain.devices().iter().find(|d| d.id() == id).ok_or(Uncounted::Unlisted)?;
+fn signer<'c, T: Entry>(
+    s: &Signed<T>,
+    person: &str,
+    chain: &'c Chain,
+) -> Result<&'c Device, Uncounted> {
+    let id = DeviceId::parse(&s.device)
+        .filter(|d| d.to_string() == s.device)
+        .ok_or_else(|| Uncounted::Bad("its device is not a device id".into()))?;
+    let device = chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == id)
+        .ok_or(Uncounted::Unlisted)?;
     if device.kind == Kind::Recovery {
-        return Err(Uncounted::Bad("it is your recovery kit's, which writes nothing".into()));
+        return Err(Uncounted::Bad(
+            "it is your recovery kit's, which writes nothing".into(),
+        ));
     }
-    let signature = e2e::unhex(&s.signature).ok_or_else(|| Uncounted::Bad("its signature is not hex".into()))?;
+    let signature = e2e::unhex(&s.signature)
+        .ok_or_else(|| Uncounted::Bad("its signature is not hex".into()))?;
     let m = entry_message(person, &id, s.epoch, &s.entry).map_err(Uncounted::Bad)?;
-    device.signing.verify_record_entry(&signature, &m).map_err(|_| Uncounted::Bad(format!("its signature by device {} does not verify", id.grouped())))?;
+    device
+        .signing
+        .verify_record_entry(&signature, &m)
+        .map_err(|_| {
+            Uncounted::Bad(format!(
+                "its signature by device {} does not verify",
+                id.grouped()
+            ))
+        })?;
     Ok(device)
 }
 
@@ -198,7 +250,9 @@ fn counts<T: Entry>(s: &Signed<T>, person: &str, chain: &Chain, pins: &[Pin]) ->
         Kind::Device => Some(Kind::Device),
         Kind::Browser => {
             let (act, approval) = (s.entry.act()?, s.approval.as_ref()?);
-            approval::verify(&act, s.epoch, &device.id(), approval, pins).ok().map(|()| Kind::Browser)
+            approval::verify(&act, s.epoch, &device.id(), approval, pins)
+                .ok()
+                .map(|()| Kind::Browser)
         }
         Kind::Recovery => None,
     }
@@ -233,22 +287,40 @@ pub struct DesignationFloor {
 
 impl Floors {
     /// No floors: a reader that keeps none (a test's, a one-off read).
-    pub const NONE: &'static Floors = &Floors { deleted: Vec::new(), designation: None };
+    pub const NONE: &'static Floors = &Floors {
+        deleted: Vec::new(),
+        designation: None,
+    };
 
     /// Raised for `next`, accepted over `before` (the record held before
     /// it, as written): each rule entry of `before` that `next` dropped is
     /// deleted, and `next`'s designation, if it counted (`counted`), is the
     /// floor when it is later than the one kept.
-    pub fn accepted(&mut self, before: Option<&AttributedRecord>, next: &AttributedRecord, counted: &AssistantRecord) {
+    pub fn accepted(
+        &mut self,
+        before: Option<&AttributedRecord>,
+        next: &AttributedRecord,
+        counted: &AssistantRecord,
+    ) {
         for r in before.map_or(&[][..], |b| &b.rules) {
-            if !next.rules.iter().any(|n| n.signature == r.signature) && !self.deleted.contains(&r.signature) {
+            if !next.rules.iter().any(|n| n.signature == r.signature)
+                && !self.deleted.contains(&r.signature)
+            {
                 self.deleted.push(r.signature.clone());
             }
         }
-        if let Some(s) = next.designation.as_ref().filter(|_| counted.designation.is_some())
-            && self.designation.as_ref().is_none_or(|f| (s.entry.epoch, start(&s.entry.lease_start)) > (f.epoch, start(&f.lease_start)))
+        if let Some(s) = next
+            .designation
+            .as_ref()
+            .filter(|_| counted.designation.is_some())
+            && self.designation.as_ref().is_none_or(|f| {
+                (s.entry.epoch, start(&s.entry.lease_start)) > (f.epoch, start(&f.lease_start))
+            })
         {
-            self.designation = Some(DesignationFloor { epoch: s.entry.epoch, lease_start: s.entry.lease_start.clone() });
+            self.designation = Some(DesignationFloor {
+                epoch: s.entry.epoch,
+                lease_start: s.entry.lease_start.clone(),
+            });
         }
     }
 
@@ -260,7 +332,10 @@ impl Floors {
             }
         }
         if let Some(f) = &o.designation
-            && self.designation.as_ref().is_none_or(|m| (f.epoch, start(&f.lease_start)) > (m.epoch, start(&m.lease_start)))
+            && self
+                .designation
+                .as_ref()
+                .is_none_or(|m| (f.epoch, start(&f.lease_start)) > (m.epoch, start(&m.lease_start)))
         {
             self.designation = Some(f.clone());
         }
@@ -269,7 +344,9 @@ impl Floors {
     /// Whether `d`, as its machine signed it, is older than the designation
     /// accepted: the same epoch, an earlier lease start.
     fn older(&self, d: &Designation) -> bool {
-        self.designation.as_ref().is_some_and(|f| f.epoch == d.epoch && start(&d.lease_start) < start(&f.lease_start))
+        self.designation
+            .as_ref()
+            .is_some_and(|f| f.epoch == d.epoch && start(&d.lease_start) < start(&f.lease_start))
     }
 }
 
@@ -336,23 +413,55 @@ impl AttributedRecord {
     /// one whose signature does not verify; one whose machine left the list,
     /// or older than the one `floors` holds, counts as none, the assistant
     /// off. A rule entry `floors` saw deleted never counts.
-    pub fn counted(&self, person: &str, chain: &Chain, pins: &[Pin], floors: &Floors) -> Result<AssistantRecord, RecordRefusal> {
-        let mut r = AssistantRecord { epoch: self.epoch, focus: self.focus.clone(), brief_asked: self.brief_asked.clone(), brief_at: self.brief_at.clone(), wrap_at: self.wrap_at.clone(), ..AssistantRecord::default() };
+    pub fn counted(
+        &self,
+        person: &str,
+        chain: &Chain,
+        pins: &[Pin],
+        floors: &Floors,
+    ) -> Result<AssistantRecord, RecordRefusal> {
+        let mut r = AssistantRecord {
+            epoch: self.epoch,
+            focus: self.focus.clone(),
+            brief_asked: self.brief_asked.clone(),
+            brief_at: self.brief_at.clone(),
+            wrap_at: self.wrap_at.clone(),
+            ..AssistantRecord::default()
+        };
         if let Some(s) = &self.designation {
             match signer(s, person, chain) {
                 Ok(d) if d.kind != Kind::Device => {
-                    return Err(RecordRefusal::WrongSigner { signer: s.device.clone(), why: "a browser device writes no designation, only off".into() });
+                    return Err(RecordRefusal::WrongSigner {
+                        signer: s.device.clone(),
+                        why: "a browser device writes no designation, only off".into(),
+                    });
                 }
-                Ok(_) if s.epoch != s.entry.epoch => return Err(RecordRefusal::Unreadable(format!("its designation is signed under epoch {}, not its own {}", s.epoch, s.entry.epoch))),
+                Ok(_) if s.epoch != s.entry.epoch => {
+                    return Err(RecordRefusal::Unreadable(format!(
+                        "its designation is signed under epoch {}, not its own {}",
+                        s.epoch, s.entry.epoch
+                    )));
+                }
                 // An older one of the same epoch, put back: a reach, an
                 // account or a harness narrowed since, widened again.
                 Ok(_) if floors.older(&s.entry) => {}
                 Ok(_) => r.designation = Some(s.entry.clone()),
                 Err(Uncounted::Unlisted) => {}
-                Err(Uncounted::Bad(why)) => return Err(RecordRefusal::Unreadable(format!("its designation does not verify: {why}"))),
+                Err(Uncounted::Bad(why)) => {
+                    return Err(RecordRefusal::Unreadable(format!(
+                        "its designation does not verify: {why}"
+                    )));
+                }
             }
         }
-        r.rules = self.rules.iter().filter(|s| !floors.deleted.contains(&s.signature) && counts(*s, person, chain, pins).is_some()).map(|s| s.entry.clone()).collect();
+        r.rules = self
+            .rules
+            .iter()
+            .filter(|s| {
+                !floors.deleted.contains(&s.signature) && counts(*s, person, chain, pins).is_some()
+            })
+            .map(|s| s.entry.clone())
+            .collect();
         // A browser's approval names the browser as the approving device: a
         // target counts the delegated starts of those (D10). A machine's may
         // name another machine, the terminal that approved it before the
@@ -360,14 +469,20 @@ impl AttributedRecord {
         r.plans = self
             .plans
             .iter()
-            .filter(|s| s.entry.epoch == s.epoch && counts(*s, person, chain, pins).is_some_and(|k| k == Kind::Device || s.entry.device == s.device))
+            .filter(|s| {
+                s.entry.epoch == s.epoch
+                    && counts(*s, person, chain, pins)
+                        .is_some_and(|k| k == Kind::Device || s.entry.device == s.device)
+            })
             .map(|s| s.entry.clone())
             .collect();
         if let (Some(s), Some(d)) = (&self.lease, r.designation.as_mut())
             && s.epoch == d.epoch
             && counts(s, person, chain, pins).is_some()
             && let Some(start) = lease_start(&s.entry.lapses)
-            && d.lease_start.parse::<jiff::Timestamp>().is_ok_and(|was| start > was)
+            && d.lease_start
+                .parse::<jiff::Timestamp>()
+                .is_ok_and(|was| start > was)
         {
             d.lease_start = start.to_string();
         }
@@ -387,7 +502,10 @@ impl Body for AttributedRecord {
     fn check(&self) -> Result<(), Refusal> {
         // Whole numbers a JSON reader keeps exactly, and room to raise.
         if self.epoch > MOST_EPOCH {
-            return Err(Refusal::Invalid(format!("the epoch {} is past {MOST_EPOCH}", self.epoch)));
+            return Err(Refusal::Invalid(format!(
+                "the epoch {} is past {MOST_EPOCH}",
+                self.epoch
+            )));
         }
         self.every().check()
     }
@@ -395,13 +513,22 @@ impl Body for AttributedRecord {
 
 /// The lease start a renewal lapsing at `lapses` means.
 fn lease_start(lapses: &str) -> Option<jiff::Timestamp> {
-    lapses.parse::<jiff::Timestamp>().ok()?.checked_sub(jiff::SignedDuration::from_secs(LEASE_SECONDS)).ok()
+    lapses
+        .parse::<jiff::Timestamp>()
+        .ok()?
+        .checked_sub(jiff::SignedDuration::from_secs(LEASE_SECONDS))
+        .ok()
 }
 
 /// Whether a resume's time falls on the day (UTC) its approval names: one
 /// approval lifts the pauses of that day, never of a later one.
 fn resume_on_day(r: &Resume) -> bool {
-    let (Ok(at), Ok(day)) = (r.at.parse::<jiff::Timestamp>(), r.day.parse::<jiff::civil::Date>()) else { return false };
+    let (Ok(at), Ok(day)) = (
+        r.at.parse::<jiff::Timestamp>(),
+        r.day.parse::<jiff::civil::Date>(),
+    ) else {
+        return false;
+    };
     at.to_zoned(jiff::tz::TimeZone::UTC).date() == day
 }
 
@@ -414,7 +541,14 @@ fn resume_on_day(r: &Resume) -> bool {
 /// and, under the epoch `written`'s was signed under, with a lease start a
 /// second above that one's at least, whatever this machine's clock says, so
 /// a reader holds it later than the one before (`Floors`).
-pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, next: &AssistantRecord, person: &str, me: &DeviceId, signing: &SigningKey) -> Result<AttributedRecord, String> {
+pub fn attribute(
+    written: Option<&AttributedRecord>,
+    before: &AssistantRecord,
+    next: &AssistantRecord,
+    person: &str,
+    me: &DeviceId,
+    signing: &SigningKey,
+) -> Result<AttributedRecord, String> {
     let empty = AttributedRecord::default();
     let w = written.unwrap_or(&empty);
     let designation = match (&next.designation, &w.designation) {
@@ -424,12 +558,16 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
             let mut d = d.clone();
             // The lease as written, unless this change renewed it.
             if let Some(k) = kept.as_ref().filter(|k| k.entry.epoch == d.epoch)
-                && before.designation.as_ref().is_some_and(|b| b.lease_start == d.lease_start)
+                && before
+                    .designation
+                    .as_ref()
+                    .is_some_and(|b| b.lease_start == d.lease_start)
             {
                 d.lease_start = k.entry.lease_start.clone();
             }
             if let Some(k) = kept.as_ref().filter(|k| k.entry.epoch == d.epoch)
-                && let Some(least) = start(&k.entry.lease_start).and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(1)).ok())
+                && let Some(least) = start(&k.entry.lease_start)
+                    .and_then(|t| t.checked_add(jiff::SignedDuration::from_secs(1)).ok())
                 && start(&d.lease_start).is_none_or(|t| t < least)
             {
                 d.lease_start = least.to_string();
@@ -437,8 +575,20 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
             Some(sign(d.clone(), d.epoch, person, me, signing, None)?)
         }
     };
-    let rules = carried(&w.rules, &before.rules, &next.rules, |r| &r.id, |r| sign(r.clone(), next.epoch, person, me, signing, None))?;
-    let plans = carried(&w.plans, &before.plans, &next.plans, |p| &p.plan, |p| sign(p.clone(), p.epoch, person, me, signing, None))?;
+    let rules = carried(
+        &w.rules,
+        &before.rules,
+        &next.rules,
+        |r| &r.id,
+        |r| sign(r.clone(), next.epoch, person, me, signing, None),
+    )?;
+    let plans = carried(
+        &w.plans,
+        &before.plans,
+        &next.plans,
+        |p| &p.plan,
+        |p| sign(p.clone(), p.epoch, person, me, signing, None),
+    )?;
     let resume = match &next.resumed_at {
         // One this machine does not count (a browser's it did not pin) is
         // carried as written; one it cleared is gone.
@@ -446,8 +596,23 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
         None => None,
         Some(at) if before.resumed_at.as_ref() == Some(at) => w.resume.clone(),
         Some(at) => {
-            let day = at.parse::<jiff::Timestamp>().map_err(|_| format!("{at:?} is not an RFC 3339 time"))?.to_zoned(jiff::tz::TimeZone::UTC).date().to_string();
-            Some(sign(Resume { day, at: at.clone() }, next.epoch, person, me, signing, None)?)
+            let day = at
+                .parse::<jiff::Timestamp>()
+                .map_err(|_| format!("{at:?} is not an RFC 3339 time"))?
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .date()
+                .to_string();
+            Some(sign(
+                Resume {
+                    day,
+                    at: at.clone(),
+                },
+                next.epoch,
+                person,
+                me,
+                signing,
+                None,
+            )?)
         }
     };
     Ok(AttributedRecord {
@@ -455,7 +620,10 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
         designation,
         rules,
         plans,
-        lease: w.lease.clone().filter(|l| next.current().is_some_and(|d| d.epoch == l.epoch)),
+        lease: w
+            .lease
+            .clone()
+            .filter(|l| next.current().is_some_and(|d| d.epoch == l.epoch)),
         resume,
         focus: next.focus.clone(),
         brief_asked: next.brief_asked.clone(),
@@ -467,10 +635,20 @@ pub fn attribute(written: Option<&AttributedRecord>, before: &AssistantRecord, n
 /// `next`'s entries, each as `written` signed it while `before` holds it
 /// unchanged, else signed anew; then those `written` holds that `before`
 /// left out (no change touched them), unless `next` has their id.
-fn carried<T: Entry + Clone + PartialEq>(written: &[Signed<T>], before: &[T], next: &[T], id: impl Fn(&T) -> &String, mut sign: impl FnMut(&T) -> Result<Signed<T>, String>) -> Result<Vec<Signed<T>>, String> {
+fn carried<T: Entry + Clone + PartialEq>(
+    written: &[Signed<T>],
+    before: &[T],
+    next: &[T],
+    id: impl Fn(&T) -> &String,
+    mut sign: impl FnMut(&T) -> Result<Signed<T>, String>,
+) -> Result<Vec<Signed<T>>, String> {
     let mut out = Vec::new();
     for e in next {
-        match written.iter().find(|s| s.entry == *e).filter(|_| before.contains(e)) {
+        match written
+            .iter()
+            .find(|s| s.entry == *e)
+            .filter(|_| before.contains(e))
+        {
             Some(s) => out.push(s.clone()),
             None => out.push(sign(e)?),
         }
@@ -501,14 +679,36 @@ pub fn open_attributed(row: &Stored, at: &OpenRecord<'_>) -> Result<Followed, Re
     // so no `on` ever passes again) is refused. With no designation, it
     // raises none: the epoch stays within the revision it was written at,
     // as every writer's does.
-    if at.chain.devices().iter().any(|d| d.id() == o.signer && d.kind == Kind::Browser) {
-        let most = o.record.designation.as_ref().map_or(o.revision, |d| d.entry.epoch.saturating_add(1));
+    if at
+        .chain
+        .devices()
+        .iter()
+        .any(|d| d.id() == o.signer && d.kind == Kind::Browser)
+    {
+        let most = o
+            .record
+            .designation
+            .as_ref()
+            .map_or(o.revision, |d| d.entry.epoch.saturating_add(1));
         if o.record.epoch > most {
-            return Err(RecordRefusal::WrongSigner { signer: o.signer.to_string(), why: format!("a browser device raises the epoch only by one, with off: not to {} (at most {most})", o.record.epoch) });
+            return Err(RecordRefusal::WrongSigner {
+                signer: o.signer.to_string(),
+                why: format!(
+                    "a browser device raises the epoch only by one, with off: not to {} (at most {most})",
+                    o.record.epoch
+                ),
+            });
         }
     }
     let record = o.record.counted(at.person, at.chain, at.pins, at.floors)?;
-    let followed = Followed { opened: Opened { record, revision: o.revision, signer: o.signer }, written: Some(o.record) };
+    let followed = Followed {
+        opened: Opened {
+            record,
+            revision: o.revision,
+            signer: o.signer,
+        },
+        written: Some(o.record),
+    };
     epoch_floor(followed, at)
 }
 
@@ -518,15 +718,33 @@ pub fn open_old(row: &Stored, at: &OpenRecord<'_>) -> Result<Followed, RecordRef
     let opened = open_stored(row, at)?;
     // The old kind was written only from a terminal: a browser's is a
     // forgery of what only a machine says.
-    if at.chain.devices().iter().find(|d| d.id() == opened.signer).is_none_or(|d| d.kind != Kind::Device) {
-        return Err(RecordRefusal::WrongSigner { signer: opened.signer.to_string(), why: "only a machine writes the assistant record of the old kind".into() });
+    if at
+        .chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == opened.signer)
+        .is_none_or(|d| d.kind != Kind::Device)
+    {
+        return Err(RecordRefusal::WrongSigner {
+            signer: opened.signer.to_string(),
+            why: "only a machine writes the assistant record of the old kind".into(),
+        });
     }
-    epoch_floor(Followed { opened, written: None }, at)
+    epoch_floor(
+        Followed {
+            opened,
+            written: None,
+        },
+        at,
+    )
 }
 
 fn epoch_floor(f: Followed, at: &OpenRecord<'_>) -> Result<Followed, RecordRefusal> {
     if f.opened.record.epoch < at.epoch {
-        return Err(RecordRefusal::LowerEpoch { seen: at.epoch, got: f.opened.record.epoch });
+        return Err(RecordRefusal::LowerEpoch {
+            seen: at.epoch,
+            got: f.opened.record.epoch,
+        });
     }
     Ok(f)
 }
@@ -542,17 +760,38 @@ pub enum ReadError {
 /// attributed one, else, while none was written, the old kind's. None when
 /// neither was ever written.
 pub fn follow(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Followed>, ReadError> {
-    let unchanged = || ReadError::Store(StoreRefusal { code: "unchanged".into(), message: "the registry answered unchanged to a device holding no record".into() });
-    match store.get(RecordKind::AssistantV2, 0).map_err(ReadError::Store)? {
+    let unchanged = || {
+        ReadError::Store(StoreRefusal {
+            code: "unchanged".into(),
+            message: "the registry answered unchanged to a device holding no record".into(),
+        })
+    };
+    match store
+        .get(RecordKind::AssistantV2, 0)
+        .map_err(ReadError::Store)?
+    {
         // Until one was accepted here, `at.seen` is the old kind's floor,
         // which an older release's write may have raised past the first
         // attributed revision: the attributed record is taken above none,
         // as the Keeper takes it.
-        Fetched::Record(row) => open_attributed(&row, &OpenRecord { seen: at.seen.filter(|_| at.attributed), ..*at }).map(Some).map_err(ReadError::Record),
+        Fetched::Record(row) => open_attributed(
+            &row,
+            &OpenRecord {
+                seen: at.seen.filter(|_| at.attributed),
+                ..*at
+            },
+        )
+        .map(Some)
+        .map_err(ReadError::Record),
         Fetched::Unchanged => Err(unchanged()),
         // Withheld, once one was accepted here: never the old kind instead.
-        Fetched::Absent if at.attributed => Err(ReadError::Record(RecordRefusal::Unreadable(WITHHELD.into()))),
-        Fetched::Absent => match store.get(RecordKind::Assistant, 0).map_err(ReadError::Store)? {
+        Fetched::Absent if at.attributed => Err(ReadError::Record(RecordRefusal::Unreadable(
+            WITHHELD.into(),
+        ))),
+        Fetched::Absent => match store
+            .get(RecordKind::Assistant, 0)
+            .map_err(ReadError::Store)?
+        {
             Fetched::Record(row) => open_old(&row, at).map(Some).map_err(ReadError::Record),
             Fetched::Unchanged => Err(unchanged()),
             Fetched::Absent => Ok(None),
@@ -561,13 +800,16 @@ pub fn follow(store: &dyn RecordStore, at: &OpenRecord<'_>) -> Result<Option<Fol
 }
 
 /// Why a device that accepted an attributed record reads none.
-pub const WITHHELD: &str = "the registry holds no attributed assistant record, though this device accepted one";
+pub const WITHHELD: &str =
+    "the registry holds no attributed assistant record, though this device accepted one";
 
 /// Why a write did not land.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
     /// Another write landed first: `stored` is the revision now.
-    Conflict { stored: u64 },
+    Conflict {
+        stored: u64,
+    },
     Store(StoreRefusal),
     /// Over a cap, a part out of bounds, or not sealed.
     Record(RecordRefusal),
@@ -588,7 +830,15 @@ pub struct Wrote {
 /// old kind's record (`before.written` none) copies it, then writes the old
 /// kind off (`retire`); that second write is best effort, since the new
 /// record already stands for every reader of this release.
-pub fn write(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signing: &SigningKey, before: Option<&Followed>, next: &AssistantRecord, seen: u64) -> Result<Wrote, WriteError> {
+pub fn write(
+    store: &dyn RecordStore,
+    at: &OpenRecord<'_>,
+    me: &DeviceId,
+    signing: &SigningKey,
+    before: Option<&Followed>,
+    next: &AssistantRecord,
+    seen: u64,
+) -> Result<Wrote, WriteError> {
     let empty = AssistantRecord::default();
     let (written, was, read) = match before {
         Some(f) => (f.written.as_ref(), &f.opened.record, f.opened.revision),
@@ -596,8 +846,18 @@ pub fn write(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signin
     };
     let replaces = if written.is_some() { read } else { 0 };
     let revision = read.max(seen) + 1;
-    let body = attribute(written, was, next, at.person, me, signing).map_err(|e| WriteError::Record(RecordRefusal::Unreadable(e)))?;
-    let sealed = seal_record(&body, at.person, revision, me, signing, at.keys, at.chain.generation()).map_err(WriteError::Record)?;
+    let body = attribute(written, was, next, at.person, me, signing)
+        .map_err(|e| WriteError::Record(RecordRefusal::Unreadable(e)))?;
+    let sealed = seal_record(
+        &body,
+        at.person,
+        revision,
+        me,
+        signing,
+        at.keys,
+        at.chain.generation(),
+    )
+    .map_err(WriteError::Record)?;
     match store.put(RecordKind::AssistantV2, &sealed, revision, replaces) {
         Ok(_) => {}
         Err(PutError::Conflict { stored }) => return Err(WriteError::Conflict { stored }),
@@ -606,18 +866,53 @@ pub fn write(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signin
     if let Some(old) = before.filter(|f| f.written.is_none()) {
         let _ = retire(store, at, me, signing, &old.opened);
     }
-    let record = body.counted(at.person, at.chain, at.pins, at.floors).map_err(WriteError::Record)?;
-    Ok(Wrote { followed: Followed { opened: Opened { record, revision, signer: *me }, written: Some(body) }, sealed })
+    let record = body
+        .counted(at.person, at.chain, at.pins, at.floors)
+        .map_err(WriteError::Record)?;
+    Ok(Wrote {
+        followed: Followed {
+            opened: Opened {
+                record,
+                revision,
+                signer: *me,
+            },
+            written: Some(body),
+        },
+        sealed,
+    })
 }
 
 /// The old kind's record `old` written off one revision up: its epoch kept,
 /// nothing else, so a machine of an older release finds the assistant off
 /// and refuses every action of its (D14), and no reader of this release
 /// takes a floor from it above the attributed record's epoch.
-pub fn retire(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signing: &SigningKey, old: &Opened<AssistantRecord>) -> Result<(), WriteError> {
-    let off = AssistantRecord { epoch: old.record.epoch, ..AssistantRecord::default() };
-    let sealed = seal_record(&off, at.person, old.revision + 1, me, signing, at.keys, at.chain.generation()).map_err(WriteError::Record)?;
-    match store.put(RecordKind::Assistant, &sealed, old.revision + 1, old.revision) {
+pub fn retire(
+    store: &dyn RecordStore,
+    at: &OpenRecord<'_>,
+    me: &DeviceId,
+    signing: &SigningKey,
+    old: &Opened<AssistantRecord>,
+) -> Result<(), WriteError> {
+    let off = AssistantRecord {
+        epoch: old.record.epoch,
+        ..AssistantRecord::default()
+    };
+    let sealed = seal_record(
+        &off,
+        at.person,
+        old.revision + 1,
+        me,
+        signing,
+        at.keys,
+        at.chain.generation(),
+    )
+    .map_err(WriteError::Record)?;
+    match store.put(
+        RecordKind::Assistant,
+        &sealed,
+        old.revision + 1,
+        old.revision,
+    ) {
         Ok(_) => Ok(()),
         Err(PutError::Conflict { stored }) => Err(WriteError::Conflict { stored }),
         Err(PutError::Refused(r)) => Err(WriteError::Store(r)),
@@ -627,7 +922,11 @@ pub fn retire(store: &dyn RecordStore, at: &OpenRecord<'_>, me: &DeviceId, signi
 /// What a browser device writes into the attributed record (D11, D14):
 /// the step-up acts with an approval, the rest with the daily unlock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum BrowserWrite {
     /// A plan approved (step-up): its id and its steps' hashes, in order,
     /// as the notebook proposed them (`Plan::hashes`).
@@ -647,7 +946,10 @@ pub enum BrowserWrite {
     Focus { focus: Option<String> },
     /// The brief's and the wrap's times, `HH:MM`; none clears the record's
     /// own (the brief falls back to the designation's, the wrap is off).
-    Times { brief_at: Option<String>, wrap_at: Option<String> },
+    Times {
+        brief_at: Option<String>,
+        wrap_at: Option<String>,
+    },
 }
 
 /// `written`, the attributed record, changed by the browser device `me` as
@@ -656,28 +958,59 @@ pub enum BrowserWrite {
 /// `key`, for a plan, a renewal or a resume while the assistant is off, and
 /// for an `off` while it is off already. A browser never writes the
 /// designation.
-pub fn browser_write(written: &AttributedRecord, w: &BrowserWrite, person: &str, me: &DeviceId, signing: &SigningKey, key: Option<&ApprovalKey>, now: jiff::Timestamp) -> Result<AttributedRecord, String> {
+pub fn browser_write(
+    written: &AttributedRecord,
+    w: &BrowserWrite,
+    person: &str,
+    me: &DeviceId,
+    signing: &SigningKey,
+    key: Option<&ApprovalKey>,
+    now: jiff::Timestamp,
+) -> Result<AttributedRecord, String> {
     let mut next = written.clone();
     let epoch = written.epoch;
-    let on = written.designation.as_ref().is_some_and(|d| d.entry.epoch == epoch);
+    let on = written
+        .designation
+        .as_ref()
+        .is_some_and(|d| d.entry.epoch == epoch);
     let off = || "the assistant is off".to_string();
-    let approved = |act: Act| -> Result<Approval, String> { key.ok_or_else(|| "this needs the approval key: a step-up".to_string())?.approve(&act, epoch) };
+    let approved = |act: Act| -> Result<Approval, String> {
+        key.ok_or_else(|| "this needs the approval key: a step-up".to_string())?
+            .approve(&act, epoch)
+    };
     match w {
         BrowserWrite::ApprovePlan { plan, steps } => {
             if !on {
                 return Err(off());
             }
-            let entry = ApprovedPlan { plan: plan.clone(), steps: steps.clone(), approved_at: now.to_string(), epoch, device: me.to_string() };
+            let entry = ApprovedPlan {
+                plan: plan.clone(),
+                steps: steps.clone(),
+                approved_at: now.to_string(),
+                epoch,
+                device: me.to_string(),
+            };
             let approval = approved(entry.act().expect("a plan has an act"))?;
             next.plans.retain(|p| p.entry.plan != *plan);
-            next.plans.push(sign(entry, epoch, person, me, signing, Some(approval))?);
+            next.plans
+                .push(sign(entry, epoch, person, me, signing, Some(approval))?);
         }
         BrowserWrite::AcceptRule { rule } => {
             if next.rules.iter().any(|r| r.entry.id == rule.id) {
-                return Err(format!("rule {:?} is accepted already", crate::lists::clean(&rule.id)));
+                return Err(format!(
+                    "rule {:?} is accepted already",
+                    crate::lists::clean(&rule.id)
+                ));
             }
             let approval = approved(rule.act().expect("a rule has an act"))?;
-            next.rules.push(sign(rule.clone(), epoch, person, me, signing, Some(approval))?);
+            next.rules.push(sign(
+                rule.clone(),
+                epoch,
+                person,
+                me,
+                signing,
+                Some(approval),
+            )?);
         }
         BrowserWrite::DeleteRule { rule } => {
             // The Face ID is asked (D10), though readers honour a deletion
@@ -686,14 +1019,20 @@ pub fn browser_write(written: &AttributedRecord, w: &BrowserWrite, person: &str,
             let before = next.rules.len();
             next.rules.retain(|r| r.entry.id != *rule);
             if next.rules.len() == before {
-                return Err(format!("no rule {:?} is in the record", crate::lists::clean(rule)));
+                return Err(format!(
+                    "no rule {:?} is in the record",
+                    crate::lists::clean(rule)
+                ));
             }
         }
         BrowserWrite::RenewLease => {
             if !on {
                 return Err(off());
             }
-            let lapses = now.checked_add(jiff::SignedDuration::from_secs(LEASE_SECONDS)).map_err(|e| e.to_string())?.to_string();
+            let lapses = now
+                .checked_add(jiff::SignedDuration::from_secs(LEASE_SECONDS))
+                .map_err(|e| e.to_string())?
+                .to_string();
             let entry = Lease { lapses };
             let approval = approved(entry.act().expect("a lease has an act"))?;
             next.lease = Some(sign(entry, epoch, person, me, signing, Some(approval))?);
@@ -702,7 +1041,10 @@ pub fn browser_write(written: &AttributedRecord, w: &BrowserWrite, person: &str,
             if !on {
                 return Err(off());
             }
-            let entry = Resume { day: now.to_zoned(jiff::tz::TimeZone::UTC).date().to_string(), at: now.to_string() };
+            let entry = Resume {
+                day: now.to_zoned(jiff::tz::TimeZone::UTC).date().to_string(),
+                at: now.to_string(),
+            };
             let approval = approved(entry.act().expect("a resume has an act"))?;
             next.resume = Some(sign(entry, epoch, person, me, signing, Some(approval))?);
         }
@@ -718,8 +1060,15 @@ pub fn browser_write(written: &AttributedRecord, w: &BrowserWrite, person: &str,
         }
         BrowserWrite::Focus { focus } => next.focus = focus.clone(),
         BrowserWrite::Times { brief_at, wrap_at } => {
-            if let Some(t) = brief_at.iter().chain(wrap_at).find(|t| designation::brief_time(t).is_err()) {
-                return Err(format!("{:?} is not a time of day: give it as HH:MM, 24-hour", crate::lists::clean(t)));
+            if let Some(t) = brief_at
+                .iter()
+                .chain(wrap_at)
+                .find(|t| designation::brief_time(t).is_err())
+            {
+                return Err(format!(
+                    "{:?} is not a time of day: give it as HH:MM, 24-hour",
+                    crate::lists::clean(t)
+                ));
             }
             next.brief_at = brief_at.clone();
             next.wrap_at = wrap_at.clone();
@@ -744,12 +1093,37 @@ pub struct BrowserPut {
 /// (`browser_write`), sealed one revision up. No attributed record yet is
 /// refused: a machine of this release writes the first, copying the old
 /// kind's with its own signatures. `now_ms` is a Unix time in milliseconds.
-pub fn browser_put(row: Option<&Stored>, at: &OpenRecord<'_>, w: &BrowserWrite, me: &DeviceId, signing: &SigningKey, key: Option<&ApprovalKey>, now_ms: i64) -> Result<BrowserPut, String> {
-    let now = jiff::Timestamp::from_millisecond(now_ms).map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
+pub fn browser_put(
+    row: Option<&Stored>,
+    at: &OpenRecord<'_>,
+    w: &BrowserWrite,
+    me: &DeviceId,
+    signing: &SigningKey,
+    key: Option<&ApprovalKey>,
+    now_ms: i64,
+) -> Result<BrowserPut, String> {
+    let now = jiff::Timestamp::from_millisecond(now_ms)
+        .map_err(|_| "the time is not a Unix time in milliseconds".to_string())?;
     let row = row.ok_or("the assistant record is not in this release's format yet: turn the assistant on, or change it, on a machine of this release first")?;
     let opened = stored::<AttributedRecord>(row, at).map_err(|e| e.to_string())?;
     let next = browser_write(&opened.record, w, at.person, me, signing, key, now)?;
-    let revision = opened.revision.checked_add(1).ok_or("the record's revision is at its end")?;
-    let sealed = seal_record(&next, at.person, revision, me, signing, at.keys, at.chain.generation()).map_err(|e| e.to_string())?;
-    Ok(BrowserPut { sealed, revision, replaces: opened.revision })
+    let revision = opened
+        .revision
+        .checked_add(1)
+        .ok_or("the record's revision is at its end")?;
+    let sealed = seal_record(
+        &next,
+        at.person,
+        revision,
+        me,
+        signing,
+        at.keys,
+        at.chain.generation(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(BrowserPut {
+        sealed,
+        revision,
+        replaces: opened.revision,
+    })
 }

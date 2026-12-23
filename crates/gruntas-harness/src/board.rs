@@ -62,19 +62,37 @@ pub const NOT_SERVING: &str = "the gruntas daemon is not running here, so this m
 #[cfg(unix)]
 impl LocalRead for DaemonRead {
     fn read(&self, now: jiff::Timestamp) -> Local {
-        let mut local = Local { machine_name: self.machine_name.clone(), sessions: Vec::new(), attention: Vec::new() };
+        let mut local = Local {
+            machine_name: self.machine_name.clone(),
+            sessions: Vec::new(),
+            attention: Vec::new(),
+        };
         if std::os::unix::net::UnixStream::connect(&self.socket).is_err() {
             local.attention.push(NOT_SERVING.to_string());
             return local;
         }
-        let Some(dir) = self.socket.parent() else { return local };
+        let Some(dir) = self.socket.parent() else {
+            return local;
+        };
         local.sessions = crate::sync::boards::tasks(dir)
             .iter()
             .map(|t| {
                 // The daemon's clock is this machine's: its age is now less
                 // its last activity.
-                let quiet = t.metadata.gruntas.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|at| now.duration_since(at).max(jiff::SignedDuration::ZERO));
-                Session::of_task(t, gruntas_client::board::THIS_MACHINE, &self.machine_name, quiet, now)
+                let quiet = t
+                    .metadata
+                    .gruntas
+                    .last_activity
+                    .as_ref()
+                    .and_then(|l| l.value.parse::<jiff::Timestamp>().ok())
+                    .map(|at| now.duration_since(at).max(jiff::SignedDuration::ZERO));
+                Session::of_task(
+                    t,
+                    gruntas_client::board::THIS_MACHINE,
+                    &self.machine_name,
+                    quiet,
+                    now,
+                )
             })
             .collect();
         local
@@ -101,7 +119,9 @@ impl Process {
     pub fn resumes(&self) -> bool {
         let rest = self.args.iter().skip(1).map(String::as_str);
         match self.name.as_str() {
-            "claude" => rest.clone().any(|a| matches!(a, "--resume" | "-r" | "--continue" | "-c") || a.starts_with("--resume=")),
+            "claude" => rest.clone().any(|a| {
+                matches!(a, "--resume" | "-r" | "--continue" | "-c") || a.starts_with("--resume=")
+            }),
             "codex" => rest.clone().any(|a| a == "resume"),
             _ => false,
         }
@@ -205,16 +225,30 @@ pub fn discovered(t: &Transcript, harness: &str, machine_name: &str) -> Session 
 /// names one.
 #[cfg(unix)]
 pub fn working_sessions(dir: &Path, now: jiff::Timestamp) -> Vec<(String, Option<u32>)> {
-    use gruntas_client::board::{group_of, Group};
-    let (tasks, registry) = (crate::daemon::tasks::Tasks::read(dir), crate::daemon::registry::Registry::read(dir));
+    use gruntas_client::board::{Group, group_of};
+    let (tasks, registry) = (
+        crate::daemon::tasks::Tasks::read(dir),
+        crate::daemon::registry::Registry::read(dir),
+    );
     tasks
         .tasks()
         .filter(|t| {
-            let quiet = t.metadata.gruntas.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|at| now.duration_since(at));
+            let quiet = t
+                .metadata
+                .gruntas
+                .last_activity
+                .as_ref()
+                .and_then(|l| l.value.parse::<jiff::Timestamp>().ok())
+                .map(|at| now.duration_since(at));
             let s = Session::of_task(t, "", "", quiet, now);
             matches!(group_of(&s, now), Some(Group::Running | Group::NeedsYou))
         })
-        .map(|t| (t.id.clone(), registry.get(&t.id).and_then(|r| r.harness_pid)))
+        .map(|t| {
+            (
+                t.id.clone(),
+                registry.get(&t.id).and_then(|r| r.harness_pid),
+            )
+        })
         .collect()
 }
 
@@ -222,10 +256,17 @@ pub fn working_sessions(dir: &Path, now: jiff::Timestamp) -> Vec<(String, Option
 /// counted once, by its session id. A session a slot names is the slot's;
 /// so is one whose harness process is below the holder of a slot that
 /// names none (`gruntas run`, whose harness is its child), by `parent`.
-pub fn unslotted(working: &[(String, Option<u32>)], holders: &[crate::slots::Holder], parent: &dyn Fn(u32) -> Option<u32>) -> usize {
+pub fn unslotted(
+    working: &[(String, Option<u32>)],
+    holders: &[crate::slots::Holder],
+    parent: &dyn Fn(u32) -> Option<u32>,
+) -> usize {
     /// How far up a session's processes a holder is looked for.
     const DEPTH: usize = 16;
-    let named: std::collections::BTreeSet<&str> = holders.iter().filter_map(|h| h.session.as_deref()).collect();
+    let named: std::collections::BTreeSet<&str> = holders
+        .iter()
+        .filter_map(|h| h.session.as_deref())
+        .collect();
     let ancestors: Vec<u32> = holders.iter().filter(|h| !h.named).map(|h| h.pid).collect();
     let under_holder = |pid: u32| {
         if ancestors.is_empty() {
@@ -243,7 +284,11 @@ pub fn unslotted(working: &[(String, Option<u32>)], holders: &[crate::slots::Hol
         }
         false
     };
-    let ids: std::collections::BTreeSet<&str> = working.iter().filter(|(id, pid)| !named.contains(id.as_str()) && pid.is_none_or(|p| !under_holder(p))).map(|(id, _)| id.as_str()).collect();
+    let ids: std::collections::BTreeSet<&str> = working
+        .iter()
+        .filter(|(id, pid)| !named.contains(id.as_str()) && pid.is_none_or(|p| !under_holder(p)))
+        .map(|(id, _)| id.as_str())
+        .collect();
     ids.len()
 }
 

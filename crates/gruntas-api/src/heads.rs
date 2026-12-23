@@ -11,7 +11,7 @@
 //! rolled-back ledger pass.
 
 use crate::creds;
-use crate::error::{fail, Error};
+use crate::error::{Error, fail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,12 @@ fn path(home: &Path) -> PathBuf {
 }
 
 fn broken(m: String) -> Error {
-    fail("heads_unreadable", format!("{m}. It holds the revision heads this machine has verified, so verify refuses to go on without it. Fix or remove it, knowing that removing it forgets them"))
+    fail(
+        "heads_unreadable",
+        format!(
+            "{m}. It holds the revision heads this machine has verified, so verify refuses to go on without it. Fix or remove it, knowing that removing it forgets them"
+        ),
+    )
 }
 
 /// The head remembered for `chain`, if any.
@@ -73,11 +78,49 @@ mod tests {
     fn a_head_is_kept_and_only_ever_raised() {
         let d = dir("raise");
         assert_eq!(seen(&d, "chn_a").unwrap(), None);
-        remember(&d, "chn_a", Seen { n: 3, hash: "aa".into() }).unwrap();
-        remember(&d, "chn_a", Seen { n: 2, hash: "bb".into() }).unwrap();
-        assert_eq!(seen(&d, "chn_a").unwrap(), Some(Seen { n: 3, hash: "aa".into() }));
-        remember(&d, "chn_a", Seen { n: 4, hash: "cc".into() }).unwrap();
-        remember(&d, "chn_b", Seen { n: 1, hash: "dd".into() }).unwrap();
+        remember(
+            &d,
+            "chn_a",
+            Seen {
+                n: 3,
+                hash: "aa".into(),
+            },
+        )
+        .unwrap();
+        remember(
+            &d,
+            "chn_a",
+            Seen {
+                n: 2,
+                hash: "bb".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            seen(&d, "chn_a").unwrap(),
+            Some(Seen {
+                n: 3,
+                hash: "aa".into()
+            })
+        );
+        remember(
+            &d,
+            "chn_a",
+            Seen {
+                n: 4,
+                hash: "cc".into(),
+            },
+        )
+        .unwrap();
+        remember(
+            &d,
+            "chn_b",
+            Seen {
+                n: 1,
+                hash: "dd".into(),
+            },
+        )
+        .unwrap();
         assert_eq!(seen(&d, "chn_a").unwrap().unwrap().n, 4);
         assert_eq!(seen(&d, "chn_b").unwrap().unwrap().n, 1);
         let _ = std::fs::remove_dir_all(&d);
@@ -88,7 +131,19 @@ mod tests {
         let d = dir("broken");
         std::fs::write(d.join(FILE), "{not json").unwrap();
         assert_eq!(seen(&d, "chn_a").unwrap_err().code(), "heads_unreadable");
-        assert_eq!(remember(&d, "chn_a", Seen { n: 1, hash: "aa".into() }).unwrap_err().code(), "heads_unreadable");
+        assert_eq!(
+            remember(
+                &d,
+                "chn_a",
+                Seen {
+                    n: 1,
+                    hash: "aa".into()
+                }
+            )
+            .unwrap_err()
+            .code(),
+            "heads_unreadable"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

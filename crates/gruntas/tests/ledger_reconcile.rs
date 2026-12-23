@@ -35,9 +35,19 @@ fn a_request_killed_client_side_is_still_counted_from_the_provider_ledger() {
             let model = body["model"].as_str().unwrap();
             std::thread::sleep(Duration::from_millis(think));
             let row = serde_json::json!({ "id": id, "provider": "fake", "model": model, "input_tokens": 84, "output_tokens": output, "reasoning_tokens": output - 17, "cost_usd": output as f64 * 1.2e-6 });
-            std::fs::OpenOptions::new().create(true).append(true).open(&meter).unwrap().write_all(format!("{row}\n").as_bytes()).unwrap();
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&meter)
+                .unwrap()
+                .write_all(format!("{row}\n").as_bytes())
+                .unwrap();
             let answer = serde_json::json!({ "id": id, "model": model, "usage": { "prompt_tokens": 84, "completion_tokens": output } }).to_string();
-            let _ = write!(conn, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
         }
     });
     let ask = |timeout: Duration| -> Result<Value, std::io::Error> {
@@ -54,13 +64,28 @@ fn a_request_killed_client_side_is_still_counted_from_the_provider_ledger() {
     let seen = ask(Duration::from_secs(5)).unwrap();
     transcript(&home, &seen);
     // The second the client gives up on after 100 ms, and goes away.
-    let err = ask(Duration::from_millis(100)).expect_err("the client times out before the provider answers");
-    assert!(matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut), "{err}");
+    let err = ask(Duration::from_millis(100))
+        .expect_err("the client times out before the provider answers");
+    assert!(
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        "{err}"
+    );
     provider.join().unwrap();
-    assert_eq!(std::fs::read_to_string(&ledger).unwrap().lines().count(), 2, "the provider metered both");
+    assert_eq!(
+        std::fs::read_to_string(&ledger).unwrap().lines().count(),
+        2,
+        "the provider metered both"
+    );
 
     let imported = gruntas(&home, &["sessions", "import", "--from", "all"]);
-    assert_eq!(imported["data"]["ledger"], serde_json::json!({ "observed": 1, "unobserved": 1, "duplicate": 0 }), "{imported}");
+    assert_eq!(
+        imported["data"]["ledger"],
+        serde_json::json!({ "observed": 1, "unobserved": 1, "duplicate": 0 }),
+        "{imported}"
+    );
 
     let listed = gruntas(&home, &["sessions", "--harness", "ledger"]);
     let sessions = listed["data"]["sessions"].as_array().unwrap();
@@ -70,27 +95,81 @@ fn a_request_killed_client_side_is_still_counted_from_the_provider_ledger() {
     let id = sessions[0]["id"].as_str().unwrap();
     let shown = gruntas(&home, &["sessions", "show", id]);
     let turns = &shown["data"]["turns"];
-    assert_eq!((turns[0]["status"].as_str(), turns[0]["total_tokens"].as_i64()), (Some("observed"), Some(0)), "the transcript counts it: {shown}");
+    assert_eq!(
+        (
+            turns[0]["status"].as_str(),
+            turns[0]["total_tokens"].as_i64()
+        ),
+        (Some("observed"), Some(0)),
+        "the transcript counts it: {shown}"
+    );
     assert_eq!(turns[1]["status"], "unobserved", "{shown}");
-    assert_eq!((turns[1]["input_tokens"].as_i64(), turns[1]["output_tokens"].as_i64()), (Some(84), Some(17)), "reasoning is split out of output");
-    assert_eq!(turns[1]["cost_usd_micros"], 4106, "the provider's stated cost is kept");
+    assert_eq!(
+        (
+            turns[1]["input_tokens"].as_i64(),
+            turns[1]["output_tokens"].as_i64()
+        ),
+        (Some(84), Some(17)),
+        "reasoning is split out of output"
+    );
+    assert_eq!(
+        turns[1]["cost_usd_micros"], 4106,
+        "the provider's stated cost is kept"
+    );
 
     // With the ghost gone, every row is in a transcript: the ledger session
     // costs nothing here, and says where its cost was counted.
-    std::fs::write(&ledger, std::fs::read_to_string(&ledger).unwrap().lines().next().unwrap().to_string() + "\n").unwrap();
+    std::fs::write(
+        &ledger,
+        std::fs::read_to_string(&ledger)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
     let solo = home.join(".gruntas/ledger/solo.jsonl");
     std::fs::copy(&ledger, &solo).unwrap();
     std::fs::remove_file(&ledger).unwrap();
     gruntas(&home, &["sessions", "import", "--from", "all"]);
     let listed = gruntas(&home, &["sessions", "--harness", "ledger"]);
-    let solo_row = listed["data"]["sessions"].as_array().unwrap().iter().find(|s| s["title"].as_str().unwrap().contains("(solo)")).unwrap().clone();
-    assert_eq!((solo_row["cost_display"].as_str(), solo_row["cost_counted_elsewhere"].as_bool()), (Some("counted elsewhere"), Some(true)), "{listed}");
-    let shown = gruntas(&home, &["sessions", "show", solo_row["id"].as_str().unwrap()]);
-    assert_eq!((shown["data"]["cost_display"].as_str(), shown["data"]["cost_usd"].as_f64()), (Some("counted elsewhere"), Some(0.0)));
+    let solo_row = listed["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["title"].as_str().unwrap().contains("(solo)"))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (
+            solo_row["cost_display"].as_str(),
+            solo_row["cost_counted_elsewhere"].as_bool()
+        ),
+        (Some("counted elsewhere"), Some(true)),
+        "{listed}"
+    );
+    let shown = gruntas(
+        &home,
+        &["sessions", "show", solo_row["id"].as_str().unwrap()],
+    );
+    assert_eq!(
+        (
+            shown["data"]["cost_display"].as_str(),
+            shown["data"]["cost_usd"].as_f64()
+        ),
+        (Some("counted elsewhere"), Some(0.0))
+    );
 
     // A second import converges on the same rows.
     let again = gruntas(&home, &["sessions", "import", "--from", "all"]);
-    let ledger_row = again["data"]["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "ledger").unwrap();
+    let ledger_row = again["data"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "ledger")
+        .unwrap();
     assert_eq!(ledger_row["messages_inserted"], 0);
     assert_eq!(again["data"]["ledger"]["unobserved"], 1);
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -126,7 +205,11 @@ fn transcript(home: &Path, answer: &Value) {
         "message": { "id": answer["id"], "role": "assistant", "model": answer["model"], "content": [{ "type": "text", "text": "hello" }],
             "usage": { "input_tokens": answer["usage"]["prompt_tokens"], "output_tokens": answer["usage"]["completion_tokens"] } }
     });
-    std::fs::write(dir.join(format!("{sid}.jsonl")), format!("{user}\n{asst}\n")).unwrap();
+    std::fs::write(
+        dir.join(format!("{sid}.jsonl")),
+        format!("{user}\n{asst}\n"),
+    )
+    .unwrap();
 }
 
 fn scratch() -> PathBuf {
@@ -149,6 +232,10 @@ fn gruntas(home: &Path, args: &[&str]) -> Value {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "gruntas {args:?}: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "gruntas {args:?}: {stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("gruntas {args:?}: {e}: {stdout}"))
 }

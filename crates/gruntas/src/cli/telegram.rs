@@ -31,11 +31,11 @@
 //! - Then each older Telegram device is offered for removal, which rotates
 //!   the user key away from it.
 
-use super::chain::{self, entry_time, Me};
+use super::Ctx;
+use super::chain::{self, Me, entry_time};
 use super::pairing::{self, Added, Telegram};
 use super::sync::{keyed_client, printable};
-use super::Ctx;
-use gruntas_api::{fail, Error};
+use gruntas_api::{Error, fail};
 use gruntas_client::approval::{ApprovalKeys, Pin, PublishedKey};
 use gruntas_client::device_chain::{Chain, Device, Kind};
 use gruntas_client::e2e;
@@ -69,20 +69,44 @@ pub(super) fn is_telegram(d: &Device) -> bool {
 
 /// A day as the person reads it: `12 Nov 2026`.
 fn day(t: Option<u64>) -> String {
-    t.and_then(|t| jiff::Timestamp::from_second(t as i64).ok()).map(|t| t.strftime("%-d %b %Y").to_string()).unwrap_or_else(|| "an unknown day".into())
+    t.and_then(|t| jiff::Timestamp::from_second(t as i64).ok())
+        .map(|t| t.strftime("%-d %b %Y").to_string())
+        .unwrap_or_else(|| "an unknown day".into())
 }
 
 pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !args.is_empty() {
-        return Err(fail("bad_argument", "gruntas telegram takes no arguments. It shows a QR and a code for your phone"));
+        return Err(fail(
+            "bad_argument",
+            "gruntas telegram takes no arguments. It shows a QR and a code for your phone",
+        ));
     }
     // Refused off a terminal before anything is read or opened.
-    pairing::terminal(ctx, "gruntas telegram hands your key to a client once a person has said yes to it, so it needs a person at a terminal. Run it in one")?;
+    pairing::terminal(
+        ctx,
+        "gruntas telegram hands your key to a client once a person has said yes to it, so it needs a person at a terminal. Run it in one",
+    )?;
     let me = Me::load(ctx)?;
     let before = chain::verified(ctx, &keyed_client(ctx, "gruntas telegram")?, &me)?;
-    let old: Vec<(String, String)> = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| (d.id().to_string(), day(entry_time(&before.entries, d.added)))).collect();
+    let old: Vec<(String, String)> = before
+        .chain
+        .devices()
+        .iter()
+        .filter(|d| is_telegram(d))
+        .map(|d| {
+            (
+                d.id().to_string(),
+                day(entry_time(&before.entries, d.added)),
+            )
+        })
+        .collect();
     for d in before.chain.devices().iter().filter(|d| is_telegram(d)) {
-        let _ = writeln!(ctx.io.stderr, "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.", printable(&d.name), day(entry_time(&before.entries, d.added)));
+        let _ = writeln!(
+            ctx.io.stderr,
+            "'{}' has been paired since {}. A page that asks you to pair again without your doing anything may be fake.",
+            printable(&d.name),
+            day(entry_time(&before.entries, d.added))
+        );
     }
 
     // Consent to the transfer, before anything reaches Telegram.
@@ -99,19 +123,47 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     // The yes, recorded by the registry before the QR: without it the
     // registry binds no Telegram account and delivers nothing to one.
-    record_consent(&me.sign(&keyed_client(ctx, "gruntas telegram")?), me.device.id())?;
+    record_consent(
+        &me.sign(&keyed_client(ctx, "gruntas telegram")?),
+        me.device.id(),
+    )?;
 
     let session = e2e::hex(&e2e::random::<16>());
     let link = format!("{BOT_LINK}{session}");
-    let taken = before.chain.devices().iter().filter(|d| is_telegram(d)).map(|d| d.name.clone()).collect();
-    let tg = Telegram { qr: qr(&link), link, session, taken };
+    let taken = before
+        .chain
+        .devices()
+        .iter()
+        .filter(|d| is_telegram(d))
+        .map(|d| d.name.clone())
+        .collect();
+    let tg = Telegram {
+        qr: qr(&link),
+        link,
+        session,
+        taken,
+    };
     let added = pairing::add_with(ctx, Some(&tg))?;
-    let _ = writeln!(ctx.io.stderr, "Added. '{}' ({}) is one of your devices.", printable(&added.name), printable(&added.os));
+    let _ = writeln!(
+        ctx.io.stderr,
+        "Added. '{}' ({}) is one of your devices.",
+        printable(&added.name),
+        printable(&added.os)
+    );
 
     // The last yes: everything on this machine, approvals included.
     // The phone is on the list from here: Esc is a no, and the rest goes
     // on; Ctrl-C stops, saying so.
-    let full = after_pairing(super::input::person_yes(ctx, "full", "Let this phone do everything on this machine, approvals included?"), &added.name, false, 0)?;
+    let full = after_pairing(
+        super::input::person_yes(
+            ctx,
+            "full",
+            "Let this phone do everything on this machine, approvals included?",
+        ),
+        &added.name,
+        false,
+        0,
+    )?;
     let mut pinned = None;
     if full {
         let pin = approval_pin(&added);
@@ -119,10 +171,17 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         super::workspace::set_remote(gruntas_client::remote::Remote::Full, &pins)?;
         match &pin {
             Some(p) => {
-                let _ = writeln!(ctx.io.stderr, "remote is full here, and this phone's approval key {} is pinned.", gruntas_client::approval::grouped(&p.fingerprint));
+                let _ = writeln!(
+                    ctx.io.stderr,
+                    "remote is full here, and this phone's approval key {} is pinned.",
+                    gruntas_client::approval::grouped(&p.fingerprint)
+                );
             }
             None => {
-                let _ = writeln!(ctx.io.stderr, "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until gruntas remote full pins it.");
+                let _ = writeln!(
+                    ctx.io.stderr,
+                    "remote is full here, but your phone sent no approval key that checks, so none is pinned: step-up acts stay refused until gruntas remote full pins it."
+                );
             }
         }
         pinned = pin;
@@ -132,9 +191,21 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let mut removed = Vec::new();
     for (id, since) in &old {
         let v = chain::verified(ctx, &keyed_client(ctx, "gruntas telegram")?, &me)?;
-        let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else { continue };
-        let q = crate::output::problem::Question::yes_no("remove", format!("Remove '{}' (paired {since})?", printable(&d.name))).default("y").person_only();
-        if after_pairing(super::input::confirm(ctx, &q, None), &added.name, full, removed.len())? {
+        let Some(d) = v.chain.devices().iter().find(|d| d.id().to_string() == *id) else {
+            continue;
+        };
+        let q = crate::output::problem::Question::yes_no(
+            "remove",
+            format!("Remove '{}' (paired {since})?", printable(&d.name)),
+        )
+        .default("y")
+        .person_only();
+        if after_pairing(
+            super::input::confirm(ctx, &q, None),
+            &added.name,
+            full,
+            removed.len(),
+        )? {
             let name = d.name.clone();
             super::devices::carry_out(ctx, &me, &v, &[d])?;
             removed.push(name);
@@ -155,19 +226,45 @@ pub(super) fn telegram(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// paired. The registry's own code goes in the failure's `cause`.
 fn record_consent(client: &gruntas_api::Client, device: e2e::DeviceId) -> Result<(), Error> {
     let (why, cause) = match client.telegram_consent(CONSENT_VERSION) {
-        Ok(c) if c.version == CONSENT_VERSION && !c.given_at.is_empty() && e2e::DeviceId::parse(&c.device) == Some(device) => return Ok(()),
-        Ok(c) => (format!("the registry's answer doesn't record it as given by this machine in wording '{CONSENT_VERSION}' (it said '{}', by '{}')", printable(&c.version), printable(&c.device)), String::new()),
+        Ok(c)
+            if c.version == CONSENT_VERSION
+                && !c.given_at.is_empty()
+                && e2e::DeviceId::parse(&c.device) == Some(device) =>
+        {
+            return Ok(());
+        }
+        Ok(c) => (
+            format!(
+                "the registry's answer doesn't record it as given by this machine in wording '{CONSENT_VERSION}' (it said '{}', by '{}')",
+                printable(&c.version),
+                printable(&c.device)
+            ),
+            String::new(),
+        ),
         // A registry from before consent was recorded.
         Err(e) if e.status == 404 => ("your registry doesn't record it yet".to_string(), e.code()),
         // A registry from before this wording: its own message would say
         // to update gruntas, which is already the newest here.
-        Err(e) if e.code() == "telegram_consent_version" => ("your registry doesn't know this wording of it yet, so try again once it updates".to_string(), e.code()),
+        Err(e) if e.code() == "telegram_consent_version" => (
+            "your registry doesn't know this wording of it yet, so try again once it updates"
+                .to_string(),
+            e.code(),
+        ),
         Err(e) => {
-            let text = |k: &str| e.body.get(k).and_then(|m| m.as_str()).filter(|m| !m.is_empty()).map(str::to_string);
+            let text = |k: &str| {
+                e.body
+                    .get(k)
+                    .and_then(|m| m.as_str())
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string)
+            };
             // Not reached, or no answer (status 0): the client's own fix
             // names other calls, so only the failure is said.
             let why = match (text("message"), text("detail")) {
-                (_, d) if e.status == 0 => format!("the registry couldn't be reached ({})", d.unwrap_or_else(|| e.code())),
+                (_, d) if e.status == 0 => format!(
+                    "the registry couldn't be reached ({})",
+                    d.unwrap_or_else(|| e.code())
+                ),
                 (Some(m), _) => m,
                 (None, Some(d)) => format!("the registry answered {}: {d}", e.status),
                 (None, None) => format!("the registry answered {} ({})", e.status, e.code()),
@@ -175,9 +272,16 @@ fn record_consent(client: &gruntas_api::Client, device: e2e::DeviceId) -> Result
             (why, e.code())
         }
     };
-    let mut err = fail("telegram_consent_unrecorded", format!("your yes to going through Telegram wasn't recorded: {}. Nothing was paired.", printable(why.trim_end_matches('.'))));
+    let mut err = fail(
+        "telegram_consent_unrecorded",
+        format!(
+            "your yes to going through Telegram wasn't recorded: {}. Nothing was paired.",
+            printable(why.trim_end_matches('.'))
+        ),
+    );
     if !cause.is_empty() {
-        err.body.insert("cause".into(), serde_json::Value::String(cause));
+        err.body
+            .insert("cause".into(), serde_json::Value::String(cause));
     }
     Err(err)
 }
@@ -191,25 +295,43 @@ fn approval_pin(added: &Added) -> Option<Pin> {
         match added.client.show_pairing(&added.pairing) {
             Ok(p) if !p.approval_key.is_empty() => break e2e::unhex(&p.approval_key)?,
             Ok(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
-            Err(e) if e.status == 0 && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(500)),
+            Err(e) if e.status == 0 && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(500))
+            }
             _ => return None,
         }
     };
     let published: PublishedKey = serde_json::from_slice(&raw).ok()?;
-    pin_of(published, &added.user, &added.next, &added.device.to_string())
+    pin_of(
+        published,
+        &added.user,
+        &added.next,
+        &added.device.to_string(),
+    )
 }
 
 /// `published` as a pin, when it is `device`'s and its signature verifies on `chain`.
 fn pin_of(published: PublishedKey, person: &str, chain: &Chain, device: &str) -> Option<Pin> {
-    let listed = ApprovalKeys { keys: vec![published] }.listed(person, chain);
-    listed.into_iter().find(|l| l.device.to_string() == device).map(|l| Pin { device: l.device.to_string(), fingerprint: l.fingerprint })
+    let listed = ApprovalKeys {
+        keys: vec![published],
+    }
+    .listed(person, chain);
+    listed
+        .into_iter()
+        .find(|l| l.device.to_string() == device)
+        .map(|l| Pin {
+            device: l.device.to_string(),
+            fingerprint: l.fingerprint,
+        })
 }
 
 /// `text` as a QR for a terminal: two modules a character, with half
 /// blocks, dark on light and a quiet zone of four.
 pub fn qr(text: &str) -> String {
     use qrcodegen::{QrCode, QrCodeEcc};
-    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else { return String::new() };
+    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Low) else {
+        return String::new();
+    };
     let (size, quiet) = (code.size(), 4);
     let dark = |x: i32, y: i32| x >= 0 && y >= 0 && x < size && y < size && code.get_module(x, y);
     let mut out = String::new();
@@ -232,12 +354,16 @@ pub fn qr(text: &str) -> String {
     out
 }
 
-
 /// An answer asked once the phone is on the list: Esc is a no, so the
 /// pairing goes on; Ctrl-C stops it, saying what was already done: the
 /// phone added, with full control here when it was given it, and how many
 /// older ones were removed.
-fn after_pairing(answer: Result<bool, Error>, phone: &str, full: bool, removed: usize) -> Result<bool, Error> {
+fn after_pairing(
+    answer: Result<bool, Error>,
+    phone: &str,
+    full: bool,
+    removed: usize,
+) -> Result<bool, Error> {
     match answer {
         Err(e) if e.code() == "selection_cancelled" => Ok(false),
         Err(e) if e.code() == "input_interrupted" => {
@@ -250,10 +376,16 @@ fn after_pairing(answer: Result<bool, Error>, phone: &str, full: bool, removed: 
                 1 => ", and 1 older one was removed".to_string(),
                 n => format!(", and {n} older ones were removed"),
             };
-            Err(crate::output::problem::Problem::new("input_interrupted", format!("Stopped after adding {}", printable(phone)))
-                .why(why)
-                .fix_elsewhere("To take it off", format!("gruntas machines remove {}", shell_word(&printable(phone))))
-                .into())
+            Err(crate::output::problem::Problem::new(
+                "input_interrupted",
+                format!("Stopped after adding {}", printable(phone)),
+            )
+            .why(why)
+            .fix_elsewhere(
+                "To take it off",
+                format!("gruntas machines remove {}", shell_word(&printable(phone))),
+            )
+            .into())
         }
         other => other,
     }
@@ -261,7 +393,10 @@ fn after_pairing(answer: Result<bool, Error>, phone: &str, full: bool, removed: 
 
 /// `s` as one shell word: as it is when it is plain, else single-quoted.
 fn shell_word(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+=".contains(c)) {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/@+=".contains(c))
+    {
         return s.to_string();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -279,7 +414,10 @@ mod tests {
         let q = qr(&link);
         let rows: Vec<&str> = q.lines().collect();
         assert!(rows.len() > 10);
-        assert!(rows.iter().all(|r| r.chars().count() == rows[0].chars().count()));
+        assert!(
+            rows.iter()
+                .all(|r| r.chars().count() == rows[0].chars().count())
+        );
         assert!(!link.contains("code"));
     }
 

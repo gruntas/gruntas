@@ -402,7 +402,14 @@ impl Entry {
                 b.extend_from_slice(&k.id);
                 let want = if k.generation == 1 { 0 } else { LINK_LEN };
                 if k.generation == 0 || k.link.len() != want {
-                    return Err(refuse(Code::Invalid, self.seq, format!("a workspace key at generation {} carries a link of {want} bytes", k.generation)));
+                    return Err(refuse(
+                        Code::Invalid,
+                        self.seq,
+                        format!(
+                            "a workspace key at generation {} carries a link of {want} bytes",
+                            k.generation
+                        ),
+                    ));
                 }
                 b.extend_from_slice(&(k.link.len() as u16).to_be_bytes());
                 b.extend_from_slice(&k.link);
@@ -412,7 +419,11 @@ impl Entry {
                 b.extend_from_slice(&x.generation.to_be_bytes());
                 b.extend_from_slice(&x.keys);
                 if x.tags.is_empty() || x.tags.len() > MOST_TAGS {
-                    return Err(refuse(Code::Invalid, self.seq, format!("a share carries 1–{MOST_TAGS} origin tags")));
+                    return Err(refuse(
+                        Code::Invalid,
+                        self.seq,
+                        format!("a share carries 1–{MOST_TAGS} origin tags"),
+                    ));
                 }
                 b.push(x.tags.len() as u8);
                 x.tags.iter().for_each(|t| b.extend_from_slice(t));
@@ -456,7 +467,11 @@ impl Entry {
                 let generation = u32::from_be_bytes(r.array()?);
                 let id = r.array()?;
                 let n = u16::from_be_bytes(r.array()?) as usize;
-                Change::WorkspaceKey(KeyEntry { generation, id, link: r.take(n)?.to_vec() })
+                Change::WorkspaceKey(KeyEntry {
+                    generation,
+                    id,
+                    link: r.take(n)?.to_vec(),
+                })
             }
             11 => {
                 let project = r.array()?;
@@ -464,7 +479,12 @@ impl Entry {
                 let keys = r.array()?;
                 let n = r.u8()? as usize;
                 let tags = (0..n).map(|_| r.array()).collect::<Result<_, _>>()?;
-                Change::Share(Share { project, generation, keys, tags })
+                Change::Share(Share {
+                    project,
+                    generation,
+                    keys,
+                    tags,
+                })
             }
             12 => Change::Restrict(r.array()?, r.text()?),
             13 => Change::Open(r.array()?),
@@ -652,7 +672,10 @@ impl SharedProject {
     /// The seq at which `root` last began to read it: 0 for a reader since
     /// its share.
     pub fn joined_at(&self, root: &[u8; 32]) -> u64 {
-        self.joined.iter().find(|(r, _)| r == root).map_or(0, |(_, s)| *s)
+        self.joined
+            .iter()
+            .find(|(r, _)| r == root)
+            .map_or(0, |(_, s)| *s)
     }
 }
 
@@ -885,16 +908,27 @@ impl PeopleList {
     fn apply(&mut self, e: &Entry) -> Result<(), Refusal> {
         // Who reads each project before the change: one who doesn't after
         // it was taken away, and its key must be made again.
-        let before: Vec<Vec<[u8; 32]>> = self.projects.iter().map(|p| self.readers(&p.project).iter().map(|x| x.root).collect()).collect();
+        let before: Vec<Vec<[u8; 32]>> = self
+            .projects
+            .iter()
+            .map(|p| self.readers(&p.project).iter().map(|x| x.root).collect())
+            .collect();
         self.change(e)?;
         for (i, was) in before.into_iter().enumerate() {
             let id = self.projects[i].project;
             // A restriction always: generation 1 is wrapped under the
             // workspace key, which every newcomer to the list is handed.
-            if was.iter().any(|r| !self.reads(r, &id)) || matches!(&e.change, Change::Restrict(p, _) if *p == id) {
+            if was.iter().any(|r| !self.reads(r, &id))
+                || matches!(&e.change, Change::Restrict(p, _) if *p == id)
+            {
                 self.projects[i].rotate_after = e.seq;
             }
-            let now: Vec<[u8; 32]> = self.readers(&id).iter().map(|x| x.root).filter(|r| !was.contains(r)).collect();
+            let now: Vec<[u8; 32]> = self
+                .readers(&id)
+                .iter()
+                .map(|x| x.root)
+                .filter(|r| !was.contains(r))
+                .collect();
             let p = &mut self.projects[i];
             p.joined.retain(|(r, _)| !now.contains(r));
             p.joined.extend(now.into_iter().map(|r| (r, e.seq)));
@@ -970,7 +1004,10 @@ impl PeopleList {
                 cluster.people.push(*r);
                 // An admin adding them back to the cluster is the only way
                 // back into a project they left (D30).
-                self.projects.iter_mut().filter(|p| p.restricted.as_deref() == Some(c.as_str())).for_each(|p| p.removed.retain(|x| x != r));
+                self.projects
+                    .iter_mut()
+                    .filter(|p| p.restricted.as_deref() == Some(c.as_str()))
+                    .for_each(|p| p.removed.retain(|x| x != r));
             }
             Change::ClusterRemove(c, r) => {
                 let cluster = self
@@ -985,7 +1022,10 @@ impl PeopleList {
             }
             Change::Refresh => {}
             Change::WorkspaceKey(k) => {
-                let next = self.workspace_keys.last().map_or(1, |l| l.generation.saturating_add(1));
+                let next = self
+                    .workspace_keys
+                    .last()
+                    .map_or(1, |l| l.generation.saturating_add(1));
                 if k.generation != next {
                     return Err(bad("a workspace key must be the generation after the last"));
                 }
@@ -997,10 +1037,14 @@ impl PeopleList {
             }
             Change::Share(x) => {
                 if self.workspace_keys.last().map(|k| k.generation) != Some(x.generation) {
-                    return Err(bad("a share's keys must be wrapped under the current workspace key"));
+                    return Err(bad(
+                        "a share's keys must be wrapped under the current workspace key",
+                    ));
                 }
                 if self.workspace_key_due {
-                    return Err(bad("a share after a person's removal must wait for the workspace key's next generation"));
+                    return Err(bad(
+                        "a share after a person's removal must wait for the workspace key's next generation",
+                    ));
                 }
                 if self.project(&x.project).is_some() {
                     return Err(bad("the project is shared already"));
@@ -1012,13 +1056,27 @@ impl PeopleList {
                     }
                     seen.push(t);
                 }
-                self.projects.push(SharedProject { project: x.project, seq: e.seq, generation: x.generation, keys: x.keys, tags: x.tags.clone(), restricted: None, removed: Vec::new(), rotate_after: e.seq, joined: Vec::new() });
+                self.projects.push(SharedProject {
+                    project: x.project,
+                    seq: e.seq,
+                    generation: x.generation,
+                    keys: x.keys,
+                    tags: x.tags.clone(),
+                    restricted: None,
+                    removed: Vec::new(),
+                    rotate_after: e.seq,
+                    joined: Vec::new(),
+                });
             }
             Change::Restrict(p, c) => {
                 if self.cluster(c).is_none() {
                     return Err(bad("no such cluster"));
                 }
-                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                let project = self
+                    .projects
+                    .iter_mut()
+                    .find(|x| x.project == *p)
+                    .ok_or_else(|| bad("the project is not shared"))?;
                 if project.restricted.as_deref() == Some(c.as_str()) {
                     return Err(bad("the project is restricted to that cluster already"));
                 }
@@ -1030,7 +1088,11 @@ impl PeopleList {
                 project.restricted = Some(c.clone());
             }
             Change::Open(p) => {
-                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                let project = self
+                    .projects
+                    .iter_mut()
+                    .find(|x| x.project == *p)
+                    .ok_or_else(|| bad("the project is not shared"))?;
                 if project.restricted.take().is_none() {
                     return Err(bad("the project is open already"));
                 }
@@ -1039,7 +1101,11 @@ impl PeopleList {
                 if self.person(r).is_none() {
                     return Err(bad("it removes a person not on the list from a project"));
                 }
-                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                let project = self
+                    .projects
+                    .iter_mut()
+                    .find(|x| x.project == *p)
+                    .ok_or_else(|| bad("the project is not shared"))?;
                 if project.removed.contains(r) {
                     return Err(bad("they are removed from the project already"));
                 }
@@ -1049,7 +1115,11 @@ impl PeopleList {
                 if self.shared_as(t).is_some() {
                     return Err(bad("an origin it shares is shared already"));
                 }
-                let project = self.projects.iter_mut().find(|x| x.project == *p).ok_or_else(|| bad("the project is not shared"))?;
+                let project = self
+                    .projects
+                    .iter_mut()
+                    .find(|x| x.project == *p)
+                    .ok_or_else(|| bad("the project is not shared"))?;
                 if project.tags.len() >= MOST_TAGS {
                     return Err(bad("a shared project has at most 16 origins"));
                 }
@@ -1199,9 +1269,18 @@ impl PeopleList {
     /// either way but those whose removal from it an admin signed. Nobody
     /// when it is not shared.
     pub fn readers(&self, project: &[u8; 32]) -> Vec<&Person> {
-        let Some(p) = self.project(project) else { return Vec::new() };
+        let Some(p) = self.project(project) else {
+            return Vec::new();
+        };
         // Open is everyone's: a removal counts only while it is restricted.
-        self.people.iter().filter(|x| p.restricted.as_deref().is_none_or(|c| !p.removed.contains(&x.root) && self.in_cluster(&x.root, c))).collect()
+        self.people
+            .iter()
+            .filter(|x| {
+                p.restricted
+                    .as_deref()
+                    .is_none_or(|c| !p.removed.contains(&x.root) && self.in_cluster(&x.root, c))
+            })
+            .collect()
     }
 
     /// Whether `root` reads shared project `project` (`readers`).

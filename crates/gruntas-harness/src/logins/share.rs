@@ -41,15 +41,25 @@ pub fn share(asked: &Share<'_>, on: &mut dyn FnMut(ShareStep<'_>)) -> Result<Sha
     let mut done = Shared::default();
     if chosen.is_empty() {
         // With none named, every Claude Code account here had a token.
-        done.already_shareable = asked.accounts.is_empty() && super::accounts(p).map_err(ShareError::Other)?.iter().any(|a| a.kind == Kind::Claude);
+        done.already_shareable = asked.accounts.is_empty()
+            && super::accounts(p)
+                .map_err(ShareError::Other)?
+                .iter()
+                .any(|a| a.kind == Kind::Claude);
         return Ok(done);
     }
     let reg = Registry::resolve(&p.definitions().map_err(ShareError::Other)?, p.env);
-    let dir = crate::readiness::neutral_dir(&p.home().map_err(ShareError::Other)?).map_err(|e| ShareError::Other(EngineError::new("data_dir_unwritable", e)))?;
+    let dir = crate::readiness::neutral_dir(&p.home().map_err(ShareError::Other)?)
+        .map_err(|e| ShareError::Other(EngineError::new("data_dir_unwritable", e)))?;
     for a in chosen {
         // A binary that is not here is not looked for on gruntas's own PATH,
         // and no browser is said to open.
-        let Some(backend) = reg.instances.get(&a.name).and_then(|r| r.backend.as_ref()).filter(|_| a.installed) else {
+        let Some(backend) = reg
+            .instances
+            .get(&a.name)
+            .and_then(|r| r.backend.as_ref())
+            .filter(|_| a.installed)
+        else {
             done.not_shared.push((a.name, ShareStopped::NotInstalled));
             continue;
         };
@@ -63,7 +73,9 @@ pub fn share(asked: &Share<'_>, on: &mut dyn FnMut(ShareStep<'_>)) -> Result<Sha
                     Some(k) if k.origin == LoginOrigin::Received => LoginOrigin::Received,
                     _ => LoginOrigin::Made,
                 };
-                store.save_login(&a.name, &login, origin).map_err(ShareError::Other)?;
+                store
+                    .save_login(&a.name, &login, origin)
+                    .map_err(ShareError::Other)?;
                 on(ShareStep::Shareable { account: &a.name });
                 done.shareable.push(a.name);
             }
@@ -78,15 +90,27 @@ pub fn share(asked: &Share<'_>, on: &mut dyn FnMut(ShareStep<'_>)) -> Result<Sha
 /// whose `logins` has no token for it. A name that is none of them fails
 /// the whole run before anything is asked.
 fn chosen(asked: &Share<'_>, store: &Store) -> Result<Vec<Account>, EngineError> {
-    let claude: Vec<Account> = super::accounts(asked.provider)?.into_iter().filter(|a| a.kind == Kind::Claude).collect();
+    let claude: Vec<Account> = super::accounts(asked.provider)?
+        .into_iter()
+        .filter(|a| a.kind == Kind::Claude)
+        .collect();
     if asked.accounts.is_empty() {
         let kept = store.logins()?;
-        return Ok(claude.into_iter().filter(|a| !kept.contains_key(&a.name)).collect());
+        return Ok(claude
+            .into_iter()
+            .filter(|a| !kept.contains_key(&a.name))
+            .collect());
     }
     let mut out: Vec<Account> = Vec::new();
     for name in asked.accounts {
         let Some(a) = claude.iter().find(|a| a.name == *name) else {
-            return Err(EngineError::new("no_instance", format!("{} is not a Claude Code account on Claude's own login here. gruntas providers list shows them", name.escape_debug())));
+            return Err(EngineError::new(
+                "no_instance",
+                format!(
+                    "{} is not a Claude Code account on Claude's own login here. gruntas providers list shows them",
+                    name.escape_debug()
+                ),
+            ));
         };
         if !out.iter().any(|o| o.name == a.name) {
             out.push(a.clone());

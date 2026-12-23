@@ -26,10 +26,12 @@
 
 use super::start::{Engine, Place, StartPath};
 use gruntas_client::direction::action::{self, Direct};
-use gruntas_client::direction::hooks::{End, HeldSession, HeldSessions, Outcomes, PrOpener, QuestionHold, SessionEnded, StartPolicy};
+use gruntas_client::direction::hooks::{
+    End, HeldSession, HeldSessions, Outcomes, PrOpener, QuestionHold, SessionEnded, StartPolicy,
+};
 use gruntas_client::direction::routing::{Project, Routing};
 use gruntas_client::direction::{Action, Request, SessionState};
-use gruntas_client::host_command::{refusal, HostAnswer};
+use gruntas_client::host_command::{HostAnswer, refusal};
 use std::sync::{Arc, OnceLock};
 
 static ACTION: OnceLock<Box<dyn Action>> = OnceLock::new();
@@ -65,21 +67,35 @@ pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
 /// person's other machines (D5): every one not ended, newest first, at
 /// most `presence::MAX_HELD`. None before the action is installed.
 pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
-    HERE.get().map(|h| held_to_announce(&h.list())).unwrap_or_default()
+    HERE.get()
+        .map(|h| held_to_announce(&h.list()))
+        .unwrap_or_default()
 }
 
 /// `held` as an announcement names it.
 pub fn held_to_announce(held: &[HeldSession]) -> Vec<gruntas_client::presence::AnnouncedHeld> {
-    let mut all: Vec<&HeldSession> = held.iter().filter(|h| h.state != SessionState::Ended).collect();
+    let mut all: Vec<&HeldSession> = held
+        .iter()
+        .filter(|h| h.state != SessionState::Ended)
+        .collect();
     all.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
-    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms }).collect()
+    all.into_iter()
+        .take(gruntas_client::presence::MAX_HELD)
+        .map(|h| gruntas_client::presence::AnnouncedHeld {
+            session: h.session.clone(),
+            title: h.title.clone(),
+            project: h.project.clone(),
+            state: h.state,
+            started_ms: h.started_ms,
+        })
+        .collect()
 }
 
 /// The held sessions `a`'s machine announces, as routing and naming read
 /// them: by title, project, state and machine, nothing else known.
 pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSession> {
-    use gruntas_client::direction::{Entrance, Harness};
     use gruntas_client::direction::hooks::{Profile, StartedBy};
+    use gruntas_client::direction::{Entrance, Harness};
     a.held
         .iter()
         .map(|h| HeldSession {
@@ -118,7 +134,8 @@ pub(crate) fn here_dir() -> Option<std::path::PathBuf> {
 /// the same store.
 pub fn open_here(dir: &std::path::Path) -> Arc<dyn HeldSessions> {
     let _ = HERE_DIR.set(dir.to_path_buf());
-    HERE.get_or_init(|| Arc::new(super::held_store::HeldStore::open(dir))).clone()
+    HERE.get_or_init(|| Arc::new(super::held_store::HeldStore::open(dir)))
+        .clone()
 }
 
 /// Installs `here` as this machine's held sessions, which its
@@ -144,7 +161,9 @@ pub struct Everywhere {
 
 impl HeldSessions for Everywhere {
     fn get(&self, session: &str) -> Option<HeldSession> {
-        self.here.get(session).or_else(|| (self.others)().into_iter().find(|h| h.session == session))
+        self.here
+            .get(session)
+            .or_else(|| (self.others)().into_iter().find(|h| h.session == session))
     }
     fn list(&self) -> Vec<HeldSession> {
         let mut all = self.here.list();
@@ -214,7 +233,18 @@ impl HeldSessions for Ending {
         let end = ended_by(before, held.state);
         self.store.put(held.clone());
         if let Some(end) = end {
-            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: (end == End::Failed).then(|| reason_of(&held.session)).flatten() }, held);
+            (self.on_end)(
+                SessionEnded {
+                    session: held.session.clone(),
+                    branch: held.branch.clone(),
+                    changed: false,
+                    end,
+                    reason: (end == End::Failed)
+                        .then(|| reason_of(&held.session))
+                        .flatten(),
+                },
+                held,
+            );
         }
     }
     fn remove(&self, session: &str) {
@@ -226,11 +256,18 @@ impl HeldSessions for Ending {
 /// writes under its lock, and a push takes seconds), whether the worktree
 /// changed anything is read, then the PR first, then outcomes
 /// (`action::end_session`).
-pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(&HeldSession) -> bool) -> OnEnd {
+pub fn end_hook(
+    pr: Arc<dyn PrOpener>,
+    outcomes: Arc<dyn Outcomes>,
+    changed: fn(&HeldSession) -> bool,
+) -> OnEnd {
     Arc::new(move |ended, held| {
         let (pr, outcomes) = (pr.clone(), outcomes.clone());
         std::thread::spawn(move || {
-            let ended = SessionEnded { changed: ended.end == End::Done && changed(&held), ..ended };
+            let ended = SessionEnded {
+                changed: ended.end == End::Done && changed(&held),
+                ..ended
+            };
             action::end_session(&ended, &held, &*pr, &*outcomes);
         });
     })
@@ -243,9 +280,16 @@ pub fn worktree_changed(held: &HeldSession) -> bool {
     if held.worktree.is_empty() || !dir.is_dir() {
         return false;
     }
-    let out = |args: &[&str]| gruntas_api::git::query(dir).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let out = |args: &[&str]| {
+        gruntas_api::git::query(dir)
+            .ok()
+            .and_then(|mut c| c.args(args).output().ok())
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
     let dirty = out(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
-    let ahead = out(&["rev-list", "--count", "HEAD", "--not", "--remotes"]).is_some_and(|n| n != "0");
+    let ahead =
+        out(&["rev-list", "--count", "HEAD", "--not", "--remotes"]).is_some_and(|n| n != "0");
     dirty || ahead
 }
 
@@ -274,14 +318,26 @@ pub fn build(parts: Parts) -> (Direct<'static>, StartPath) {
 
 /// `build`, with routing as `router` makes it of U02's: a test's forced
 /// route (T-undo) wraps it.
-pub fn build_routed<R: gruntas_client::direction::Router + 'static>(parts: Parts, router: impl FnOnce(Arc<Routing>) -> R) -> (Direct<'static>, StartPath) {
-    let everywhere = Arc::new(Everywhere { here: parts.here.clone(), others: parts.others });
+pub fn build_routed<R: gruntas_client::direction::Router + 'static>(
+    parts: Parts,
+    router: impl FnOnce(Arc<Routing>) -> R,
+) -> (Direct<'static>, StartPath) {
+    let everywhere = Arc::new(Everywhere {
+        here: parts.here.clone(),
+        others: parts.others,
+    });
     let projects = parts.projects;
     let routing = Arc::new(Routing::new(everywhere.clone(), projects));
-    let ending: Arc<dyn HeldSessions> = Arc::new(Ending { store: parts.here, on_end: parts.on_end });
+    let ending: Arc<dyn HeldSessions> = Arc::new(Ending {
+        store: parts.here,
+        on_end: parts.on_end,
+    });
     let path = StartPath::new(parts.policy, parts.hold, ending, parts.engine, parts.place);
     let ask_first = parts.ask_first;
-    (Direct::new(router(routing), path.clone(), everywhere, ask_first), path)
+    (
+        Direct::new(router(routing), path.clone(), everywhere, ask_first),
+        path,
+    )
 }
 
 /// `request` run by `action`, as the answer to its `direct` command from
@@ -295,7 +351,12 @@ pub fn build_routed<R: gruntas_client::direction::Router + 'static>(parts: Parts
 /// device that signed it (`from`), which the `steer` setting judges it as.
 #[cfg(test)]
 pub(crate) fn answer(action: Option<&dyn Action>, request: Request, from: &str) -> HostAnswer {
-    answer_at(action, request, from, jiff::Timestamp::now().as_millisecond())
+    answer_at(
+        action,
+        request,
+        from,
+        jiff::Timestamp::now().as_millisecond(),
+    )
 }
 
 /// How long a stop waits for an asleep machine (the Direction spec, D11):
@@ -311,15 +372,32 @@ pub const STOP_EXPIRES: std::time::Duration = std::time::Duration::from_secs(60 
 /// hold alone.
 pub fn expired(request: &Request, now_ms: i64) -> bool {
     use gruntas_client::direction::{Intent, Not, Undo};
-    let stop = matches!(request.intent, Some(Intent::Stop | Intent::StopAll)) || matches!(request.not, Some(Not { undo: Undo::Start, .. }));
-    stop && request.sent_at_ms.is_some_and(|sent| now_ms.saturating_sub(sent) > STOP_EXPIRES.as_millis() as i64)
+    let stop = matches!(request.intent, Some(Intent::Stop | Intent::StopAll))
+        || matches!(
+            request.not,
+            Some(Not {
+                undo: Undo::Start,
+                ..
+            })
+        );
+    stop && request
+        .sent_at_ms
+        .is_some_and(|sent| now_ms.saturating_sub(sent) > STOP_EXPIRES.as_millis() as i64)
 }
 
 /// `request`, arriving at `now_ms`, as `answer` answers it; an expired
 /// stop is refused, nothing done (D11).
-pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from: &str, now_ms: i64) -> HostAnswer {
+pub(crate) fn answer_at(
+    action: Option<&dyn Action>,
+    mut request: Request,
+    from: &str,
+    now_ms: i64,
+) -> HostAnswer {
     if expired(&request, now_ms) {
-        return HostAnswer::refused("stop_expired", "the stop waited over an hour for this machine, so nothing was stopped");
+        return HostAnswer::refused(
+            "stop_expired",
+            "the stop waited over an hour for this machine, so nothing was stopped",
+        );
     }
     request.wait = false;
     request.entrance = request.entrance.or_narrowest();
@@ -327,7 +405,10 @@ pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from:
     request.sent_from = Some(from.to_string());
     match action {
         Some(a) => HostAnswer::Directed(Box::new(a.direct(request))),
-        None => HostAnswer::refused(refusal::UNKNOWN_COMMAND, "this machine does not start work from a sentence yet. Upgrade gruntas on it"),
+        None => HostAnswer::refused(
+            refusal::UNKNOWN_COMMAND,
+            "this machine does not start work from a sentence yet. Upgrade gruntas on it",
+        ),
     }
 }
 
@@ -336,18 +417,26 @@ pub(crate) fn answer_at(action: Option<&dyn Action>, mut request: Request, from:
 /// machine's own (never `remote`, no signer: the socket is the person's
 /// own), or the held sessions on every machine for naming. Before the
 /// action is installed, why not.
-pub fn local(call: gruntas_client::direction::LocalCall) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+pub fn local(
+    call: gruntas_client::direction::LocalCall,
+) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
     use gruntas_client::direction::{LocalCall, LocalReply};
-    let not_yet = || ("needs_sync".to_string(), "This machine's daemon starts work from a sentence once sync is on and it has announced itself".to_string());
+    let not_yet = || {
+        ("needs_sync".to_string(), "This machine's daemon starts work from a sentence once sync is on and it has announced itself".to_string())
+    };
     match call {
         LocalCall::Direct { mut request } => {
             let action = installed().ok_or_else(not_yet)?;
             request.remote = false;
             request.sent_from = None;
             request.entrance = request.entrance.or_narrowest();
-            Ok(LocalReply::Decided { decision: Box::new(action.direct(*request)) })
+            Ok(LocalReply::Decided {
+                decision: Box::new(action.direct(*request)),
+            })
         }
-        LocalCall::Held => Ok(LocalReply::Held { held: held().ok_or_else(not_yet)?.list() }),
+        LocalCall::Held => Ok(LocalReply::Held {
+            held: held().ok_or_else(not_yet)?.list(),
+        }),
     }
 }
 
@@ -361,29 +450,62 @@ pub const LOCAL_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 /// waits on its turn (`wait`): that one is preceded by a quick call the
 /// daemon answers at once (`LocalCall::Held`), and only once it is
 /// answered does the entrance wait `wait` longer.
-pub fn call_local(socket: &std::path::Path, cwd: &str, version: &str, call: gruntas_client::direction::LocalCall, wait: Option<std::time::Duration>) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+pub fn call_local(
+    socket: &std::path::Path,
+    cwd: &str,
+    version: &str,
+    call: gruntas_client::direction::LocalCall,
+    wait: Option<std::time::Duration>,
+) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
     call_local_within(socket, cwd, version, call, wait, LOCAL_WAIT)
 }
 
 /// `call_local`, an older daemon found within `within`.
-fn call_local_within(socket: &std::path::Path, cwd: &str, version: &str, call: gruntas_client::direction::LocalCall, wait: Option<std::time::Duration>, within: std::time::Duration) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
-    use crate::protocol::{ClientFrame, ServerFrame, PROTOCOL_VERSION};
+fn call_local_within(
+    socket: &std::path::Path,
+    cwd: &str,
+    version: &str,
+    call: gruntas_client::direction::LocalCall,
+    wait: Option<std::time::Duration>,
+    within: std::time::Duration,
+) -> Result<gruntas_client::direction::LocalReply, (String, String)> {
+    use crate::protocol::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
     use std::io::{BufRead, BufReader, Write};
     let gone = |why: String| ("no_daemon".to_string(), why);
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| gone(format!("no gruntas daemon on {}: {e}", socket.display())))?;
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)
+        .map_err(|e| gone(format!("no gruntas daemon on {}: {e}", socket.display())))?;
     let _ = stream.set_read_timeout(Some(within));
     let _ = stream.set_write_timeout(Some(within));
-    let reading = stream.try_clone().map_err(|e| gone(format!("the daemon's socket could not be read: {e}")))?;
-    let hello = ClientFrame::Hello { protocol_version: PROTOCOL_VERSION, cwd: cwd.to_string(), gruntas_version: version.to_string(), answers_approvals: false, token: None, background: true };
+    let reading = stream
+        .try_clone()
+        .map_err(|e| gone(format!("the daemon's socket could not be read: {e}")))?;
+    let hello = ClientFrame::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        cwd: cwd.to_string(),
+        gruntas_version: version.to_string(),
+        answers_approvals: false,
+        token: None,
+        background: true,
+    };
     let mut out = serde_json::to_vec(&hello).expect("a frame serializes");
     out.push(b'\n');
     if wait.is_some() {
-        out.extend(serde_json::to_vec(&ClientFrame::Direction { id: 0, call: gruntas_client::direction::LocalCall::Held }).expect("a frame serializes"));
+        out.extend(
+            serde_json::to_vec(&ClientFrame::Direction {
+                id: 0,
+                call: gruntas_client::direction::LocalCall::Held,
+            })
+            .expect("a frame serializes"),
+        );
         out.push(b'\n');
     }
-    out.extend(serde_json::to_vec(&ClientFrame::Direction { id: 1, call }).expect("a frame serializes"));
+    out.extend(
+        serde_json::to_vec(&ClientFrame::Direction { id: 1, call }).expect("a frame serializes"),
+    );
     out.push(b'\n');
-    stream.write_all(&out).map_err(|e| gone(format!("the daemon did not take the sentence: {e}")))?;
+    stream
+        .write_all(&out)
+        .map_err(|e| gone(format!("the daemon did not take the sentence: {e}")))?;
     for line in BufReader::new(reading).lines() {
         let line = line.map_err(|e| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ("needs_updating".to_string(), "This machine's gruntas daemon did not answer: it may be older than starting work from a sentence".to_string()),
@@ -394,9 +516,20 @@ fn call_local_within(socket: &std::path::Path, cwd: &str, version: &str, call: g
             Ok(ServerFrame::Direction { id: 0, .. }) => {
                 let _ = stream.set_read_timeout(wait.map(|w| w + within));
             }
-            Ok(ServerFrame::Direction { id: 1, error: None, reply: Some(r) }) => return Ok(*r),
-            Ok(ServerFrame::Direction { id: 1, error, .. }) => return Err(error.map_or_else(|| ("host_failed".into(), "the daemon answered nothing".into()), |e| (e.code, e.message))),
-            Ok(ServerFrame::Refused { message, .. }) => return Err(gone(format!("the daemon refused the hello: {message}"))),
+            Ok(ServerFrame::Direction {
+                id: 1,
+                error: None,
+                reply: Some(r),
+            }) => return Ok(*r),
+            Ok(ServerFrame::Direction { id: 1, error, .. }) => {
+                return Err(error.map_or_else(
+                    || ("host_failed".into(), "the daemon answered nothing".into()),
+                    |e| (e.code, e.message),
+                ));
+            }
+            Ok(ServerFrame::Refused { message, .. }) => {
+                return Err(gone(format!("the daemon refused the hello: {message}")));
+            }
             _ => {}
         }
     }

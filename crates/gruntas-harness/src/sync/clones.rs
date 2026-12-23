@@ -47,20 +47,38 @@ pub struct Cloned {
 /// Where the store keeps the clone of `origin`.
 pub fn path(root: &Path, origin: &str) -> PathBuf {
     let digest = Sha256::digest(origin.as_bytes());
-    root.join(DIR).join(format!("{}.git", digest.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>()))
+    root.join(DIR).join(format!(
+        "{}.git",
+        digest
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ))
 }
 
 /// Every clone the store holds, by origin.
 pub fn list(root: &Path) -> Vec<Cloned> {
-    let Ok(entries) = std::fs::read_dir(root.join(DIR)) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(root.join(DIR)) else {
+        return Vec::new();
+    };
     let mut out: Vec<Cloned> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "git"))
         .filter_map(|p| {
-            let origin = std::fs::read_to_string(p.join(ORIGIN_FILE)).ok()?.trim().to_string();
-            let used = std::fs::metadata(p.join(ORIGIN_FILE)).and_then(|m| m.modified()).ok();
-            Some(Cloned { origin, path: p, used })
+            let origin = std::fs::read_to_string(p.join(ORIGIN_FILE))
+                .ok()?
+                .trim()
+                .to_string();
+            let used = std::fs::metadata(p.join(ORIGIN_FILE))
+                .and_then(|m| m.modified())
+                .ok();
+            Some(Cloned {
+                origin,
+                path: p,
+                used,
+            })
         })
         .collect();
     out.sort_by(|a, b| a.origin.cmp(&b.origin));
@@ -80,12 +98,23 @@ pub fn origins(root: &Path, max: usize) -> Vec<String> {
 /// `git`, or scp-like `host:path`), never a local path, `file://`, git's
 /// `ext::` transport or anything git could read as an option.
 pub fn clonable(url: &str) -> bool {
-    if url.is_empty() || url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains("::") {
+    if url.is_empty()
+        || url.starts_with('-')
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || url.contains("::")
+    {
         return false;
     }
     match url.split_once("://") {
-        Some((scheme, _)) => matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git"),
-        None => gruntas_client::presence::normalise_origin(url).is_some() && !url.starts_with('/') && !url.starts_with('.'),
+        Some((scheme, _)) => matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git"
+        ),
+        None => {
+            gruntas_client::presence::normalise_origin(url).is_some()
+                && !url.starts_with('/')
+                && !url.starts_with('.')
+        }
     }
 }
 
@@ -100,7 +129,9 @@ pub fn ensure(root: &Path, origin: &str, url: Option<&str>) -> Result<PathBuf, S
         && !clonable(u)
         && !local_for_test(u)
     {
-        return Err(format!("{u:?} is not a URL gruntas clones from: only a network remote is cloned on another machine"));
+        return Err(format!(
+            "{u:?} is not a URL gruntas clones from: only a network remote is cloned on another machine"
+        ));
     }
     ensure_from(root, origin, url)
 }
@@ -127,8 +158,14 @@ fn ensure_from(root: &Path, origin: &str, url: Option<&str>) -> Result<PathBuf, 
     let at = path(root, origin);
     let dir = at.parent().expect("under the store");
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(at.with_extension("lock")).map_err(|e| format!("lock the clone of {origin}: {e}"))?;
-    lock.lock().map_err(|e| format!("lock the clone of {origin}: {e}"))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(at.with_extension("lock"))
+        .map_err(|e| format!("lock the clone of {origin}: {e}"))?;
+    lock.lock()
+        .map_err(|e| format!("lock the clone of {origin}: {e}"))?;
     if at.join(ORIGIN_FILE).is_file() {
         if let Some(u) = url {
             // One made from the supervisor's history alone (FL22) gets its
@@ -147,12 +184,17 @@ fn ensure_from(root: &Path, origin: &str, url: Option<&str>) -> Result<PathBuf, 
     let tmp = at.with_extension(format!("tmp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let made = (|| {
-        git(dir, &["init", "--quiet", "--bare", "--template="], Some(&tmp))?;
+        git(
+            dir,
+            &["init", "--quiet", "--bare", "--template="],
+            Some(&tmp),
+        )?;
         if let Some(u) = url {
             git(&tmp, &["remote", "add", "origin", "--", u], None)?;
             fetch(&tmp).map_err(|e| format!("git could not clone {u}: {e}"))?;
         }
-        std::fs::write(tmp.join(ORIGIN_FILE), format!("{origin}\n")).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        std::fs::write(tmp.join(ORIGIN_FILE), format!("{origin}\n"))
+            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &at).map_err(|e| format!("move the clone into place: {e}"))
     })();
     if let Err(e) = made {
@@ -166,14 +208,39 @@ fn ensure_from(root: &Path, origin: &str, url: Option<&str>) -> Result<PathBuf, 
 /// at; git's own words when it fails.
 fn fetch(repo: &Path) -> Result<(), String> {
     let out = gruntas_api::git::command(repo)
-        .and_then(|mut c| c.env("GIT_TERMINAL_PROMPT", "0").args(["-c", if local_for_test("file://") { "protocol.file.allow=always" } else { "protocol.file.allow=never" }, "-c", "protocol.ext.allow=never", "fetch", "--quiet", "--tags", "origin"]).output())
+        .and_then(|mut c| {
+            c.env("GIT_TERMINAL_PROMPT", "0")
+                .args([
+                    "-c",
+                    if local_for_test("file://") {
+                        "protocol.file.allow=always"
+                    } else {
+                        "protocol.file.allow=never"
+                    },
+                    "-c",
+                    "protocol.ext.allow=never",
+                    "fetch",
+                    "--quiet",
+                    "--tags",
+                    "origin",
+                ])
+                .output()
+        })
         .map_err(|e| format!("git fetch: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&out.stderr);
-    let said: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    Err(if said.is_empty() { format!("git fetch exited with {}", out.status) } else { said.join(" ") })
+    let said: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    Err(if said.is_empty() {
+        format!("git fetch exited with {}", out.status)
+    } else {
+        said.join(" ")
+    })
 }
 
 fn git(dir: &Path, args: &[&str], at: Option<&Path>) -> Result<(), String> {
@@ -183,16 +250,37 @@ fn git(dir: &Path, args: &[&str], at: Option<&Path>) -> Result<(), String> {
         c.arg(p);
     }
     let out = c.output().map_err(|e| format!("git {}: {e}", args[0]))?;
-    if out.status.success() { Ok(()) } else { Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim())) }
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "git {}: {}",
+            args[0],
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
 }
 
 fn touch(at: &Path) {
-    let _ = std::fs::File::options().write(true).open(at.join(ORIGIN_FILE)).and_then(|f| f.set_modified(SystemTime::now()));
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(at.join(ORIGIN_FILE))
+        .and_then(|f| f.set_modified(SystemTime::now()));
 }
 
 /// The newest `KEEP_JOBS` job refs kept, the rest let go.
 fn keep_jobs(at: &Path) {
-    let Ok(out) = gruntas_api::git::query(at).and_then(|mut c| c.args(["for-each-ref", "--sort=-creatordate", "--format=%(refname)", super::handoff::JOB_REFS]).output()) else { return };
+    let Ok(out) = gruntas_api::git::query(at).and_then(|mut c| {
+        c.args([
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--format=%(refname)",
+            super::handoff::JOB_REFS,
+        ])
+        .output()
+    }) else {
+        return;
+    };
     for name in String::from_utf8_lossy(&out.stdout).lines().skip(KEEP_JOBS) {
         let _ = git(at, &["update-ref", "-d", name], None);
     }
@@ -201,14 +289,33 @@ fn keep_jobs(at: &Path) {
 /// The commits a clone has (FL22): the tips of its refs, newest first, at
 /// most `max`. What the supervisor leaves out of the history it sends.
 pub fn haves(repo: &Path, max: usize) -> Vec<String> {
-    let Ok(out) = gruntas_api::git::query(repo).and_then(|mut c| c.args(["for-each-ref", "--sort=-committerdate", "--format=%(objectname) %(objecttype)", "refs/remotes/", super::handoff::JOB_REFS]).output()) else { return Vec::new() };
+    let Ok(out) = gruntas_api::git::query(repo).and_then(|mut c| {
+        c.args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(objectname) %(objecttype)",
+            "refs/remotes/",
+            super::handoff::JOB_REFS,
+        ])
+        .output()
+    }) else {
+        return Vec::new();
+    };
     let mut seen = std::collections::HashSet::new();
-    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_suffix(" commit")).filter(|h| seen.insert(h.to_string())).take(max).map(str::to_string).collect()
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_suffix(" commit"))
+        .filter(|h| seen.insert(h.to_string()))
+        .take(max)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether `repo` is a clone in the store under `root`.
 pub fn is_clone(root: &Path, repo: &Path) -> bool {
-    let (Ok(r), Ok(dir)) = (repo.canonicalize(), root.join(DIR).canonicalize()) else { return false };
+    let (Ok(r), Ok(dir)) = (repo.canonicalize(), root.join(DIR).canonicalize()) else {
+        return false;
+    };
     r.parent() == Some(&dir)
 }
 
@@ -218,8 +325,12 @@ pub fn is_clone(root: &Path, repo: &Path) -> bool {
 pub fn prune(root: &Path, now: SystemTime) -> (Vec<PathBuf>, Vec<String>) {
     let (mut gone, mut failed) = (Vec::new(), Vec::new());
     for c in list(root) {
-        let old = c.used.and_then(|u| now.duration_since(u).ok()).is_some_and(|d| d >= Duration::from_secs(UNUSED_DAYS * 24 * 60 * 60));
-        let in_use = std::fs::read_dir(c.path.join("worktrees")).is_ok_and(|mut w| w.next().is_some());
+        let old = c
+            .used
+            .and_then(|u| now.duration_since(u).ok())
+            .is_some_and(|d| d >= Duration::from_secs(UNUSED_DAYS * 24 * 60 * 60));
+        let in_use =
+            std::fs::read_dir(c.path.join("worktrees")).is_ok_and(|mut w| w.next().is_some());
         if !old || in_use {
             continue;
         }
@@ -236,8 +347,24 @@ mod tests {
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -250,13 +377,32 @@ mod tests {
 
     #[test]
     fn fl21_only_a_network_remote_is_cloned() {
-        for ok in ["https://github.com/acme/app.git", "ssh://git@github.com/acme/app", "git@github.com:acme/app.git", "git://example.com/app"] {
+        for ok in [
+            "https://github.com/acme/app.git",
+            "ssh://git@github.com/acme/app",
+            "git@github.com:acme/app.git",
+            "git://example.com/app",
+        ] {
             assert!(clonable(ok), "{ok}");
         }
-        for bad in ["", "/home/ann/app", "./app", "file:///home/ann/app", "ext::sh -c touch% /tmp/x", "-uhack", "https://x/a b", "C:\\repo", "fd::1"] {
+        for bad in [
+            "",
+            "/home/ann/app",
+            "./app",
+            "file:///home/ann/app",
+            "ext::sh -c touch% /tmp/x",
+            "-uhack",
+            "https://x/a b",
+            "C:\\repo",
+            "fd::1",
+        ] {
             assert!(!clonable(bad), "{bad}");
         }
-        assert!(ensure(&scratch("bad"), "x", Some("file:///etc")).unwrap_err().contains("not a URL gruntas clones from"));
+        assert!(
+            ensure(&scratch("bad"), "x", Some("file:///etc"))
+                .unwrap_err()
+                .contains("not a URL gruntas clones from")
+        );
     }
 
     /// FL21: a machine without the repository clones it once, into the
@@ -274,22 +420,43 @@ mod tests {
         let url = format!("file://{}", upstream.display());
         let clone = ensure_from(&root, "github.com/acme/app", Some(&url)).unwrap();
         assert_eq!(clone, path(&root, "github.com/acme/app"));
-        assert!(clone.starts_with(root.join(DIR)) && is_clone(&root, &clone), "in gruntas's store, never the person's folders");
+        assert!(
+            clone.starts_with(root.join(DIR)) && is_clone(&root, &clone),
+            "in gruntas's store, never the person's folders"
+        );
         assert!(!clone.join("hooks").exists(), "no template, so no hook");
-        assert_eq!(run(&clone, &["rev-parse", "refs/remotes/origin/main"]), first);
+        assert_eq!(
+            run(&clone, &["rev-parse", "refs/remotes/origin/main"]),
+            first
+        );
         std::fs::write(clone.join("kept"), "").unwrap();
         run(&upstream, &["commit", "-q", "--allow-empty", "-m", "two"]);
         let second = run(&upstream, &["rev-parse", "HEAD"]);
         let again = ensure_from(&root, "github.com/acme/app", Some(&url)).unwrap();
         assert_eq!(again, clone, "the same clone");
         assert!(clone.join("kept").exists(), "not made again");
-        assert_eq!(run(&clone, &["rev-parse", "refs/remotes/origin/main"]), second, "fetched");
-        assert_eq!(list(&root), [Cloned { origin: "github.com/acme/app".into(), path: clone.clone(), used: list(&root)[0].used }]);
+        assert_eq!(
+            run(&clone, &["rev-parse", "refs/remotes/origin/main"]),
+            second,
+            "fetched"
+        );
+        assert_eq!(
+            list(&root),
+            [Cloned {
+                origin: "github.com/acme/app".into(),
+                path: clone.clone(),
+                used: list(&root)[0].used
+            }]
+        );
         assert_eq!(origins(&root, 64), ["github.com/acme/app"]);
         assert_eq!(haves(&clone, 64), std::slice::from_ref(&second));
         // Unused for long, with no worktree: pruned.
         let later = SystemTime::now() + Duration::from_secs((UNUSED_DAYS + 1) * 24 * 60 * 60);
-        assert_eq!(prune(&root, SystemTime::now()), (Vec::new(), Vec::new()), "used today");
+        assert_eq!(
+            prune(&root, SystemTime::now()),
+            (Vec::new(), Vec::new()),
+            "used today"
+        );
         assert_eq!(prune(&root, later).0, std::slice::from_ref(&clone));
         assert!(list(&root).is_empty());
     }
@@ -303,7 +470,12 @@ mod tests {
         let root = d.join("worktrees");
         let url = format!("file://{}", d.join("nowhere").display());
         let e = ensure_from(&root, "github.com/acme/gone", Some(&url)).unwrap_err();
-        assert!(e.starts_with(&format!("git could not clone {url}: ")) && e.to_lowercase().contains("does not appear to be a git repository"), "{e}");
+        assert!(
+            e.starts_with(&format!("git could not clone {url}: "))
+                && e.to_lowercase()
+                    .contains("does not appear to be a git repository"),
+            "{e}"
+        );
         assert!(list(&root).is_empty() && !path(&root, "github.com/acme/gone").exists());
         // With no origin: an empty clone, for the history to come later.
         let empty = ensure_from(&root, "local:abc", None).unwrap();

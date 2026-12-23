@@ -78,10 +78,12 @@ use super::auto::Config;
 use super::rings::{self, Ringer, Unsent};
 use crate::assistant::chat::{Context, Who};
 use crate::daemon::lists::Store;
-use gruntas_client::chat::{self, Act, AssistantFlag, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label};
+use gruntas_client::chat::{
+    self, Act, AssistantFlag, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label,
+};
+use gruntas_client::direction::RoutesChatsFlag;
 use gruntas_client::direction::hooks::HeldSession;
 use gruntas_client::direction::telegram::Counts;
-use gruntas_client::direction::RoutesChatsFlag;
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{DecideRequest, HostAnswer};
 use gruntas_client::lists::{self, Choice, Decision, DecisionState, Refusal};
@@ -119,7 +121,11 @@ pub struct Spoken {
 
 /// A button as a ring's content names it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "what",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Btn {
     /// One of a decision's options.
     Option { id: String, text: String },
@@ -132,12 +138,23 @@ pub enum Btn {
 /// The project's short name: the last part of its origin, as the label
 /// carries it.
 pub fn project_name(project: &str) -> Option<String> {
-    let last = project.rsplit('/').next().map(lists::clean).filter(|s| !s.is_empty())?;
+    let last = project
+        .rsplit('/')
+        .next()
+        .map(lists::clean)
+        .filter(|s| !s.is_empty())?;
     Some(cut(&last, chat::MAX_SHORT))
 }
 
 fn cut(s: &str, most: usize) -> String {
-    if s.chars().count() <= most { s.to_string() } else { s.chars().take(most - 1).chain(std::iter::once('…')).collect() }
+    if s.chars().count() <= most {
+        s.to_string()
+    } else {
+        s.chars()
+            .take(most - 1)
+            .chain(std::iter::once('…'))
+            .collect()
+    }
 }
 
 fn body(s: &str) -> String {
@@ -147,17 +164,32 @@ fn body(s: &str) -> String {
 /// Lines, each cleaned on its own, kept on lines of their own: a card reads
 /// as its question, its context and its note, not one run-on line.
 fn lines(ls: &[String]) -> String {
-    cut(&ls.iter().map(|l| lists::clean(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"), chat::MAX_BODY)
+    cut(
+        &ls.iter()
+            .map(|l| lists::clean(l))
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        chat::MAX_BODY,
+    )
 }
 
 fn label_of(d: &Decision) -> String {
-    d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ")
+    d.options
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What an answer says in words: an option's label, or the person's own.
 fn said(d: &Decision, choice: &Choice) -> String {
     match choice {
-        Choice::Option(id) => d.options.iter().find(|o| o.id == *id).map_or_else(|| id.clone(), |o| o.label.clone()),
+        Choice::Option(id) => d
+            .options
+            .iter()
+            .find(|o| o.id == *id)
+            .map_or_else(|| id.clone(), |o| o.label.clone()),
         Choice::Text(t) => t.clone(),
     }
 }
@@ -170,9 +202,16 @@ fn option_buttons(d: &Decision) -> Vec<Btn> {
     d.options
         .iter()
         .map(|o| {
-            let mark = if recommended == Some(o.id.as_str()) { RECOMMENDED } else { "" };
+            let mark = if recommended == Some(o.id.as_str()) {
+                RECOMMENDED
+            } else {
+                ""
+            };
             let room = chat::MAX_SHORT - mark.chars().count();
-            Btn::Option { id: o.id.clone(), text: format!("{}{mark}", cut(&lists::clean(&o.label), room)) }
+            Btn::Option {
+                id: o.id.clone(),
+                text: format!("{}{mark}", cut(&lists::clean(&o.label), room)),
+            }
         })
         .collect()
 }
@@ -200,24 +239,61 @@ pub fn decision(d: &Decision) -> Spoken {
     let call = super::questions::call_no(d).is_some();
     let buttons = match (d.reversible, call) {
         (true, _) => option_buttons(d),
-        (false, true) => vec![Btn::Deny, Btn::FaceId { text: "Allow with Face ID".into() }],
-        (false, false) => vec![Btn::FaceId { text: "Approve with Face ID".into() }],
+        (false, true) => vec![
+            Btn::Deny,
+            Btn::FaceId {
+                text: "Allow with Face ID".into(),
+            },
+        ],
+        (false, false) => vec![Btn::FaceId {
+            text: "Approve with Face ID".into(),
+        }],
     };
-    let mut card = vec![format!("**{}**", lists::clean(&d.question).replace("**", ""))];
+    let mut card = vec![format!(
+        "**{}**",
+        lists::clean(&d.question).replace("**", "")
+    )];
     card.extend(context_line(d).filter(|c| *c != lists::clean(&d.question)));
     if call {
         card.push("Allow takes Face ID; Deny is a tap.".into());
     } else if !d.reversible {
-        card.push(format!("Can't be undone, so it takes Face ID. Options: {}.", label_of(d)));
+        card.push(format!(
+            "Can't be undone, so it takes Face ID. Options: {}.",
+            label_of(d)
+        ));
     }
-    Spoken { project: project_name(&d.project), kind: "Decision".into(), text: lines(&card), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false }
+    Spoken {
+        project: project_name(&d.project),
+        kind: "Decision".into(),
+        text: lines(&card),
+        buttons,
+        item: Some(ChatItem::Decision {
+            decision: d.id.clone(),
+        }),
+        answer: false,
+    }
 }
 
 /// A rule's answer's ring: the answer, and the options to override it with.
 pub fn rule_answer(d: &Decision) -> Spoken {
-    let given = d.answer.as_ref().map_or_else(|| "an answer".to_string(), |a| said(d, &a.choice));
-    let text = body(&format!("Answered under your rule: {given}.\n{}", d.question));
-    Spoken { project: project_name(&d.project), kind: "Rule answer".into(), text, buttons: option_buttons(d), item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false }
+    let given = d
+        .answer
+        .as_ref()
+        .map_or_else(|| "an answer".to_string(), |a| said(d, &a.choice));
+    let text = body(&format!(
+        "Answered under your rule: {given}.\n{}",
+        d.question
+    ));
+    Spoken {
+        project: project_name(&d.project),
+        kind: "Rule answer".into(),
+        text,
+        buttons: option_buttons(d),
+        item: Some(ChatItem::Decision {
+            decision: d.id.clone(),
+        }),
+        answer: false,
+    }
 }
 
 /// A permission prompt's ring: the tool and its input; Deny, and Allow with
@@ -225,29 +301,62 @@ pub fn rule_answer(d: &Decision) -> Spoken {
 /// prompt is not deny-only.
 pub fn permission_prompt(d: &Decision, allow: bool) -> Option<Spoken> {
     let p = d.permission.as_deref()?;
-    let input = p.input.as_ref().map_or_else(|| "(input left out)".to_string(), |v| v.to_string());
+    let input = p
+        .input
+        .as_ref()
+        .map_or_else(|| "(input left out)".to_string(), |v| v.to_string());
     let mut buttons = vec![Btn::Deny];
     if allow && !p.deny_only {
-        buttons.push(Btn::FaceId { text: "Allow with Face ID".into() });
+        buttons.push(Btn::FaceId {
+            text: "Allow with Face ID".into(),
+        });
     }
-    Some(Spoken { project: project_name(&d.project), kind: "Permission".into(), text: body(&format!("{}: {input}", p.tool)), buttons, item: Some(ChatItem::Decision { decision: d.id.clone() }), answer: false })
+    Some(Spoken {
+        project: project_name(&d.project),
+        kind: "Permission".into(),
+        text: body(&format!("{}: {input}", p.tool)),
+        buttons,
+        item: Some(ChatItem::Decision {
+            decision: d.id.clone(),
+        }),
+        answer: false,
+    })
 }
 
 /// A message with no buttons and no item.
 pub fn plain(project: Option<String>, kind: &str, text: &str) -> Spoken {
-    Spoken { project, kind: kind.into(), text: text.to_string(), buttons: Vec::new(), item: None, answer: false }
+    Spoken {
+        project,
+        kind: kind.into(),
+        text: text.to_string(),
+        buttons: Vec::new(),
+        item: None,
+        answer: false,
+    }
 }
 
 /// What the machine's `Label` is for a ring's `Spoken`.
 pub fn label(machine: &str, s: &Spoken) -> Label {
-    Label { machine: machine.into(), project: s.project.clone(), session: None, kind: s.kind.clone() }
+    Label {
+        machine: machine.into(),
+        project: s.project.clone(),
+        session: None,
+        kind: s.kind.clone(),
+    }
 }
 
 /// The id of the `part`th message of the ring with `nonce`: derived, so a
 /// ring sent again after a failure names the messages it did the first time.
 pub fn message_id(nonce: &str, part: usize) -> String {
     let n = format!("{}{:04x}", &nonce[..28.min(nonce.len())], part % 0x10000);
-    format!("{}-{}-{}-{}-{}", &n[..8], &n[8..12], &n[12..16], &n[16..20], &n[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &n[..8],
+        &n[8..12],
+        &n[12..16],
+        &n[16..20],
+        &n[20..32]
+    )
 }
 
 /// The messages that say `s` for the ring `nonce` of `class`, as machine
@@ -255,7 +364,11 @@ pub fn message_id(nonce: &str, part: usize) -> String {
 /// item on the first.
 pub fn messages(machine: &str, class: Class, nonce: &str, s: &Spoken) -> Vec<ChatSend> {
     let parts = chat::split(&s.text);
-    let parts = if parts.is_empty() { vec!["(nothing to say)".to_string()] } else { parts };
+    let parts = if parts.is_empty() {
+        vec!["(nothing to say)".to_string()]
+    } else {
+        parts
+    };
     parts
         .into_iter()
         .enumerate()
@@ -265,15 +378,31 @@ pub fn messages(machine: &str, class: Class, nonce: &str, s: &Spoken) -> Vec<Cha
                 s.buttons
                     .iter()
                     .map(|b| match b {
-                        Btn::Option { id, text } => Button::Press { text: text.clone(), reference: chat::Press::Option(id.clone()).reference() },
-                        Btn::Deny => Button::Press { text: "Deny".into(), reference: chat::Press::Deny.reference() },
-                        Btn::FaceId { text } => Button::FaceId { text: text.clone(), nonce: nonce.to_string() },
+                        Btn::Option { id, text } => Button::Press {
+                            text: text.clone(),
+                            reference: chat::Press::Option(id.clone()).reference(),
+                        },
+                        Btn::Deny => Button::Press {
+                            text: "Deny".into(),
+                            reference: chat::Press::Deny.reference(),
+                        },
+                        Btn::FaceId { text } => Button::FaceId {
+                            text: text.clone(),
+                            nonce: nonce.to_string(),
+                        },
                     })
                     .collect()
             } else {
                 Vec::new()
             };
-            ChatSend::Message { id: message_id(nonce, i), label: Some(label(machine, s)), text, buttons, item: if first { s.item.clone() } else { None }, ring: (!s.answer).then_some(class) }
+            ChatSend::Message {
+                id: message_id(nonce, i),
+                label: Some(label(machine, s)),
+                text,
+                buttons,
+                item: if first { s.item.clone() } else { None },
+                ring: (!s.answer).then_some(class),
+            }
         })
         .collect()
 }
@@ -302,21 +431,39 @@ pub enum Handled {
 
 /// `update` taken at `now`, answers sent through `to`.
 pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timestamp) -> Handled {
-    let Ok(act) = update.check().and_then(|()| update.act()) else { return Handled::Done };
+    let Ok(act) = update.check().and_then(|()| update.act()) else {
+        return Handled::Done;
+    };
     let (decision, choice) = match &act.act {
         Act::Answer { decision, choice } => (decision.as_str(), Some(choice.clone())),
         Act::Deny { decision } => (decision.as_str(), None),
         _ => return Handled::Later,
     };
-    let Ok(store) = Store::read(m.dir, now) else { return Handled::Later };
+    let Ok(store) = Store::read(m.dir, now) else {
+        return Handled::Later;
+    };
     let say = |text: String, buttons: Vec<Button>, project: Option<String>| -> Handled {
-        let msg = ChatSend::Message { id: message_id(&gruntas_client::ring::nonce(), 0), label: Some(Label { machine: m.name.into(), project, session: None, kind: "Decision".into() }), text, buttons, item: None, ring: None };
+        let msg = ChatSend::Message {
+            id: message_id(&gruntas_client::ring::nonce(), 0),
+            label: Some(Label {
+                machine: m.name.into(),
+                project,
+                session: None,
+                kind: "Decision".into(),
+            }),
+            text,
+            buttons,
+            item: None,
+            ring: None,
+        };
         match to.chat(&msg) {
             Ok(()) | Err(Unsent::Final(_)) => Handled::Done,
             Err(_) => Handled::Later,
         }
     };
-    let Some(d) = store.decision(decision) else { return say("This is no longer open.".into(), Vec::new(), None) };
+    let Some(d) = store.decision(decision) else {
+        return say("This is no longer open.".into(), Vec::new(), None);
+    };
     let project = project_name(&d.project);
     let choice = match choice {
         Some(c) => c,
@@ -324,29 +471,73 @@ pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timest
         // A held call's Deny is its No (R-DIR-14).
         None => match super::questions::call_no(d) {
             Some(no) => no,
-            None => return say("That isn't a permission prompt.".into(), Vec::new(), project),
+            None => {
+                return say(
+                    "That isn't a permission prompt.".into(),
+                    Vec::new(),
+                    project,
+                );
+            }
         },
     };
     if let Err(refusal) = act.admit(super::remote::level(m.sessions), m.name, d.reversible) {
         let faceid = match refusal {
-            ChatRefusal::NeedsFaceId => rings::rung_for(m.dir, &d.id).into_iter().next().map(|r| Button::FaceId { text: "Approve with Face ID".into(), nonce: r.nonce }).into_iter().collect(),
+            ChatRefusal::NeedsFaceId => rings::rung_for(m.dir, &d.id)
+                .into_iter()
+                .next()
+                .map(|r| Button::FaceId {
+                    text: "Approve with Face ID".into(),
+                    nonce: r.nonce,
+                })
+                .into_iter()
+                .collect(),
             ChatRefusal::RemoteTooLow { .. } => Vec::new(),
         };
         return say(refusal.to_string(), faceid, project);
     }
     // The answer is the person's, by the chat: the message's id is in
     // host.log, as the answer's `via` has no room for it (D25).
-    let request = DecideRequest { decision: d.id.clone(), choice: choice.clone(), origin: chat::ChatAct::origin(), approval: None };
+    let request = DecideRequest {
+        decision: d.id.clone(),
+        choice: choice.clone(),
+        origin: chat::ChatAct::origin(),
+        approval: None,
+    };
     let user = m.user;
-    eprintln!("gruntas: chat message {} answered decision {} on this machine", act.message, d.id);
-    match super::lists::answer_with(m.dir, m.sessions, user, &m.device.to_string(), &request, now, None, |_| Ok(())) {
+    eprintln!(
+        "gruntas: chat message {} answered decision {} on this machine",
+        act.message, d.id
+    );
+    match super::lists::answer_with(
+        m.dir,
+        m.sessions,
+        user,
+        &m.device.to_string(),
+        &request,
+        now,
+        None,
+        |_| Ok(()),
+    ) {
         Ok(Ok(done)) => {
             let words = chat::answered(&said(&done, &choice));
             let rung = rings::rung_for(m.dir, &done.id);
-            let _ = rings::withdraw(m.dir, &rung.iter().map(|r| r.nonce.clone()).collect::<Vec<_>>());
+            let _ = rings::withdraw(
+                m.dir,
+                &rung.iter().map(|r| r.nonce.clone()).collect::<Vec<_>>(),
+            );
             for r in rung {
                 let Some(said) = r.said else { continue };
-                let edit = ChatSend::Edit { of: message_id(&r.nonce, 0), label: Some(Label { machine: m.name.into(), project: said.project, session: None, kind: said.kind }), text: words.clone(), buttons: Vec::new() };
+                let edit = ChatSend::Edit {
+                    of: message_id(&r.nonce, 0),
+                    label: Some(Label {
+                        machine: m.name.into(),
+                        project: said.project,
+                        session: None,
+                        kind: said.kind,
+                    }),
+                    text: words.clone(),
+                    buttons: Vec::new(),
+                };
                 // Best effort: a ring never sent (it went content-free, or
                 // was withdrawn above) has no message to edit, and one the
                 // registry could not take just now keeps its buttons; a tap
@@ -355,14 +546,21 @@ pub fn handle(m: &Machine<'_>, update: &ChatUpdate, to: &dyn Ringer, now: Timest
             }
             Handled::Done
         }
-        Ok(Err(Refusal::AlreadyAnswered { .. })) => say("This was already answered.".into(), Vec::new(), project),
-        Ok(Err(Refusal::UnknownDecision(_))) => say("This is no longer open.".into(), Vec::new(), project),
-        Ok(Err(r)) if d.state != DecisionState::Open => say(format!("This was already answered. ({r})"), Vec::new(), project),
+        Ok(Err(Refusal::AlreadyAnswered { .. })) => {
+            say("This was already answered.".into(), Vec::new(), project)
+        }
+        Ok(Err(Refusal::UnknownDecision(_))) => {
+            say("This is no longer open.".into(), Vec::new(), project)
+        }
+        Ok(Err(r)) if d.state != DecisionState::Open => say(
+            format!("This was already answered. ({r})"),
+            Vec::new(),
+            project,
+        ),
         Ok(Err(r)) => say(r.to_string(), Vec::new(), project),
         Err(_) => Handled::Later,
     }
 }
-
 
 /// How often a pass looks for the person's updates while the chat is in use.
 pub const TICK: Duration = Duration::from_secs(2);
@@ -454,7 +652,10 @@ pub trait Host: Sync {
     /// The action (Direction D1), handed a chat's request. `Unplaced` from
     /// a host with no action installed: the text is the assistant's, as
     /// before the action.
-    fn direct(&self, _request: gruntas_client::direction::Request) -> gruntas_client::direction::Decision {
+    fn direct(
+        &self,
+        _request: gruntas_client::direction::Request,
+    ) -> gruntas_client::direction::Decision {
         gruntas_client::direction::Decision::Unplaced
     }
     /// The assistant's machine, by its name, when it is known: what
@@ -511,11 +712,27 @@ impl Desk {
 
     /// For the daemon whose directory is `dir`, taking only what `takes` says.
     pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
-        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default(), routeless: None }
+        Desk {
+            dir,
+            takes,
+            tz: jiff::tz::TimeZone::system(),
+            typing_every: TYPING_EVERY,
+            working_after: WORKING_AFTER,
+            last: None,
+            failures: 0,
+            said: None,
+            waiting: Default::default(),
+            routeless: None,
+        }
     }
 
     /// With other times than the spec's, and the day told in `tz`: for tests.
-    pub fn paced(mut self, tz: jiff::tz::TimeZone, typing_every: Duration, working_after: Duration) -> Desk {
+    pub fn paced(
+        mut self,
+        tz: jiff::tz::TimeZone,
+        typing_every: Duration,
+        working_after: Duration,
+    ) -> Desk {
         (self.tz, self.typing_every, self.working_after) = (tz, typing_every, working_after);
         self
     }
@@ -532,7 +749,9 @@ impl Desk {
     /// later (`wait`).
     pub fn pass(&mut self, link: &dyn Link, host: &dyn Host, now: Timestamp) {
         let started = Instant::now();
-        let at = |now: Timestamp| now + jiff::SignedDuration::try_from(started.elapsed()).unwrap_or_default();
+        let at = |now: Timestamp| {
+            now + jiff::SignedDuration::try_from(started.elapsed()).unwrap_or_default()
+        };
         let on = self.takes != Takes::Items && host.designated();
         // The machine enforces its own setting (D16), whatever the registry
         // hands it.
@@ -546,9 +765,14 @@ impl Desk {
             Err(e) => {
                 self.failures = self.failures.saturating_add(1);
                 // A registry without the chat's routes is not worth a line.
-                let routeless = matches!(e.as_str(), "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501");
+                let routeless = matches!(
+                    e.as_str(),
+                    "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501"
+                );
                 if self.said.replace(e.clone()).as_ref() != Some(&e) && !routeless {
-                    eprintln!("gruntas: this machine could not read your chat: {e}; it tries again shortly");
+                    eprintln!(
+                        "gruntas: this machine could not read your chat: {e}; it tries again shortly"
+                    );
                 }
                 let _ = self.flush(link, now);
                 return;
@@ -588,9 +812,27 @@ impl Desk {
                 // nothing: never acted on, and dropped.
                 Err(_) => Handled::Done,
                 Ok(chat) => match &chat.act {
-                    Act::Ask { .. } if self.takes == Takes::Items || !(on || routing) || (!on && (self.waiting.contains(&u.id) || super::chat_route::waits(&self.dir, &u.id, now))) => Handled::Later,
+                    Act::Ask { .. }
+                        if self.takes == Takes::Items
+                            || !(on || routing)
+                            || (!on
+                                && (self.waiting.contains(&u.id)
+                                    || super::chat_route::waits(&self.dir, &u.id, now))) =>
+                    {
+                        Handled::Later
+                    }
                     Act::Ask { text, quoted } => {
-                        took |= self.free_text(link, host, &mut taken, &u.id, &chat, text, quoted.as_deref(), on, now);
+                        took |= self.free_text(
+                            link,
+                            host,
+                            &mut taken,
+                            &u.id,
+                            &chat,
+                            text,
+                            quoted.as_deref(),
+                            on,
+                            now,
+                        );
                         continue;
                     }
                     _ if self.takes == Takes::Gruntas => Handled::Later,
@@ -621,7 +863,18 @@ impl Desk {
     /// handed to the action first, and only what it leaves unplaced the
     /// assistant's (D5, D16). Whether it was taken.
     #[allow(clippy::too_many_arguments)]
-    fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, id: &str, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, now: Timestamp) -> bool {
+    fn free_text(
+        &mut self,
+        link: &dyn Link,
+        host: &dyn Host,
+        taken: &mut Taken,
+        id: &str,
+        chat: &chat::ChatAct,
+        text: &str,
+        quoted: Option<&str>,
+        on: bool,
+        now: Timestamp,
+    ) -> bool {
         // At most once: a run a restart cut short is not
         // started again; the person can ask again.
         taken.add(&self.dir, id, now);
@@ -630,7 +883,14 @@ impl Desk {
         // why here; on it, the assistant's path does.
         let unplaced = match chat.admit(host.remote(), &host.name(), true) {
             Err(refusal) if !on => {
-                let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
+                let said = ChatSend::Message {
+                    id: uuid(),
+                    label: None,
+                    text: refusal.to_string(),
+                    buttons: Vec::new(),
+                    item: None,
+                    ring: None,
+                };
                 let _ = super::follow::say(&self.dir, said, now);
                 let _ = link.ack(id);
                 return true;
@@ -638,7 +898,10 @@ impl Desk {
             Err(_) => true,
             // An error once the action was handed the
             // text is not unplaced: it may have acted.
-            Ok(()) => super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).unwrap_or(false),
+            Ok(()) => {
+                super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now)
+                    .unwrap_or(false)
+            }
         };
         // Off the assistant's machine, unplaced text stays
         // with the registry, which hands it to the assistant's
@@ -648,7 +911,8 @@ impl Desk {
             taken.remove(&self.dir, id, now);
             let _ = super::chat_route::wait(&self.dir, id, now);
             if self.waiting.insert(id.to_string()) {
-                let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
+                let _ =
+                    super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
             }
             return false;
         }
@@ -664,17 +928,38 @@ impl Desk {
     /// and to whether it routes chats, then taken by the line
     /// (`chat_route::press`).
     fn on_line(&self, host: &dyn Host, u: &ChatUpdate, now: Timestamp) -> Handled {
-        let asked = chat::ChatAct { message: u.message(), act: Act::Ask { text: String::new(), quoted: None } };
+        let asked = chat::ChatAct {
+            message: u.message(),
+            act: Act::Ask {
+                text: String::new(),
+                quoted: None,
+            },
+        };
         if let Err(refusal) = asked.admit(host.remote(), &host.name(), true) {
-            let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
-            return if super::follow::say(&self.dir, said, now).is_ok() { Handled::Done } else { Handled::Later };
+            let said = ChatSend::Message {
+                id: uuid(),
+                label: None,
+                text: refusal.to_string(),
+                buttons: Vec::new(),
+                item: None,
+                ring: None,
+            };
+            return if super::follow::say(&self.dir, said, now).is_ok() {
+                Handled::Done
+            } else {
+                Handled::Later
+            };
         }
         // Enforced here whatever the registry hands it, on either desk
         // (D16): a machine that no longer routes chats takes only what
         // reduces, unless it is the assistant's (asked second: on the
         // items' desk it reads the record).
         let routes = host.routes_chats() || host.designated();
-        if super::chat_route::press(&self.dir, u, &|r| host.direct(r), routes, now) { Handled::Done } else { Handled::Later }
+        if super::chat_route::press(&self.dir, u, &|r| host.direct(r), routes, now) {
+            Handled::Done
+        } else {
+            Handled::Later
+        }
     }
 
     /// Whether this machine routes chats, told the registry when it differs
@@ -682,17 +967,32 @@ impl Desk {
     /// A registry with no such route (before U12) is asked again no more
     /// than every `ROUTES_AGAIN`.
     fn routes_flag(&mut self, link: &dyn Link, host: &dyn Host, routes: bool) {
-        let told: Option<bool> = std::fs::read(self.dir.join(ROUTES_FLAG)).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        if told == Some(routes) || (told.is_none() && !routes) || self.routeless.is_some_and(|t| t.elapsed() < ROUTES_AGAIN) {
+        let told: Option<bool> = std::fs::read(self.dir.join(ROUTES_FLAG))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if told == Some(routes)
+            || (told.is_none() && !routes)
+            || self.routeless.is_some_and(|t| t.elapsed() < ROUTES_AGAIN)
+        {
             return;
         }
-        let Some(account) = host.account() else { return };
+        let Some(account) = host.account() else {
+            return;
+        };
         match link.routes(&RoutesChatsFlag { account, routes }) {
             Ok(()) => {
                 self.routeless = None;
-                let _ = serde_json::to_vec(&routes).map(|b| crate::daemon::registry::write_private(&self.dir, ROUTES_FLAG, &b));
+                let _ = serde_json::to_vec(&routes)
+                    .map(|b| crate::daemon::registry::write_private(&self.dir, ROUTES_FLAG, &b));
             }
-            Err(e) if matches!(e.as_str(), "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501") => self.routeless = Some(Instant::now()),
+            Err(e)
+                if matches!(
+                    e.as_str(),
+                    "no_such_endpoint" | "not_found" | "http_404" | "http_405" | "http_501"
+                ) =>
+            {
+                self.routeless = Some(Instant::now())
+            }
             Err(_) => {}
         }
     }
@@ -702,9 +1002,15 @@ impl Desk {
     /// registry can't be read.
     pub fn wait(&self) -> Duration {
         if self.failures > 0 {
-            return TICK.saturating_mul(1 << self.failures.min(5)).min(BACKOFF_MOST);
+            return TICK
+                .saturating_mul(1 << self.failures.min(5))
+                .min(BACKOFF_MOST);
         }
-        if self.last.is_some_and(|t| t.elapsed() < QUIET_AFTER) { TICK } else { IDLE }
+        if self.last.is_some_and(|t| t.elapsed() < QUIET_AFTER) {
+            TICK
+        } else {
+            IDLE
+        }
     }
 
     /// What waits to be said (`follow::say`), sent in order through `link`.
@@ -715,25 +1021,58 @@ impl Desk {
     /// `announced` kept in `chat-flag.json`: the flag sent when it differs
     /// from what the registry was last told, once it was sent.
     fn flag(&self, link: &dyn Link, host: &dyn Host, on: bool) {
-        let told: Option<bool> = std::fs::read(self.dir.join(FLAG)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let told: Option<bool> = std::fs::read(self.dir.join(FLAG))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
         // Never announced and not designated: nothing to withdraw.
         if told.unwrap_or(false) == on {
             return;
         }
-        let Some(account) = host.account() else { return };
+        let Some(account) = host.account() else {
+            return;
+        };
         if link.flag(&AssistantFlag { account, runs: on }).is_ok() {
-            let _ = serde_json::to_vec(&on).map(|b| crate::daemon::registry::write_private(&self.dir, FLAG, &b));
+            let _ = serde_json::to_vec(&on)
+                .map(|b| crate::daemon::registry::write_private(&self.dir, FLAG, &b));
         }
     }
 
-    fn answer(&self, link: &dyn Link, host: &dyn Host, now: Timestamp, text: &str, quoted: Option<&str>, chat: &gruntas_client::chat::ChatAct) {
+    fn answer(
+        &self,
+        link: &dyn Link,
+        host: &dyn Host,
+        now: Timestamp,
+        text: &str,
+        quoted: Option<&str>,
+        chat: &gruntas_client::chat::ChatAct,
+    ) {
         let name = host.name();
         // Kept and sent in order, through a registry that is down too.
         let say = |text: &str| {
             let parts = chat::split(text);
-            for part in if parts.is_empty() { vec!["(empty)".to_string()] } else { parts } {
-                let label = Label { machine: name.clone(), project: None, session: None, kind: "Gruntas".into() };
-                let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: Some(label), text: part, buttons: Vec::new(), item: None, ring: None }, now);
+            for part in if parts.is_empty() {
+                vec!["(empty)".to_string()]
+            } else {
+                parts
+            } {
+                let label = Label {
+                    machine: name.clone(),
+                    project: None,
+                    session: None,
+                    kind: "Gruntas".into(),
+                };
+                let _ = super::follow::say(
+                    &self.dir,
+                    ChatSend::Message {
+                        id: uuid(),
+                        label: Some(label),
+                        text: part,
+                        buttons: Vec::new(),
+                        item: None,
+                        ring: None,
+                    },
+                    now,
+                );
             }
             let _ = self.flush(link, now);
         };
@@ -750,7 +1089,9 @@ impl Desk {
         let ctx = Context::open(&self.dir);
         let request = ctx.request(now, text, quoted);
         let _ = link.send(&ChatSend::Typing);
-        let take = || crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string());
+        let take = || {
+            crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string())
+        };
         let started = Instant::now();
         let message = chat.message;
         let reply = std::thread::scope(|s| {
@@ -760,13 +1101,25 @@ impl Desk {
                 // thread, in a build that unwinds (tests, dev builds). A
                 // release build aborts on a panic (`panic = "abort"`): the
                 // daemon ends, and its supervisor starts it again.
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request, message, &take)));
-                let _ = tx.send(r.unwrap_or_else(|_| HostAnswer::refused("host_failed", "Gruntas's run failed")));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    host.ask(&request, message, &take)
+                }));
+                let _ = tx.send(r.unwrap_or_else(|_| {
+                    HostAnswer::refused("host_failed", "Gruntas's run failed")
+                }));
             });
             let mut working = false;
             loop {
                 // Wake for "Working on it…" on time, not at the next typing tick.
-                let wait = if working { self.typing_every } else { self.typing_every.min(self.working_after.saturating_sub(started.elapsed()).max(Duration::from_millis(1))) };
+                let wait = if working {
+                    self.typing_every
+                } else {
+                    self.typing_every.min(
+                        self.working_after
+                            .saturating_sub(started.elapsed())
+                            .max(Duration::from_millis(1)),
+                    )
+                };
                 match rx.recv_timeout(wait) {
                     Ok(r) => break r,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -776,7 +1129,12 @@ impl Desk {
                         }
                         let _ = link.send(&ChatSend::Typing);
                     }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break HostAnswer::refused("host_failed", "Gruntas's run stopped without an answer"),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        break HostAnswer::refused(
+                            "host_failed",
+                            "Gruntas's run stopped without an answer",
+                        );
+                    }
                 }
             }
         });
@@ -810,8 +1168,14 @@ struct Taken {
 impl Taken {
     /// As kept, less those older than `TAKEN_KEPT`; none when unreadable.
     fn load(dir: &Path, now: Timestamp) -> Taken {
-        let mut t: Taken = std::fs::read(dir.join(TAKEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        t.taken.retain(|(_, at)| at.parse::<Timestamp>().is_ok_and(|at| now < at + TAKEN_KEPT));
+        let mut t: Taken = std::fs::read(dir.join(TAKEN))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        t.taken.retain(|(_, at)| {
+            at.parse::<Timestamp>()
+                .is_ok_and(|at| now < at + TAKEN_KEPT)
+        });
         t
     }
 
@@ -847,7 +1211,14 @@ impl Taken {
 
 fn uuid() -> String {
     let h = gruntas_client::e2e::hex(&gruntas_client::e2e::random::<16>());
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// The registry's chat on this daemon's own API key (`gruntas_api`'s
@@ -855,7 +1226,10 @@ fn uuid() -> String {
 /// without sync.
 pub(crate) fn link(c: &std::sync::Arc<Config>) -> Option<Box<dyn Link + Send>> {
     c.announce.as_ref()?;
-    Some(Box::new(Registry { c: c.clone(), api: std::sync::Mutex::new(None) }))
+    Some(Box::new(Registry {
+        c: c.clone(),
+        api: std::sync::Mutex::new(None),
+    }))
 }
 
 /// The registry, through the client this daemon's keys build: built once
@@ -877,7 +1251,11 @@ impl Registry {
         {
             return Ok(api.clone());
         }
-        let o = self.c.announce.as_ref().ok_or("sync is not set up on this machine")?;
+        let o = self
+            .c
+            .announce
+            .as_ref()
+            .ok_or("sync is not set up on this machine")?;
         let a = (o.keys)(false).map_err(|r| r.code)?;
         *held = Some((Instant::now(), a.api.clone()));
         Ok(a.api)
@@ -905,7 +1283,11 @@ impl Link for Registry {
                 // One that doesn't read as an update is never acted on:
                 // dropped, when its id is one the registry names one by.
                 Err(_) => {
-                    if let Some(id) = v.get("id").and_then(|i| i.as_str()).filter(|id| gruntas_client::host_command::session_id_shaped(id)) {
+                    if let Some(id) = v
+                        .get("id")
+                        .and_then(|i| i.as_str())
+                        .filter(|id| gruntas_client::host_command::session_id_shaped(id))
+                    {
                         let _ = api.chat_ack(id);
                     }
                     None
@@ -923,13 +1305,18 @@ impl Link for Registry {
         let api = self.api().map_err(Unsent::Later)?;
         self.kept(api.chat_send(send)).map_err(|e| {
             let words = format!("{} ({})", super::announce::words(&e), e.code());
-            if matches!(e.status, 400 | 413 | 422) { Unsent::Final(words) } else { Unsent::Later(words) }
+            if matches!(e.status, 400 | 413 | 422) {
+                Unsent::Final(words)
+            } else {
+                Unsent::Later(words)
+            }
         })
     }
 
     fn flag(&self, flag: &AssistantFlag) -> Result<(), String> {
         let api = self.api()?;
-        self.kept(api.put_assistant_flag(flag)).map_err(|e| e.code())
+        self.kept(api.put_assistant_flag(flag))
+            .map_err(|e| e.code())
     }
 
     fn routes(&self, flag: &RoutesChatsFlag) -> Result<(), String> {
@@ -945,33 +1332,43 @@ const FIRST: Duration = Duration::from_secs(2);
 /// The chat's two threads, beside the assistant's, ending when `stop` is
 /// set: one desk for the items, one for Gruntas (`Takes`), each one pass,
 /// then the pass's `wait`.
-pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+pub(crate) fn spawn(
+    c: std::sync::Arc<Config>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     use std::sync::atomic::Ordering;
-    let Some(dir) = c.socket.parent().map(PathBuf::from) else { return };
-    for (takes, name) in [(Takes::Items, "chat-items"), (Takes::Gruntas, "chat-gruntas")] {
+    let Some(dir) = c.socket.parent().map(PathBuf::from) else {
+        return;
+    };
+    for (takes, name) in [
+        (Takes::Items, "chat-items"),
+        (Takes::Gruntas, "chat-gruntas"),
+    ] {
         let Some(link) = link(&c) else { return };
         let (c, stop, dir) = (c.clone(), stop.clone(), dir.clone());
-        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
-            // The publisher's first refresh first, as the assistant's thread
-            // waits for it: it decides whether this host announces itself at
-            // all, and a removed device ends it, and these with it, before
-            // either asks for its keys (R-HOST-3).
-            let until = Instant::now() + FIRST;
-            while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let mut desk = Desk::taking(dir, takes);
-            let mut person = None;
-            while !stop.load(Ordering::SeqCst) {
-                if let Some(host) = Live::new(&c, &mut person, takes == Takes::Gruntas) {
-                    desk.pass(link.as_ref(), &host, Timestamp::now());
-                }
-                let until = Instant::now() + desk.wait();
+        let _ = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                // The publisher's first refresh first, as the assistant's thread
+                // waits for it: it decides whether this host announces itself at
+                // all, and a removed device ends it, and these with it, before
+                // either asks for its keys (R-HOST-3).
+                let until = Instant::now() + FIRST;
                 while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_millis(250));
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-            }
-        });
+                let mut desk = Desk::taking(dir, takes);
+                let mut person = None;
+                while !stop.load(Ordering::SeqCst) {
+                    if let Some(host) = Live::new(&c, &mut person, takes == Takes::Gruntas) {
+                        desk.pass(link.as_ref(), &host, Timestamp::now());
+                    }
+                    let until = Instant::now() + desk.wait();
+                    while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+            });
     }
 }
 
@@ -999,7 +1396,11 @@ impl<'a> Live<'a> {
     /// items' desk, it is read when asked (`Host::designated`): the
     /// assistant's machine takes its own route lines whether or not it
     /// routes chats for others (D16).
-    fn new(c: &'a Config, person: &mut Option<(DeviceId, String)>, judged: bool) -> Option<Live<'a>> {
+    fn new(
+        c: &'a Config,
+        person: &mut Option<(DeviceId, String)>,
+        judged: bool,
+    ) -> Option<Live<'a>> {
         let a = (c.announce.as_ref()?.keys)(false).ok()?;
         let account = match person {
             Some((d, p)) if *d == a.device => p.clone(),
@@ -1012,19 +1413,33 @@ impl<'a> Live<'a> {
         let designated = std::sync::OnceLock::new();
         let assistant = if judged {
             let (record, me, _) = super::assistant::followed(c).ok()?;
-            let _ = designated.set(super::assistant::designated(&record, &me, Timestamp::now()).is_ok());
-            record.current().map(|d| super::assistant::shown_name(&a.chain, &d.device))
+            let _ = designated
+                .set(super::assistant::designated(&record, &me, Timestamp::now()).is_ok());
+            record
+                .current()
+                .map(|d| super::assistant::shown_name(&a.chain, &d.device))
         } else {
             None
         };
         let name = super::assistant::shown_name(&a.chain, &a.device.to_string());
-        Some(Live { c, designated, assistant, name, account, device: a.device })
+        Some(Live {
+            c,
+            designated,
+            assistant,
+            name,
+            account,
+            device: a.device,
+        })
     }
 }
 
 impl Host for Live<'_> {
     fn designated(&self) -> bool {
-        *self.designated.get_or_init(|| super::assistant::followed(self.c).is_ok_and(|(record, me, _)| super::assistant::designated(&record, &me, Timestamp::now()).is_ok()))
+        *self.designated.get_or_init(|| {
+            super::assistant::followed(self.c).is_ok_and(|(record, me, _)| {
+                super::assistant::designated(&record, &me, Timestamp::now()).is_ok()
+            })
+        })
     }
     fn name(&self) -> String {
         self.name.clone()
@@ -1049,8 +1464,13 @@ impl Host for Live<'_> {
 
     /// The installed action (`direction::installed`): none until U11, and
     /// the text is the assistant's, as before.
-    fn direct(&self, request: gruntas_client::direction::Request) -> gruntas_client::direction::Decision {
-        super::direction::installed().map_or(gruntas_client::direction::Decision::Unplaced, |a| a.direct(request))
+    fn direct(
+        &self,
+        request: gruntas_client::direction::Request,
+    ) -> gruntas_client::direction::Decision {
+        super::direction::installed().map_or(gruntas_client::direction::Decision::Unplaced, |a| {
+            a.direct(request)
+        })
     }
 
     fn assistant_machine(&self) -> Option<String> {
@@ -1067,22 +1487,49 @@ impl Host for Live<'_> {
     /// session to `follow::reply` (TC04), a Stop to `interrupt`; what they
     /// say goes through the chat's outbox.
     fn item(&self, update: &ChatUpdate, now: Timestamp) -> Handled {
-        let Some(dir) = self.c.socket.parent() else { return Handled::Later };
-        let Ok(act) = update.act() else { return Handled::Done };
+        let Some(dir) = self.c.socket.parent() else {
+            return Handled::Later;
+        };
+        let Ok(act) = update.act() else {
+            return Handled::Done;
+        };
         match &act.act {
             Act::Answer { .. } | Act::Deny { .. } => {
-                let m = Machine { dir, sessions: &self.c.sessions, name: &self.name, user: &self.account, device: &self.device };
+                let m = Machine {
+                    dir,
+                    sessions: &self.c.sessions,
+                    name: &self.name,
+                    user: &self.account,
+                    device: &self.device,
+                };
                 handle(&m, update, &Outboxed { dir, now }, now)
             }
             Act::Message { session, .. } => {
                 let tasks = super::boards::board(dir, &self.device).tasks;
-                let m = super::follow::Machine { name: &self.name, remote: self.remote(), tasks: &tasks };
-                match super::follow::reply(dir, &m, update, &|s| super::god::deliver(self.c, session, s), now) {
+                let m = super::follow::Machine {
+                    name: &self.name,
+                    remote: self.remote(),
+                    tasks: &tasks,
+                };
+                match super::follow::reply(
+                    dir,
+                    &m,
+                    update,
+                    &|s| super::god::deliver(self.c, session, s),
+                    now,
+                ) {
                     Ok(_) => Handled::Done,
                     Err(_) => Handled::Later,
                 }
             }
-            Act::Interrupt { .. } => interrupt(dir, &self.name, self.remote(), update, &|session, s| super::god::deliver(self.c, session, s), now),
+            Act::Interrupt { .. } => interrupt(
+                dir,
+                &self.name,
+                self.remote(),
+                update,
+                &|session, s| super::god::deliver(self.c, session, s),
+                now,
+            ),
             Act::Ask { .. } => Handled::Later,
         }
     }
@@ -1092,23 +1539,58 @@ impl Host for Live<'_> {
 /// `remote`: the session's running turn stopped as the person's act, `via:
 /// telegram`, by `deliver` (`god::deliver`); a refusal said in one line,
 /// through the chat's outbox in `dir`. Anything but a Stop is not this.
-pub fn interrupt(dir: &Path, name: &str, remote: Remote, update: &ChatUpdate, deliver: &dyn Fn(&str, &super::god::inbox::Steer) -> HostAnswer, now: Timestamp) -> Handled {
-    let Ok(act) = update.act() else { return Handled::Done };
-    let Act::Interrupt { session } = &act.act else { return Handled::Later };
+pub fn interrupt(
+    dir: &Path,
+    name: &str,
+    remote: Remote,
+    update: &ChatUpdate,
+    deliver: &dyn Fn(&str, &super::god::inbox::Steer) -> HostAnswer,
+    now: Timestamp,
+) -> Handled {
+    let Ok(act) = update.act() else {
+        return Handled::Done;
+    };
+    let Act::Interrupt { session } = &act.act else {
+        return Handled::Later;
+    };
     let refused = match act.admit(remote, name, false) {
         Err(r) => Some(r.to_string()),
         Ok(()) => {
-            let origin = crate::protocol::Origin { device: Some(name.to_string()), ..chat::ChatAct::origin() };
-            match deliver(session, &super::god::inbox::Steer::Interrupt { id: update.id.clone(), origin, at: now.to_string() }) {
+            let origin = crate::protocol::Origin {
+                device: Some(name.to_string()),
+                ..chat::ChatAct::origin()
+            };
+            match deliver(
+                session,
+                &super::god::inbox::Steer::Interrupt {
+                    id: update.id.clone(),
+                    origin,
+                    at: now.to_string(),
+                },
+            ) {
                 HostAnswer::Delivered { .. } => None,
                 HostAnswer::Refused { message, .. } => Some(message),
                 _ => Some(format!("{name} could not stop that session.")),
             }
         }
     };
-    let Some(text) = refused else { return Handled::Done };
-    let label = Label { machine: name.to_string(), project: None, session: None, kind: "Not stopped".into() };
-    let said = ChatSend::Message { id: uuid(), label: Some(label), text: cut(&text, chat::MAX_BODY), buttons: Vec::new(), item: None, ring: None };
+    let Some(text) = refused else {
+        return Handled::Done;
+    };
+    let label = Label {
+        machine: name.to_string(),
+        project: None,
+        session: None,
+        kind: "Not stopped".into(),
+    };
+    let said = ChatSend::Message {
+        id: uuid(),
+        label: Some(label),
+        text: cut(&text, chat::MAX_BODY),
+        buttons: Vec::new(),
+        item: None,
+        ring: None,
+    };
     match super::follow::say(dir, said, now) {
         Ok(()) => Handled::Done,
         Err(_) => Handled::Later,

@@ -23,7 +23,7 @@ use super::placement::{Candidate, Teammate};
 use gruntas_api::Client;
 use gruntas_client::device_chain::{Chain, Kind};
 use gruntas_client::e2e::{DeviceId, DeviceKey, DevicePublic, SigningKey};
-use gruntas_client::people_list::{PeopleList, DEFAULT_CLUSTER};
+use gruntas_client::people_list::{DEFAULT_CLUSTER, PeopleList};
 use gruntas_client::presence::{self, Announcement, ClusterRef};
 
 /// Whether `root` is in `cluster` by `l`: everyone on the list is in
@@ -38,28 +38,61 @@ pub fn in_cluster(l: &PeopleList, root: &[u8; 32], cluster: &str) -> bool {
 /// registry serves it, verified and held to the root the list pins, its
 /// floor for them, and the newest head of theirs this machine (`home`) has
 /// verified. A person whose list does not verify gets none.
-pub fn recipients(api: &Client, home: &std::path::Path, l: &PeopleList, owner: &[u8; 32], clusters: &[ClusterRef]) -> Vec<DevicePublic> {
+pub fn recipients(
+    api: &Client,
+    home: &std::path::Path,
+    l: &PeopleList,
+    owner: &[u8; 32],
+    clusters: &[ClusterRef],
+) -> Vec<DevicePublic> {
     let ws = l.workspace();
     let mut to = Vec::new();
     for p in l.people() {
         // Both in it by the pinned list: the owner's own word that the
         // machine is in a cluster is not enough once the list says otherwise.
-        if p.root == *owner || !clusters.iter().any(|c| c.workspace == ws && in_cluster(l, owner, &c.cluster) && in_cluster(l, &p.root, &c.cluster)) {
+        if p.root == *owner
+            || !clusters.iter().any(|c| {
+                c.workspace == ws
+                    && in_cluster(l, owner, &c.cluster)
+                    && in_cluster(l, &p.root, &c.cluster)
+            })
+        {
             continue;
         }
         // Never a cut below the list's floor for them: it could bring back a
         // device they removed since (as `teammate::member` holds requests).
-        let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| c.root() == p.root && c.head().seq >= p.device_seq && super::teammates::seen_head(home, c).is_ok()) else { continue };
-        to.extend(chain.devices().iter().filter(|d| d.kind != Kind::Recovery).map(|d| d.device));
+        let Some(chain) = people::member_chain(api, ws, &p.user).filter(|c| {
+            c.root() == p.root
+                && c.head().seq >= p.device_seq
+                && super::teammates::seen_head(home, c).is_ok()
+        }) else {
+            continue;
+        };
+        to.extend(
+            chain
+                .devices()
+                .iter()
+                .filter(|d| d.kind != Kind::Recovery)
+                .map(|d| d.device),
+        );
     }
     to.truncate(gruntas_client::e2e::MAX_DEVICE_RECIPIENTS);
     to
 }
 
 /// Seals `copy` to `to` and publishes it for `ws`, for `ttl` seconds.
-pub fn publish(api: &Client, ws: &str, copy: &Announcement, device: &DeviceId, signing: &SigningKey, to: &[DevicePublic], ttl: u64) -> Result<(), String> {
+pub fn publish(
+    api: &Client,
+    ws: &str,
+    copy: &Announcement,
+    device: &DeviceId,
+    signing: &SigningKey,
+    to: &[DevicePublic],
+    ttl: u64,
+) -> Result<(), String> {
     let sealed = presence::seal_for_teammates(copy, device, signing, to)?;
-    api.put_teammate_presence(ws, &sealed, ttl).map_err(|e| super::announce::words(&e))
+    api.put_teammate_presence(ws, &sealed, ttl)
+        .map_err(|e| super::announce::words(&e))
 }
 
 /// The teammates' machines of `ws` this device can see, and the people list
@@ -73,10 +106,21 @@ pub struct Read {
 
 /// `ws`'s teammates' machines, as `me` (holding `device_key`) reads them.
 /// `workspace_name` is what lines call the workspace.
-pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> Result<Read, String> {
+pub fn read(
+    me: &Me,
+    device_key: &DeviceKey,
+    ws: &str,
+    workspace_name: &str,
+) -> Result<Read, String> {
     let l = match people::read(me, ws).map_err(|e| e.message)? {
         State::Pinned(l) => l,
-        State::NoList | State::NotJoined => return Ok(Read { list: None, machines: Vec::new(), unopened: 0 }),
+        State::NoList | State::NotJoined => {
+            return Ok(Read {
+                list: None,
+                machines: Vec::new(),
+                unopened: 0,
+            });
+        }
     };
     let mine = me.chain.root();
     let served = match me.api.teammate_presences(ws) {
@@ -87,15 +131,27 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
     let mut chains: Vec<(String, Chain)> = Vec::new();
     let (mut machines, mut unopened) = (Vec::new(), 0);
     for p in served {
-        let Some(person) = l.people().iter().find(|x| x.user == p.user && x.root != mine) else { continue };
-        let Some(device) = DeviceId::parse(&p.device) else { continue };
+        let Some(person) = l
+            .people()
+            .iter()
+            .find(|x| x.user == p.user && x.root != mine)
+        else {
+            continue;
+        };
+        let Some(device) = DeviceId::parse(&p.device) else {
+            continue;
+        };
         let chain = match chains.iter().find(|(u, _)| *u == p.user) {
             Some((_, c)) => c.clone(),
             None => {
                 // Held to the root the list pins, to its floor for them, and
                 // to the newest head of theirs this device has verified: a
                 // cut of their list could bring back a device they removed.
-                let Some(c) = people::member_chain(me.api, ws, &p.user).filter(|c| c.root() == person.root && c.head().seq >= person.device_seq && super::teammates::seen_head(me.home, c).is_ok()) else {
+                let Some(c) = people::member_chain(me.api, ws, &p.user).filter(|c| {
+                    c.root() == person.root
+                        && c.head().seq >= person.device_seq
+                        && super::teammates::seen_head(me.home, c).is_ok()
+                }) else {
                     unopened += 1;
                     continue;
                 };
@@ -109,21 +165,50 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
         };
         // A copy is for one workspace: one listed under another (a registry
         // moving it) is refused, as is a device listed twice.
-        if a.teammates.as_ref().is_some_and(|t| t.clusters.iter().any(|c| c.workspace != ws)) || machines.iter().any(|m: &Candidate| m.announcement.device == a.device) {
+        if a.teammates
+            .as_ref()
+            .is_some_and(|t| t.clusters.iter().any(|c| c.workspace != ws))
+            || machines
+                .iter()
+                .any(|m: &Candidate| m.announcement.device == a.device)
+        {
             unopened += 1;
             continue;
         }
         // Only the clusters of this workspace both people are in.
         if let Some(t) = a.teammates.as_mut() {
-            t.clusters.retain(|c| c.workspace == ws && in_cluster(&l, &mine, &c.cluster) && in_cluster(&l, &person.root, &c.cluster));
+            t.clusters.retain(|c| {
+                c.workspace == ws
+                    && in_cluster(&l, &mine, &c.cluster)
+                    && in_cluster(&l, &person.root, &c.cluster)
+            });
             if t.clusters.is_empty() {
                 continue;
             }
         }
-        let teammate = Teammate { owner: person.name.clone(), user: p.user.clone(), root: person.root, device_seq: person.device_seq, workspace: ws.to_string(), workspace_name: workspace_name.to_string(), counted: false };
-        machines.push(Candidate { announcement: a, online: p.online, here: false, placed_recently: 0, teammate: Some(teammate), chain_name: None });
+        let teammate = Teammate {
+            owner: person.name.clone(),
+            user: p.user.clone(),
+            root: person.root,
+            device_seq: person.device_seq,
+            workspace: ws.to_string(),
+            workspace_name: workspace_name.to_string(),
+            counted: false,
+        };
+        machines.push(Candidate {
+            announcement: a,
+            online: p.online,
+            here: false,
+            placed_recently: 0,
+            teammate: Some(teammate),
+            chain_name: None,
+        });
     }
-    Ok(Read { list: Some(l), machines, unopened })
+    Ok(Read {
+        list: Some(l),
+        machines,
+        unopened,
+    })
 }
 
 /// The clusters of `l`'s workspace the person `root` can use, by workspace
@@ -131,7 +216,12 @@ pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> 
 pub fn clusters_of(l: &PeopleList, root: &[u8; 32]) -> Vec<(String, String)> {
     let ws = l.workspace().to_string();
     let mut out = vec![(ws.clone(), DEFAULT_CLUSTER.to_string())];
-    out.extend(l.clusters().iter().filter(|c| c.people.contains(root)).map(|c| (ws.clone(), c.name.clone())));
+    out.extend(
+        l.clusters()
+            .iter()
+            .filter(|c| c.people.contains(root))
+            .map(|c| (ws.clone(), c.name.clone())),
+    );
     out
 }
 
@@ -139,12 +229,18 @@ pub fn clusters_of(l: &PeopleList, root: &[u8; 32]) -> Vec<(String, String)> {
 /// around `cwd` (D20): read as data, never run, and only when it names a
 /// cluster as one is spelled.
 pub fn repo_cluster(cwd: &std::path::Path) -> Option<String> {
-    let out = gruntas_api::git::query(cwd).ok()?.args(["rev-parse", "--show-toplevel"]).output().ok().filter(|o| o.status.success())?;
+    let out = gruntas_api::git::query(cwd)
+        .ok()?
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
     let root = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     let text = std::fs::read_to_string(root.join(".gruntas/config.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let c = v.get("cluster")?.as_str()?.trim();
-    (c == DEFAULT_CLUSTER || gruntas_client::people_list::check_cluster(c).is_ok()).then(|| c.to_string())
+    (c == DEFAULT_CLUSTER || gruntas_client::people_list::check_cluster(c).is_ok())
+        .then(|| c.to_string())
 }
 
 /// The cluster attached to the project of the repository around `cwd`
@@ -155,15 +251,25 @@ pub fn repo_cluster(cwd: &std::path::Path) -> Option<String> {
 /// yet, which the next command settles). None outside a project, for a
 /// project with none, and in a teammate's task's worktree, whose files are
 /// not the person's word.
-pub fn project_cluster(dir: &std::path::Path, shared: Option<&super::shared_lists::Shared>, cwd: &std::path::Path) -> Option<super::placement::ProjectCluster> {
+pub fn project_cluster(
+    dir: &std::path::Path,
+    shared: Option<&super::shared_lists::Shared>,
+    cwd: &std::path::Path,
+) -> Option<super::placement::ProjectCluster> {
     if crate::worktree::in_apart(cwd) {
         return None;
     }
     let resolution = gruntas_client::project::resolve(cwd);
     let key = resolution.key()?;
-    let seen = resolution.project().and_then(|p| super::projects::seen(dir, &p.common_dir));
+    let seen = resolution
+        .project()
+        .and_then(|p| super::projects::seen(dir, &p.common_dir));
     let records = super::projects::records(dir, shared);
-    let holds = |origin: &str| records.iter().find(|k| k.record.origins().any(|o| o == origin));
+    let holds = |origin: &str| {
+        records
+            .iter()
+            .find(|k| k.record.origins().any(|o| o == origin))
+    };
     let kept = holds(&key).or_else(|| seen.as_deref().and_then(holds))?;
     super::placement::ProjectCluster::of(&kept.record.alias, kept.record.cluster.as_deref()?)
 }
@@ -171,24 +277,61 @@ pub fn project_cluster(dir: &std::path::Path, shared: Option<&super::shared_list
 /// What placing from `cwd` is held to, and the teammates' machines it may
 /// place on, for the workspace `api`'s key belongs to (D21): none when
 /// anything that needs is missing — the person reads as in no workspace.
-pub fn team(api: &Client, chain: &Chain, keys: &gruntas_client::user_key::UserKeys, device: DeviceId, home: &std::path::Path, cwd: &std::path::Path, strict: bool) -> (super::placement::Team, Vec<Candidate>) {
+pub fn team(
+    api: &Client,
+    chain: &Chain,
+    keys: &gruntas_client::user_key::UserKeys,
+    device: DeviceId,
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    strict: bool,
+) -> (super::placement::Team, Vec<Candidate>) {
     let now = jiff::Timestamp::now().as_second().max(0) as u64;
-    let mut t = super::placement::Team { cluster: repo_cluster(cwd), strict, now, ..Default::default() };
+    let mut t = super::placement::Team {
+        cluster: repo_cluster(cwd),
+        strict,
+        now,
+        ..Default::default()
+    };
     let store = gruntas_client::keystore::Keystore::new(home);
-    let (Ok(key), Ok(signing), Ok(device_key)) = (api.verify_key(), store.signing_key(), store.device_key()) else { return (t, Vec::new()) };
+    let (Ok(key), Ok(signing), Ok(device_key)) =
+        (api.verify_key(), store.signing_key(), store.device_key())
+    else {
+        return (t, Vec::new());
+    };
     if key.workspace.is_empty() {
         return (t, Vec::new());
     }
-    let me = Me { api, chain, epoch: 0, device, signing: &signing, keys, user: key.user_id.clone(), name: String::new(), home };
+    let me = Me {
+        api,
+        chain,
+        epoch: 0,
+        device,
+        signing: &signing,
+        keys,
+        user: key.user_id.clone(),
+        name: String::new(),
+        home,
+    };
     // The key's workspace (D21), then every other one this person pins, so
     // `cluster:<workspace>/<name>` reaches it and an unqualified name in
     // two is refused (R-CLU-17). Unpinned placement stays in the first.
     let mut workspaces = vec![key.workspace.clone()];
-    workspaces.extend(people::workspaces(&me).into_iter().filter(|w| *w != key.workspace));
+    workspaces.extend(
+        people::workspaces(&me)
+            .into_iter()
+            .filter(|w| *w != key.workspace),
+    );
     let mut machines = Vec::new();
     for ws in workspaces {
-        let name = if ws == key.workspace && !key.workspace_name.is_empty() { key.workspace_name.clone() } else { ws.clone() };
-        let Ok(r) = read(&me, &device_key, &ws, &name) else { continue };
+        let name = if ws == key.workspace && !key.workspace_name.is_empty() {
+            key.workspace_name.clone()
+        } else {
+            ws.clone()
+        };
+        let Ok(r) = read(&me, &device_key, &ws, &name) else {
+            continue;
+        };
         if let Some(l) = &r.list {
             t.clusters.extend(clusters_of(l, &chain.root()));
             if ws == key.workspace {
@@ -206,9 +349,15 @@ pub fn team(api: &Client, chain: &Chain, keys: &gruntas_client::user_key::UserKe
 /// R-CLU-23): the limit and how many machines count now, and which
 /// teammates' machines already count. A registry that does not say leaves
 /// both unset, and its lease is then the only fence.
-pub fn limited(t: &mut super::placement::Team, machines: &mut [Candidate], said: Option<&gruntas_api::MachineLimit>) {
+pub fn limited(
+    t: &mut super::placement::Team,
+    machines: &mut [Candidate],
+    said: Option<&gruntas_api::MachineLimit>,
+) {
     let Some(m) = said else { return };
-    t.limit = m.limit.map(|n| (n, u32::try_from(m.counted.len()).unwrap_or(u32::MAX)));
+    t.limit = m
+        .limit
+        .map(|n| (n, u32::try_from(m.counted.len()).unwrap_or(u32::MAX)));
     for c in machines {
         if let Some(tm) = c.teammate.as_mut() {
             tm.counted = m.counts(&c.announcement.device);

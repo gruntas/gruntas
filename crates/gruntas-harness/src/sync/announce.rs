@@ -35,15 +35,18 @@
 
 use super::auto::Config;
 use super::boards;
-use super::commands::{offered, Commands};
+use super::commands::{Commands, offered};
 use crate::catalog;
 use crate::daemon::client::Client as Daemon;
-use crate::instances::{default_model_of, Registry};
+use crate::instances::{Registry, default_model_of};
 use crate::readiness::Report;
 use crate::trust;
-use gruntas_client::device_chain::{refused_in_name, Chain};
+use gruntas_client::device_chain::{Chain, refused_in_name};
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::presence::{self, AnnouncedInstance, Announcement, MAX_DIRECTORIES, MAX_INSTANCES, MAX_JSON, MAX_MODELS, MAX_REPOSITORIES, MAX_SESSIONS};
+use gruntas_client::presence::{
+    self, AnnouncedInstance, Announcement, MAX_DIRECTORIES, MAX_INSTANCES, MAX_JSON, MAX_MODELS,
+    MAX_REPOSITORIES, MAX_SESSIONS,
+};
 use gruntas_client::user_key::UserKeys;
 use std::collections::HashSet;
 use std::path::Path;
@@ -56,7 +59,10 @@ pub const EVERY: Duration = Duration::from_secs(10);
 /// How long the registry lists it online past a refresh: a daemon that
 /// stops answering is offline within this.
 pub const TTL: u64 = 30;
-const _: () = assert!(TTL >= 2 * EVERY.as_secs(), "a refresh may be missed without going offline");
+const _: () = assert!(
+    TTL >= 2 * EVERY.as_secs(),
+    "a refresh may be missed without going offline"
+);
 
 /// How often a host that was just delivered a command refreshes, and for
 /// how long after (the god agent's D8): a conversation with the god agent
@@ -83,7 +89,11 @@ impl Responsive {
     /// How long until the next refresh at `now`: `every`, or
     /// `RESPONSIVE_EVERY` while quick, whichever is sooner.
     pub fn every(&self, every: Duration, now: Instant) -> Duration {
-        if self.until.is_some_and(|until| now < until) { every.min(RESPONSIVE_EVERY) } else { every }
+        if self.until.is_some_and(|until| now < until) {
+            every.min(RESPONSIVE_EVERY)
+        } else {
+            every
+        }
     }
 }
 
@@ -129,13 +139,21 @@ pub struct Refusal {
 impl Refusal {
     /// A refusal of gruntas's own, which no retry mends by itself.
     pub fn new(code: &str, message: impl Into<String>) -> Refusal {
-        Refusal { code: code.to_string(), message: message.into(), retryable: false }
+        Refusal {
+            code: code.to_string(),
+            message: message.into(),
+            retryable: false,
+        }
     }
 }
 
 impl From<&gruntas_api::Error> for Refusal {
     fn from(e: &gruntas_api::Error) -> Refusal {
-        Refusal { code: e.code(), message: words(e), retryable: e.retryable() }
+        Refusal {
+            code: e.code(),
+            message: words(e),
+            retryable: e.retryable(),
+        }
     }
 }
 
@@ -214,29 +232,48 @@ pub struct Options {
 impl Options {
     /// The network this machine announces and sends a wake through (FL23).
     pub(crate) fn wire(&self) -> Arc<dyn crate::wake::Wire> {
-        self.wire.clone().unwrap_or_else(|| Arc::new(crate::wake::System))
+        self.wire
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::wake::System))
     }
 }
 
 /// A directory's repository settings as they are now (`Policy::pin`).
-pub type PinFor = Box<dyn Fn(&Path) -> Result<crate::permissions::profile::Pin, String> + Send + Sync>;
+pub type PinFor =
+    Box<dyn Fn(&Path) -> Result<crate::permissions::profile::Pin, String> + Send + Sync>;
 
 /// The host's default permission mode for a directory.
-pub type ModeFor = Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
+pub type ModeFor =
+    Box<dyn Fn(&Path) -> Result<crate::protocol::PermissionMode, (String, String)> + Send + Sync>;
 
 /// Starts `gruntas sync take <session>` in `cwd` (with `--from-log` when
 /// the third argument says so: continued from the synced log, its host
 /// asleep), detached from the daemon (it hosts the session once moved, so
 /// outlives it), stdin closed, its stdout and stderr to a file of its own:
 /// the child, and that file.
-pub type TakeUp = Box<dyn Fn(&str, &Path, bool) -> Result<(std::process::Child, std::path::PathBuf), String> + Send + Sync>;
+pub type TakeUp = Box<
+    dyn Fn(&str, &Path, bool) -> Result<(std::process::Child, std::path::PathBuf), String>
+        + Send
+        + Sync,
+>;
 
 /// The models announced for an instance of `kind` under models.dev's
 /// `provider`: its own default first (`default`, else its kind's), then the
 /// catalog's agentic ones, newest released first, `MAX_MODELS` at most.
-pub fn models(raw: Option<&[u8]>, provider: &str, kind: &str, default: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = default.or_else(|| default_model_of(kind)).map(String::from).into_iter().collect();
-    let mut listed = raw.map(|r| catalog::models(r, provider)).unwrap_or_default();
+pub fn models(
+    raw: Option<&[u8]>,
+    provider: &str,
+    kind: &str,
+    default: Option<&str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = default
+        .or_else(|| default_model_of(kind))
+        .map(String::from)
+        .into_iter()
+        .collect();
+    let mut listed = raw
+        .map(|r| catalog::models(r, provider))
+        .unwrap_or_default();
     listed.retain(|m| m.agentic);
     listed.sort_by(|a, b| b.released.cmp(&a.released).then_with(|| a.id.cmp(&b.id)));
     for m in listed {
@@ -253,17 +290,36 @@ pub fn models(raw: Option<&[u8]>, provider: &str, kind: &str, default: Option<&s
 /// Each reported instance as announced: its readiness, and for a ready
 /// one its models (`models`). The registry's default model counts as the
 /// instance's own when it names that instance (`instance/model`).
-pub fn instances(registry: &Registry, reports: &[Report], raw: Option<&[u8]>) -> Vec<AnnouncedInstance> {
+pub fn instances(
+    registry: &Registry,
+    reports: &[Report],
+    raw: Option<&[u8]>,
+) -> Vec<AnnouncedInstance> {
     reports
         .iter()
         .map(|r| {
             let ready = r.readiness.is_ready();
-            let own = registry.default_model.as_deref().and_then(|d| d.split_once('/')).filter(|(i, _)| *i == r.instance).map(|(_, m)| m);
+            let own = registry
+                .default_model
+                .as_deref()
+                .and_then(|d| d.split_once('/'))
+                .filter(|(i, _)| *i == r.instance)
+                .map(|(_, m)| m);
             let models = match registry.instances.get(&r.instance) {
                 Some(inst) if ready => models(raw, &inst.provider, r.kind, own),
                 _ => Vec::new(),
             };
-            AnnouncedInstance { name: r.instance.clone(), kind: r.kind.into(), ready, state: r.readiness.state().into(), fix: r.fix.clone(), models, limit: None, login: None, windows: Vec::new() }
+            AnnouncedInstance {
+                name: r.instance.clone(),
+                kind: r.kind.into(),
+                ready,
+                state: r.readiness.state().into(),
+                fix: r.fix.clone(),
+                models,
+                limit: None,
+                login: None,
+                windows: Vec::new(),
+            }
         })
         .collect()
 }
@@ -276,14 +332,25 @@ pub fn with_usage(instances: &mut [AnnouncedInstance], data: &crate::usage::Data
     for i in instances {
         let login = data.login_of(&i.name);
         i.windows = data.announced(login, now_ms);
-        i.login = (data.instance(&i.name).is_some() || !i.windows.is_empty()).then(|| crate::usage::login_key(login));
+        i.login = (data.instance(&i.name).is_some() || !i.windows.is_empty())
+            .then(|| crate::usage::login_key(login));
     }
 }
 
 /// A ready instance of `name` with no models, for tests elsewhere.
 #[cfg(test)]
 pub(crate) fn tests_instance(name: &str) -> AnnouncedInstance {
-    AnnouncedInstance { name: name.into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() }
+    AnnouncedInstance {
+        name: name.into(),
+        kind: "claude".into(),
+        ready: true,
+        state: "ready".into(),
+        fix: None,
+        models: Vec::new(),
+        limit: None,
+        login: None,
+        windows: Vec::new(),
+    }
 }
 
 /// This machine's capacity now (R-ALLOC-1): its cores, 1-minute load,
@@ -307,16 +374,37 @@ pub(crate) fn tests_instance(name: &str) -> AnnouncedInstance {
 /// test that hands a task to the one with room must not wait on that
 /// (R-ALLOC-1, slice 10). The slots are still read: they are the test's.
 /// A release build reads the machine alone.
-pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool, daemon: Option<&Path>) -> presence::Capacity {
-    let running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner()).count(Instant::now());
+pub fn capacity(
+    builds: &crate::slots::Pool,
+    agents: &crate::slots::Pool,
+    daemon: Option<&Path>,
+) -> presence::Capacity {
+    let running = crate::builds::RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .count(Instant::now());
     let idle = cfg!(debug_assertions) && std::env::var(IDLE_ROOM).is_ok_and(|v| v == "idle");
     presence::Capacity {
-        cores: u32::try_from(crate::builds::cores()).unwrap_or(u32::MAX).max(1),
+        cores: u32::try_from(crate::builds::cores())
+            .unwrap_or(u32::MAX)
+            .max(1),
         load_1m: if idle { 0.0 } else { load_1m() },
-        free_memory: if idle { 16 << 30 } else { crate::builds::available_memory().unwrap_or(0) },
-        memory_pressure: if idle { None } else { crate::builds::memory_pressure() },
+        free_memory: if idle {
+            16 << 30
+        } else {
+            crate::builds::available_memory().unwrap_or(0)
+        },
+        memory_pressure: if idle {
+            None
+        } else {
+            crate::builds::memory_pressure()
+        },
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
-        agent_slots: slots(agents.size(), agents.in_use().ok(), sessions_in_use(agents, daemon)),
+        agent_slots: slots(
+            agents.size(),
+            agents.in_use().ok(),
+            sessions_in_use(agents, daemon),
+        ),
     }
 }
 
@@ -335,7 +423,11 @@ fn sessions_in_use(agents: &crate::slots::Pool, daemon: Option<&Path>) -> usize 
 /// `more` in use beside them, as announced: never more in use than in all.
 fn slots(size: usize, held: Option<usize>, more: usize) -> presence::Slots {
     let total = u32::try_from(size).unwrap_or(u32::MAX);
-    let in_use = held.map_or(total, |n| u32::try_from(n.saturating_add(more)).unwrap_or(u32::MAX).min(total));
+    let in_use = held.map_or(total, |n| {
+        u32::try_from(n.saturating_add(more))
+            .unwrap_or(u32::MAX)
+            .min(total)
+    });
     presence::Slots { in_use, total }
 }
 
@@ -354,7 +446,11 @@ fn load_1m() -> f64 {
     let mut load = [0f64; 1];
     // SAFETY: getloadavg writes at most the one sample asked for.
     let got = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
-    if got == 1 && load[0].is_finite() && load[0] >= 0.0 { load[0] } else { 0.0 }
+    if got == 1 && load[0].is_finite() && load[0] >= 0.0 {
+        load[0]
+    } else {
+        0.0
+    }
 }
 
 /// What kind of machine this is, where the OS says so (IC01): the DMI
@@ -367,18 +463,35 @@ pub fn form() -> Option<presence::Form> {
 
 #[cfg(target_os = "linux")]
 fn read_form() -> Option<presence::Form> {
-    form_of_chassis(std::fs::read_to_string("/sys/class/dmi/id/chassis_type").ok()?.trim().parse().ok()?)
+    form_of_chassis(
+        std::fs::read_to_string("/sys/class/dmi/id/chassis_type")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?,
+    )
 }
 
 #[cfg(target_os = "macos")]
 fn read_form() -> Option<presence::Form> {
-    let run = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
     let model = run("/usr/sbin/sysctl", &["-n", "hw.model"])?;
     // Apple silicon's generic identifiers ("Mac14,3") name no shape: its
     // hardware report does.
     form_of_mac_model(model.trim()).or_else(|| {
         let report = run("/usr/sbin/system_profiler", &["SPHardwareDataType"])?;
-        report.lines().find_map(|l| l.trim().strip_prefix("Model Name:")).and_then(|n| form_of_mac_name(n.trim()))
+        report
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Model Name:"))
+            .and_then(|n| form_of_mac_name(n.trim()))
     })
 }
 
@@ -405,7 +518,10 @@ pub fn form_of_chassis(kind: u32) -> Option<presence::Form> {
 /// `iMac21,1`. None for a generic identifier (`Mac14,3`).
 pub fn form_of_mac_model(model: &str) -> Option<presence::Form> {
     use presence::Form::{Desktop, Laptop, Mini};
-    let family = model.split(|c: char| c.is_ascii_digit()).next().unwrap_or("");
+    let family = model
+        .split(|c: char| c.is_ascii_digit())
+        .next()
+        .unwrap_or("");
     match family {
         "Macmini" => Some(Mini),
         "MacBook" | "MacBookAir" | "MacBookPro" => Some(Laptop),
@@ -423,7 +539,10 @@ pub fn form_of_mac_name(name: &str) -> Option<presence::Form> {
         Some(Mini)
     } else if name.starts_with("macbook") {
         Some(Laptop)
-    } else if name.starts_with("imac") || name.starts_with("mac studio") || name.starts_with("mac pro") {
+    } else if name.starts_with("imac")
+        || name.starts_with("mac studio")
+        || name.starts_with("mac pro")
+    {
         Some(Desktop)
     } else {
         None
@@ -436,7 +555,12 @@ pub fn form_of_mac_name(name: &str) -> Option<presence::Form> {
 /// `repositories`, each of `record.directories` whose `origin` remote
 /// normalises (`presence::normalise_origin`), a directory with none left
 /// out. The publisher calls it.
-pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: presence::Capacity, on_battery: bool) {
+pub fn fill(
+    record: &mut Announcement,
+    policy: &super::auto::Policy,
+    capacity: presence::Capacity,
+    on_battery: bool,
+) {
     record.capacity = Some(capacity);
     record.not_accepting_reason = acceptance(policy.accepting, on_battery);
     record.accepting = record.not_accepting_reason.is_none();
@@ -462,11 +586,26 @@ pub fn routes_chats(policy: &super::auto::Policy, on_battery: bool) -> bool {
 /// read. Only instances it has that may be shared now (`shareable`, as
 /// `sharing::shareable` judges them) are offered. Teammates' slots in use
 /// are their turns running here now (`teammates::running`).
-pub fn teammates_offer(home: &Path, owner: &[u8; 32], record: &Announcement, shareable: &[String]) -> Option<presence::Teammates> {
+pub fn teammates_offer(
+    home: &Path,
+    owner: &[u8; 32],
+    record: &Announcement,
+    shareable: &[String],
+) -> Option<presence::Teammates> {
     let sharing = super::sharing::Sharing::load(home).ok()?;
-    let present: Vec<String> = record.instances.iter().map(|i| i.name.clone()).filter(|n| shareable.contains(n)).collect();
+    let present: Vec<String> = record
+        .instances
+        .iter()
+        .map(|i| i.name.clone())
+        .filter(|n| shareable.contains(n))
+        .collect();
     let agent_slots = record.capacity.as_ref().map_or(0, |c| c.agent_slots.total);
-    let mut offer = sharing.teammates(owner, &present, agent_slots, super::teammates::running().in_use())?;
+    let mut offer = sharing.teammates(
+        owner,
+        &present,
+        agent_slots,
+        super::teammates::running().in_use(),
+    )?;
     limit_offer(&mut offer, record.capacity.as_ref());
     Some(offer)
 }
@@ -504,8 +643,15 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
         if out.len() >= MAX_REPOSITORIES {
             break;
         }
-        let gruntas_client::project::Resolution::Project(p) = gruntas_client::project::cached(Path::new(d)) else { continue };
-        out.push(presence::AnnouncedRepository { directory: d.clone(), origin: p.origin });
+        let gruntas_client::project::Resolution::Project(p) =
+            gruntas_client::project::cached(Path::new(d))
+        else {
+            continue;
+        };
+        out.push(presence::AnnouncedRepository {
+            directory: d.clone(),
+            origin: p.origin,
+        });
     }
     out
 }
@@ -522,16 +668,28 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// (R-AUP-17), and the capacity only after all of them (R-ALLOC-1). Pure.
 pub fn fit(a: &mut Announcement) {
     let clean = |s: &str| !s.chars().any(refused_in_name);
-    a.version = a.version.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
-    a.instances.retain(|i| clean(&i.name) && clean(&i.kind) && clean(&i.state));
+    a.version = a
+        .version
+        .chars()
+        .map(|c| if refused_in_name(c) { ' ' } else { c })
+        .collect();
+    a.instances
+        .retain(|i| clean(&i.name) && clean(&i.kind) && clean(&i.state));
     a.instances.truncate(MAX_INSTANCES);
     for i in &mut a.instances {
-        i.fix = i.fix.as_ref().map(|f| f.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect());
+        i.fix = i.fix.as_ref().map(|f| {
+            f.chars()
+                .map(|c| if refused_in_name(c) { ' ' } else { c })
+                .collect()
+        });
         i.models.retain(|m| clean(m));
         i.models.truncate(MAX_MODELS);
         i.windows.retain(|w| clean(&w.window));
         i.windows.truncate(presence::MAX_WINDOWS);
-        i.login = i.login.take().filter(|l| clean(l) && l.len() <= presence::MAX_LOGIN);
+        i.login = i
+            .login
+            .take()
+            .filter(|l| clean(l) && l.len() <= presence::MAX_LOGIN);
     }
     a.directories.retain(|d| clean(d));
     a.directories.truncate(MAX_DIRECTORIES);
@@ -541,7 +699,10 @@ pub fn fit(a: &mut Announcement) {
     a.sessions.drain(..over);
     // A title or project is cut to its bound, never dropped for its length.
     let cut = |s: &str| -> String {
-        let s: String = s.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
+        let s: String = s
+            .chars()
+            .map(|c| if refused_in_name(c) { ' ' } else { c })
+            .collect();
         let mut end = s.len().min(presence::MAX_HELD_TEXT);
         while !s.is_char_boundary(end) {
             end -= 1;
@@ -553,7 +714,8 @@ pub fn fit(a: &mut Announcement) {
         (h.title, h.project) = (cut(&h.title), cut(&h.project));
     }
     a.held.truncate(presence::MAX_HELD);
-    a.repositories.retain(|r| clean(&r.directory) && clean(&r.origin));
+    a.repositories
+        .retain(|r| clean(&r.directory) && clean(&r.origin));
     a.repositories.truncate(MAX_REPOSITORIES);
     a.cloned.retain(|o| clean(o));
     a.cloned.truncate(MAX_REPOSITORIES);
@@ -566,7 +728,10 @@ pub fn fit(a: &mut Announcement) {
     }
     if let Some(u) = &mut a.auto_upgrade {
         u.reason = u.reason.as_ref().map(|r| {
-            let r: String = r.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
+            let r: String = r
+                .chars()
+                .map(|c| if refused_in_name(c) { ' ' } else { c })
+                .collect();
             let mut end = r.len().min(presence::MAX_UPGRADE_REASON);
             while !r.is_char_boundary(end) {
                 end -= 1;
@@ -576,7 +741,9 @@ pub fn fit(a: &mut Announcement) {
         u.staged = u.staged.take().filter(|v| clean(v));
     }
     if let Some(t) = &mut a.teammates {
-        t.spend.retain(|s| clean(&s.teammate) && clean(&s.name) && clean(&s.instance) && s.usd.is_finite());
+        t.spend.retain(|s| {
+            clean(&s.teammate) && clean(&s.name) && clean(&s.instance) && s.usd.is_finite()
+        });
         // The largest bills are kept: the owner most needs them.
         t.spend.sort_by(|x, y| y.usd.total_cmp(&x.usd));
         t.spend.truncate(presence::MAX_SPEND);
@@ -596,11 +763,21 @@ pub fn fit(a: &mut Announcement) {
             // Naming across machines (Direction D5), the oldest first:
             // where the machines route work goes on without it.
             true
-        } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.windows.is_empty()).max_by_key(|i| i.windows.len()) {
+        } else if let Some(i) = a
+            .instances
+            .iter_mut()
+            .filter(|i| !i.windows.is_empty())
+            .max_by_key(|i| i.windows.len())
+        {
             // Usage next, the oldest reading first: a hint for spending
             // spare tokens (FL18), where models route work.
             i.windows.pop().is_some()
-        } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.models.is_empty()).max_by_key(|i| i.models.len()) {
+        } else if let Some(i) = a
+            .instances
+            .iter_mut()
+            .filter(|i| !i.models.is_empty())
+            .max_by_key(|i| i.models.len())
+        {
             i.models.pop().is_some()
         } else if a.directories.pop().is_some() {
             true
@@ -608,7 +785,10 @@ pub fn fit(a: &mut Announcement) {
             a.sessions.remove(0);
             true
         } else {
-            a.cloned.pop().is_some() || a.repositories.pop().is_some() || a.auto_upgrade.take().is_some() || a.capacity.take().is_some()
+            a.cloned.pop().is_some()
+                || a.repositories.pop().is_some()
+                || a.auto_upgrade.take().is_some()
+                || a.capacity.take().is_some()
         };
         if !dropped {
             break;
@@ -700,7 +880,10 @@ impl Publisher {
                     say: Box::new(move |asleep| {
                         said.sleeping(asleep, crate::awake::SAY_ASLEEP);
                     }),
-                    delay: Box::new(|| crate::awake::spawn(&crate::awake::delay(std::process::id())).map(|p| Box::new(p) as Box<dyn Send>)),
+                    delay: Box::new(|| {
+                        crate::awake::spawn(&crate::awake::delay(std::process::id()))
+                            .map(|p| Box::new(p) as Box<dyn Send>)
+                    }),
                 };
                 crate::awake::watch(sleep, run.stopping.clone());
             }
@@ -713,7 +896,8 @@ impl Publisher {
     fn end(&self, how: End) {
         let mut run = self.lock();
         run.closed = true;
-        run.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        run.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(tx) = run.stop.take() {
             let _ = tx.send(how);
         }
@@ -759,7 +943,9 @@ impl Publisher {
         let (said, heard) = std::sync::mpsc::channel();
         {
             let run = self.lock();
-            let Some(tx) = run.stop.as_ref() else { return false };
+            let Some(tx) = run.stop.as_ref() else {
+                return false;
+            };
             if tx.send(End::Sleep(asleep, said)).is_err() {
                 return false;
             }
@@ -845,10 +1031,22 @@ impl Ticks {
 
 /// The thread: a tick, then a wait for the next or for the end. Answers
 /// whether the registry refused the device as removed.
-fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomic::AtomicBool>, commands: &Arc<Commands>) -> bool {
-    let Some(o) = c.announce.as_ref() else { return false };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        eprintln!("gruntas: this machine cannot announce itself to your other devices: no async runtime for it");
+fn publish(
+    c: &Arc<Config>,
+    stop: &Receiver<End>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    commands: &Arc<Commands>,
+) -> bool {
+    let Some(o) = c.announce.as_ref() else {
+        return false;
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!(
+            "gruntas: this machine cannot announce itself to your other devices: no async runtime for it"
+        );
         return false;
     };
     let live: Arc<std::sync::atomic::AtomicBool> = Arc::default();
@@ -861,17 +1059,51 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     if let Some(home) = c.gruntas_home.clone() {
         super::fetchable::spawn(home, stopping.clone());
     }
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None };
+    let mut t = Ticks {
+        published: false,
+        refreshes: 0,
+        said: HashSet::new(),
+        fresh_at: None,
+        accounts_at: None,
+        instances: Vec::new(),
+        shareable: Vec::new(),
+        pools: None,
+        spend: Vec::new(),
+        copies: TeamCopies::default(),
+        release: super::release::Releaser::default(),
+        paused: None,
+        daemon: None,
+        stop: stopping,
+        responsive: Responsive::default(),
+        load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()),
+        announced: o.announced.clone(),
+        state: o.announced.as_ref().and(c.gruntas_home.clone()),
+        recorded: None,
+        live,
+        asleep: None,
+        features: found,
+        lan,
+        fetch_from: None,
+    };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
+    let mut board = Boards {
+        due: boards::Coalescer::default(),
+        said: HashSet::new(),
+        upgrade: o.upgrade.clone(),
+        statistics_id: boards::statistics_id(c.gruntas_home.as_deref())
+            .unwrap_or_else(gruntas_client::status::statistics_id),
+        store: {
             let publisher = super::status_store::Publisher::new(c.gruntas_home.clone());
             match &o.ledger {
-                Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore { pricer: pricer.clone() })),
+                Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore {
+                    pricer: pricer.clone(),
+                })),
                 None => publisher,
             }
-        } };
+        },
+    };
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
@@ -885,7 +1117,8 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // Machines joining the list are announced (R-ONB-32), looked for with
     // each refresh on the list it holds, which is read again every
     // `FRESH_EVERY`.
-    let mut joins = super::joins::Watcher::new(c.gruntas_home.clone(), Box::new(super::introduce::desktop));
+    let mut joins =
+        super::joins::Watcher::new(c.gruntas_home.clone(), Box::new(super::introduce::desktop));
     let mut refresh_at = Instant::now();
     // Owed whether the announcement a coming sleep asked for went out (FL10).
     let mut owed: Option<Sender<bool>> = None;
@@ -908,7 +1141,9 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
                 }
             }
         }
-        if t.published && t.paused.is_none() && !t.stopping()
+        if t.published
+            && t.paused.is_none()
+            && !t.stopping()
             && let Some(a) = &last
         {
             board.tick(&c.socket, a, t.load.samples());
@@ -916,12 +1151,28 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         if !t.stopping()
             && let Some(a) = &last
         {
-            rings.tick(&c.socket, &c.sessions, c.gruntas_home.as_deref(), a, records.keeper.as_ref().and_then(|k| k.assistant()).map(|o| &o.record));
+            rings.tick(
+                &c.socket,
+                &c.sessions,
+                c.gruntas_home.as_deref(),
+                a,
+                records
+                    .keeper
+                    .as_ref()
+                    .and_then(|k| k.assistant())
+                    .map(|o| &o.record),
+            );
             people.tick(c.gruntas_home.as_deref(), a);
         }
-        let wait = refresh_at.saturating_duration_since(Instant::now()).min(boards::POLL);
+        let wait = refresh_at
+            .saturating_duration_since(Instant::now())
+            .min(boards::POLL);
         // Told to stop during the tick: the word is on its way.
-        let told = if t.stopping() { stop.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { stop.recv_timeout(wait) };
+        let told = if t.stopping() {
+            stop.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            stop.recv_timeout(wait)
+        };
         match told {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(End::Sleep(asleep, said)) => {
@@ -943,39 +1194,53 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
 fn features(stopping: &Arc<std::sync::atomic::AtomicBool>) -> Arc<Mutex<Vec<String>>> {
     let found: Arc<Mutex<Vec<String>>> = Arc::default();
     let (into, stop) = (found.clone(), stopping.clone());
-    let _ = std::thread::Builder::new().name("gruntas-features".into()).spawn(move || {
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-            let tags = crate::features::detect(&crate::features::System);
-            *into.lock().unwrap_or_else(|e| e.into_inner()) = tags;
-            let until = Instant::now() + crate::features::EVERY;
-            while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_secs(1));
+    let _ = std::thread::Builder::new()
+        .name("gruntas-features".into())
+        .spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let tags = crate::features::detect(&crate::features::System);
+                *into.lock().unwrap_or_else(|e| e.into_inner()) = tags;
+                let until = Instant::now() + crate::features::EVERY;
+                while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
             }
-        }
-    });
+        });
     found
 }
 
 /// What this machine can be woken by (FL23): found now on a thread of its
 /// own, and again every `wake::EVERY` until `stopping`.
-fn lan(stopping: &Arc<std::sync::atomic::AtomicBool>, wire: Arc<dyn crate::wake::Wire>) -> Arc<Mutex<crate::wake::Lan>> {
+fn lan(
+    stopping: &Arc<std::sync::atomic::AtomicBool>,
+    wire: Arc<dyn crate::wake::Wire>,
+) -> Arc<Mutex<crate::wake::Lan>> {
     let found: Arc<Mutex<crate::wake::Lan>> = Arc::default();
     let (into, stop) = (found.clone(), stopping.clone());
-    let _ = std::thread::Builder::new().name("gruntas-lan".into()).spawn(move || {
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-            *into.lock().unwrap_or_else(|e| e.into_inner()) = crate::wake::detect(&*wire);
-            let until = Instant::now() + crate::wake::EVERY;
-            while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_secs(1));
+    let _ = std::thread::Builder::new()
+        .name("gruntas-lan".into())
+        .spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                *into.lock().unwrap_or_else(|e| e.into_inner()) = crate::wake::detect(&*wire);
+                let until = Instant::now() + crate::wake::EVERY;
+                while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
             }
-        }
-    });
+        });
     found
 }
 
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
-fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
+fn tick(
+    c: &Arc<Config>,
+    o: &Options,
+    rt: &tokio::runtime::Runtime,
+    t: &mut Ticks,
+    last: &mut Option<Announcer>,
+    commands: &Arc<Commands>,
+) -> Next {
     // A debug build's stand-in for a release whose server never announces
     // (D16's trial): silent, with nothing recorded, when it is this version.
     if cfg!(debug_assertions) && std::env::var(SILENT_VERSION).is_ok_and(|v| v == c.version) {
@@ -1001,14 +1266,26 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // bridge's checks passing does (D3).
         Err(_) if (c.ready)().is_err() => {
             take_down(t, last);
-            note_state(t, crate::daemon::state::NOT_SET_UP, |s| s.refused(crate::daemon::state::NOT_SET_UP, "this machine is not set up to sync yet", jiff::Timestamp::now().as_millisecond()));
+            note_state(t, crate::daemon::state::NOT_SET_UP, |s| {
+                s.refused(
+                    crate::daemon::state::NOT_SET_UP,
+                    "this machine is not set up to sync yet",
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+            });
             return Next::Over(false);
         }
         // Set up, and off: taken down, and nothing sent until on again.
         Err(None) => {
             take_down(t, last);
             read_accounts(c, o, t);
-            note_state(t, crate::daemon::state::SYNC_OFF, |s| s.refused(crate::daemon::state::SYNC_OFF, "automatic sync is off here", jiff::Timestamp::now().as_millisecond()));
+            note_state(t, crate::daemon::state::SYNC_OFF, |s| {
+                s.refused(
+                    crate::daemon::state::SYNC_OFF,
+                    "automatic sync is off here",
+                    jiff::Timestamp::now().as_millisecond(),
+                )
+            });
             return Next::After(o.every);
         }
         // Set up, and its policy unreadable: taken down as off is, but a
@@ -1031,7 +1308,15 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         Err(r) => return refused(c, o, t, &r),
     };
     let Some(me) = a.chain.devices().iter().find(|d| d.id() == a.device) else {
-        return refused(c, o, t, &Refusal::new("device_revoked", "this machine was removed from your machines"));
+        return refused(
+            c,
+            o,
+            t,
+            &Refusal::new(
+                "device_revoked",
+                "this machine was removed from your machines",
+            ),
+        );
     };
     let Some(sessions) = daemon_sessions(c, rt, &mut t.daemon) else {
         // A daemon that has gone is not announced; one starting is soon.
@@ -1039,29 +1324,69 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
-    let mut record = Announcement { device: a.device.to_string(), name: me.name.clone(), os: me.os.clone(), version: c.version.clone(), online_since_ms: o.online_since_ms, instances: t.instances.clone(), directories, sessions, capacity: None, repositories: Vec::new(), accepting: false, steer: Some(steer_of(&c.sessions)), form: form(), not_accepting_reason: None, assistant_record: gruntas_client::assistant::attributed::FORMAT, capabilities: vec![presence::STATE.into(), presence::WAKE.into()], teammates: None, auto_upgrade: None, ..Default::default() };
-    let (builds, agents) = t.pools.get_or_insert_with(|| pools_of(&Registry::default()));
+    let mut record = Announcement {
+        device: a.device.to_string(),
+        name: me.name.clone(),
+        os: me.os.clone(),
+        version: c.version.clone(),
+        online_since_ms: o.online_since_ms,
+        instances: t.instances.clone(),
+        directories,
+        sessions,
+        capacity: None,
+        repositories: Vec::new(),
+        accepting: false,
+        steer: Some(steer_of(&c.sessions)),
+        form: form(),
+        not_accepting_reason: None,
+        assistant_record: gruntas_client::assistant::attributed::FORMAT,
+        capabilities: vec![presence::STATE.into(), presence::WAKE.into()],
+        teammates: None,
+        auto_upgrade: None,
+        ..Default::default()
+    };
+    let (builds, agents) = t
+        .pools
+        .get_or_insert_with(|| pools_of(&Registry::default()));
     let capacity = capacity(builds, agents, c.socket.parent());
     let (in_use, total) = processor_load(&capacity);
     t.load.record(jiff::Timestamp::now(), in_use, total);
     // A person at the keyboard keeps their reserve (FL14): offered less.
     let attended = crate::keyboard::attended(c.socket.parent());
-    let capacity = if attended { crate::keyboard::reserved(capacity) } else { capacity };
+    let capacity = if attended {
+        crate::keyboard::reserved(capacity)
+    } else {
+        capacity
+    };
     fill(&mut record, &policy, capacity, (o.on_battery)());
     record.attended = attended;
     // The clones gruntas made for tasks (FL21): warm for the next.
-    record.cloned = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env).map(|r| super::clones::origins(&r, MAX_REPOSITORIES)).unwrap_or_default();
+    record.cloned = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env)
+        .map(|r| super::clones::origins(&r, MAX_REPOSITORIES))
+        .unwrap_or_default();
     // What a task can book here, and what one of each repository needs
     // (FL16, FL17).
     if let Some(home) = c.gruntas_home.as_deref() {
         let booked = crate::sizes::booked(home, &crate::daemon::registry::alive);
-        record.bookable_memory = record.capacity.map(|c| c.free_memory.saturating_sub(booked));
+        record.bookable_memory = record
+            .capacity
+            .map(|c| c.free_memory.saturating_sub(booked));
         let sizes = crate::sizes::sizes(home);
-        record.task_sizes = record.repositories.iter().filter_map(|r| sizes.get(&crate::sizes::task_kind(&r.origin)).map(|s| (r.origin.clone(), *s))).collect();
+        record.task_sizes = record
+            .repositories
+            .iter()
+            .filter_map(|r| {
+                sizes
+                    .get(&crate::sizes::task_kind(&r.origin))
+                    .map(|s| (r.origin.clone(), *s))
+            })
+            .collect();
     }
     // About to sleep (FL10): said until it says it woke, or for `ASLEEP_FOR`
     // at most, should that word be missed.
-    t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
+    t.asleep = t
+        .asleep
+        .filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
     record.asleep = t.asleep.is_some();
     record.features = t.features.lock().unwrap_or_else(|e| e.into_inner()).clone();
     {
@@ -1074,8 +1399,16 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         t.fetch_from = Some((!from.urls.is_empty()).then_some(from));
     }
     record.fetch_from = t.fetch_from.clone().flatten();
-    record.cant_fetch = c.gruntas_home.as_deref().and_then(super::fetchable::read).map(|r| r.cant_fetch).unwrap_or_default();
-    record.teammates = c.gruntas_home.as_deref().and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
+    record.cant_fetch = c
+        .gruntas_home
+        .as_deref()
+        .and_then(super::fetchable::read)
+        .map(|r| r.cant_fetch)
+        .unwrap_or_default();
+    record.teammates = c
+        .gruntas_home
+        .as_deref()
+        .and_then(|home| teammates_offer(home, &a.chain.root(), &record, &t.shareable));
     if let Some(shared) = record.teammates.as_mut() {
         shared.spend = t.spend.clone();
     }
@@ -1093,15 +1426,31 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         *last = Some(a);
         return Next::After(Duration::ZERO);
     }
-    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| Refusal::new("announcement_unsealed", e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| Refusal::from(&e)));
+    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device)
+        .map_err(|e| Refusal::new("announcement_unsealed", e))
+        .and_then(|sealed| {
+            a.api
+                .put_presence(&sealed, o.ttl)
+                .map_err(|e| Refusal::from(&e))
+        });
     if let Ok(put) = &sent
         && !put.commands.is_empty()
     {
         t.responsive.heard(Instant::now());
         // An add's order (the onboarding-link spec, D7) is its own seal,
         // judged and run by `add_link`; the rest are host commands.
-        let at = c.gruntas_home.as_ref().map(|home| super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
-        let rest = super::add_link::route(put.commands.clone(), &a.device, &a.keys, &a.chain, o.introductions.as_ref(), at);
+        let at = c.gruntas_home.as_ref().map(|home| super::add_link::Adding {
+            sessions: c.sessions.clone(),
+            home: home.clone(),
+        });
+        let rest = super::add_link::route(
+            put.commands.clone(),
+            &a.device,
+            &a.keys,
+            &a.chain,
+            o.introductions.as_ref(),
+            at,
+        );
         if !rest.is_empty() {
             Commands::take(commands, c, &a, &record.name, rest);
         }
@@ -1109,7 +1458,10 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     // Lock mode and the approval floors learned with no order to judge, at
     // the first refresh and once a minute after (`add_link`).
     if let (Ok(_), Some(i), Some(home)) = (&sent, &o.introductions, &c.gruntas_home) {
-        i.refresh_adds(super::add_link::Adding { sessions: c.sessions.clone(), home: home.clone() });
+        i.refresh_adds(super::add_link::Adding {
+            sessions: c.sessions.clone(),
+            home: home.clone(),
+        });
     }
     if let (Ok(put), Some(i)) = (&sent, &o.introductions)
         && !put.pairing_requests.is_empty()
@@ -1147,9 +1499,14 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     match sent {
         Ok(_) => {
             if let Some(at) = &t.announced {
-                at.store(jiff::Timestamp::now().as_millisecond(), std::sync::atomic::Ordering::Relaxed);
+                at.store(
+                    jiff::Timestamp::now().as_millisecond(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
             }
-            note_state(t, "up", |s| s.announced_at(jiff::Timestamp::now().as_millisecond()));
+            note_state(t, "up", |s| {
+                s.announced_at(jiff::Timestamp::now().as_millisecond())
+            });
             t.published = true;
             t.live.store(true, std::sync::atomic::Ordering::SeqCst);
             t.refreshes += 1;
@@ -1165,8 +1522,20 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
 fn pools_of(registry: &Registry) -> (crate::slots::Pool, crate::slots::Pool) {
     let env = gruntas_api::home::process_env;
     let runtime = crate::slots::runtime_dir(&env);
-    let builds = registry.builds.pool.clone().unwrap_or_else(|| crate::slots::Pool::new(runtime.clone(), crate::builds::POOL, (crate::builds::cores() / 4).max(1)));
-    let agents = registry.agents.clone().unwrap_or_else(|| crate::slots::Pool::new(runtime, crate::children::AGENT_SLOTS, crate::children::max_host()));
+    let builds = registry.builds.pool.clone().unwrap_or_else(|| {
+        crate::slots::Pool::new(
+            runtime.clone(),
+            crate::builds::POOL,
+            (crate::builds::cores() / 4).max(1),
+        )
+    });
+    let agents = registry.agents.clone().unwrap_or_else(|| {
+        crate::slots::Pool::new(
+            runtime,
+            crate::children::AGENT_SLOTS,
+            crate::children::max_host(),
+        )
+    });
     (builds, agents)
 }
 
@@ -1182,13 +1551,22 @@ fn steer_of(sessions: &Path) -> presence::Steer {
     }
 }
 
-fn daemon_sessions(c: &Config, rt: &tokio::runtime::Runtime, daemon: &mut Option<Daemon>) -> Option<Vec<String>> {
+fn daemon_sessions(
+    c: &Config,
+    rt: &tokio::runtime::Runtime,
+    daemon: &mut Option<Daemon>,
+) -> Option<Vec<String>> {
     rt.block_on(async {
         if daemon.as_ref().is_none_or(Daemon::closed) {
-            *daemon = Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true).await.ok();
+            *daemon = Daemon::connect_as(&c.socket, Path::new("/"), &c.version, false, true)
+                .await
+                .ok();
         }
         // Its own process: an answer within seconds, or none this tick.
-        let status = tokio::time::timeout(DAEMON_WAIT * 3, daemon.as_ref()?.status()).await.ok().and_then(Result::ok);
+        let status = tokio::time::timeout(DAEMON_WAIT * 3, daemon.as_ref()?.status())
+            .await
+            .ok()
+            .and_then(Result::ok);
         if status.is_none() {
             *daemon = None;
         }
@@ -1213,12 +1591,25 @@ impl Boards {
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
-        let upgrade = self.upgrade.as_ref().and_then(super::upgrades::Source::seen);
-        match boards::tick(&mut self.due, Some(&mut self.store), socket.parent().unwrap_or(Path::new("/")), a, &self.statistics_id, load, upgrade.as_ref()) {
+        let upgrade = self
+            .upgrade
+            .as_ref()
+            .and_then(super::upgrades::Source::seen);
+        match boards::tick(
+            &mut self.due,
+            Some(&mut self.store),
+            socket.parent().unwrap_or(Path::new("/")),
+            a,
+            &self.statistics_id,
+            load,
+            upgrade.as_ref(),
+        ) {
             Ok(()) => {}
             Err((code, message)) => {
                 if self.said.insert(code.clone()) {
-                    eprintln!("gruntas: this machine could not publish its status board to your other devices: {message} ({code}); it tries again shortly");
+                    eprintln!(
+                        "gruntas: this machine could not publish its status board to your other devices: {message} ({code}); it tries again shortly"
+                    );
                 }
                 return;
             }
@@ -1258,32 +1649,63 @@ impl TeamCopies {
         }
     }
 
-    fn publish(&mut self, home: &Path, a: &Announcer, record: &Announcement, offer: &presence::Teammates, ttl: u64) -> Result<(), String> {
+    fn publish(
+        &mut self,
+        home: &Path,
+        a: &Announcer,
+        record: &Announcement,
+        offer: &presence::Teammates,
+        ttl: u64,
+    ) -> Result<(), String> {
         if self.signing.is_none() {
             self.signing = Some(gruntas_client::keystore::Keystore::new(home).signing_key()?);
         }
         let signing = self.signing.as_ref().expect("just read");
-        let mut workspaces: Vec<&str> = offer.clusters.iter().map(|c| c.workspace.as_str()).collect();
+        let mut workspaces: Vec<&str> = offer
+            .clusters
+            .iter()
+            .map(|c| c.workspace.as_str())
+            .collect();
         workspaces.sort_unstable();
         workspaces.dedup();
         self.to.retain(|ws, _| workspaces.contains(&ws.as_str()));
         let mut failed = None;
         for ws in workspaces {
-            if self.to.get(ws).is_none_or(|(at, _, _)| at.elapsed() >= Self::EVERY) {
+            if self
+                .to
+                .get(ws)
+                .is_none_or(|(at, _, _)| at.elapsed() >= Self::EVERY)
+            {
                 let key = a.api.verify_key().map_err(|e| words(&e))?;
-                let me = super::people::Me { api: &a.api, chain: &a.chain, epoch: 0, device: a.device, signing, keys: &a.keys, user: key.user_id, name: String::new(), home };
+                let me = super::people::Me {
+                    api: &a.api,
+                    chain: &a.chain,
+                    epoch: 0,
+                    device: a.device,
+                    signing,
+                    keys: &a.keys,
+                    user: key.user_id,
+                    name: String::new(),
+                    home,
+                };
                 let read = match super::people::read(&me, ws) {
-                    Ok(super::people::State::Pinned(l)) => (super::team::recipients(&a.api, home, &l, &a.chain.root(), &offer.clusters), l.time()),
+                    Ok(super::people::State::Pinned(l)) => (
+                        super::team::recipients(&a.api, home, &l, &a.chain.root(), &offer.clusters),
+                        l.time(),
+                    ),
                     Ok(_) => (Vec::new(), 0),
                     Err(e) => {
                         failed.get_or_insert(e.message);
                         continue;
                     }
                 };
-                self.to.insert(ws.to_string(), (Instant::now(), read.0, read.1));
+                self.to
+                    .insert(ws.to_string(), (Instant::now(), read.0, read.1));
             }
             let (_, to, at) = &self.to[ws];
-            let Some(mut copy) = record.for_teammates(*at).filter(|_| !to.is_empty()) else { continue };
+            let Some(mut copy) = record.for_teammates(*at).filter(|_| !to.is_empty()) else {
+                continue;
+            };
             // This workspace's clusters alone: teammates here learn nothing
             // of the machine's other workspaces.
             if let Some(t) = copy.teammates.as_mut() {
@@ -1321,7 +1743,9 @@ impl PeopleList {
             Ok(_) => self.said = None,
             Err(e) => {
                 if self.said.replace(e.to_string()).is_none() {
-                    eprintln!("gruntas: this machine could not keep your workspace's people list: {e}");
+                    eprintln!(
+                        "gruntas: this machine could not keep your workspace's people list: {e}"
+                    );
                 }
             }
         }
@@ -1362,31 +1786,72 @@ impl Rings {
     /// `NAMES_EVERY` at most; nothing is read in between.
     /// A change a browser made to this machine's names, found by the
     /// refresh, is rung from `dir` (`renames::ring_browser`).
-    fn names(&mut self, dir: &Path, home: Option<&Path>, a: &Announcer, chain_name: &str) -> (String, String) {
-        let Some(home) = home else { return (chain_name.to_string(), chain_name.to_string()) };
-        if self.names_at.is_none_or(|at| at.elapsed() >= Self::NAMES_EVERY) {
+    fn names(
+        &mut self,
+        dir: &Path,
+        home: Option<&Path>,
+        a: &Announcer,
+        chain_name: &str,
+    ) -> (String, String) {
+        let Some(home) = home else {
+            return (chain_name.to_string(), chain_name.to_string());
+        };
+        if self
+            .names_at
+            .is_none_or(|at| at.elapsed() >= Self::NAMES_EVERY)
+        {
             self.names_at = Some(Instant::now());
             if self.person.is_none() {
                 self.person = a.api.user_id().ok();
             }
             if let Some(user) = &self.person {
-                let current = super::machine_names::current(&super::records::Registry(&a.api), user, &a.keys, &a.chain, home);
+                let current = super::machine_names::current(
+                    &super::records::Registry(&a.api),
+                    user,
+                    &a.keys,
+                    &a.chain,
+                    home,
+                );
                 let env = |k: &str| std::env::var(k).unwrap_or_default();
-                let status = super::tailscale::status(&super::tailscale::socket(&env)).ok().filter(super::tailscale::Status::running);
+                let status = super::tailscale::status(&super::tailscale::socket(&env))
+                    .ok()
+                    .filter(super::tailscale::Status::running);
                 let me = a.device.to_string();
-                let named = super::machine_names::Named::kept(home, user, &a.chain, &me, status.as_ref());
-                if let (Some(held), Some(m)) = (&current.held, named.machines.iter().find(|m| m.device == me)) {
+                let named =
+                    super::machine_names::Named::kept(home, user, &a.chain, &me, status.as_ref());
+                if let (Some(held), Some(m)) = (
+                    &current.held,
+                    named.machines.iter().find(|m| m.device == me),
+                ) {
                     super::renames::ring_browser(dir, m, &held.names, jiff::Timestamp::now());
                 }
-                self.named = named.view(&me).map(|v| (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)));
+                self.named = named.view(&me).map(|v| {
+                    (
+                        if v.chosen {
+                            v.typed().to_string()
+                        } else {
+                            v.name.clone()
+                        },
+                        super::machine_names::label(&v),
+                    )
+                });
             }
         }
-        self.named.clone().unwrap_or_else(|| (chain_name.to_string(), chain_name.to_string()))
+        self.named
+            .clone()
+            .unwrap_or_else(|| (chain_name.to_string(), chain_name.to_string()))
     }
 
     /// This machine's events looked at and its waiting rings sent, at most
     /// once every `EVERY`; a failure said once in host.log.
-    fn tick(&mut self, socket: &Path, sessions: &Path, home: Option<&Path>, a: &Announcer, record: Option<&gruntas_client::assistant::AssistantRecord>) {
+    fn tick(
+        &mut self,
+        socket: &Path,
+        sessions: &Path,
+        home: Option<&Path>,
+        a: &Announcer,
+        record: Option<&gruntas_client::assistant::AssistantRecord>,
+    ) {
         if self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
             return;
         }
@@ -1394,7 +1859,14 @@ impl Rings {
         let dir = socket.parent().unwrap_or(Path::new("/"));
         let now = jiff::Timestamp::now();
         let tasks = boards::board(dir, &a.device).tasks;
-        match super::rings::observe(dir, &tasks, record, &a.device, super::remote::permission_prompts(sessions) == "allow", now) {
+        match super::rings::observe(
+            dir,
+            &tasks,
+            record,
+            &a.device,
+            super::remote::permission_prompts(sessions) == "allow",
+            now,
+        ) {
             Ok(()) => self.unkept = None,
             Err(e) => {
                 if self.unkept.replace(e.to_string()).is_none() {
@@ -1402,17 +1874,27 @@ impl Rings {
                 }
             }
         }
-        let chain_name = a.chain.devices().iter().find(|d| d.id() == a.device).map(|d| d.name.clone()).unwrap_or_default();
+        let chain_name = a
+            .chain
+            .devices()
+            .iter()
+            .find(|d| d.id() == a.device)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
         let (name, shown) = self.names(dir, home, a, &chain_name);
         // What the sessions the person messaged from the chat did since
         // (D12), said in the chat; a failure said once, as a ring's is.
         let lists = crate::daemon::lists::Store::read(dir, now).ok();
-        let said = super::follow::observe(dir, &shown, &tasks, lists.as_ref(), now).map_err(|e| e.to_string()).and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
+        let said = super::follow::observe(dir, &shown, &tasks, lists.as_ref(), now)
+            .map_err(|e| e.to_string())
+            .and_then(|()| super::follow::flush(dir, a.api.as_ref(), now));
         match said {
             Ok(()) => self.follow_said = None,
             Err(e) => {
                 if self.follow_said.replace(e.clone()).is_none() {
-                    eprintln!("gruntas: this machine could not tell your chat yet: {e}; it tries again shortly, for up to a day");
+                    eprintln!(
+                        "gruntas: this machine could not tell your chat yet: {e}; it tries again shortly, for up to a day"
+                    );
                 }
             }
         }
@@ -1420,7 +1902,9 @@ impl Rings {
             Ok(()) => self.said = None,
             Err(e) => {
                 if self.said.replace(e.clone()).is_none() {
-                    eprintln!("gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day");
+                    eprintln!(
+                        "gruntas: this machine could not ring your phone yet: {e}; it tries again shortly, for up to a day"
+                    );
                 }
             }
         }
@@ -1454,7 +1938,10 @@ impl Records {
             Some(k) if k.device() == a.device => k,
             k => {
                 self.person = None;
-                k.insert(super::records::Keeper::new(a.device, c.gruntas_home.clone()))
+                k.insert(super::records::Keeper::new(
+                    a.device,
+                    c.gruntas_home.clone(),
+                ))
             }
         };
         if self.person.is_none() {
@@ -1467,13 +1954,26 @@ impl Records {
             }
             return;
         };
-        let problems = keeper.refresh(&super::records::Registry(&a.api), &super::records::Reader { person, keys: &a.keys, chain: &a.chain });
+        let problems = keeper.refresh(
+            &super::records::Registry(&a.api),
+            &super::records::Reader {
+                person,
+                keys: &a.keys,
+                chain: &a.chain,
+            },
+        );
         // The status line's segment, kept for the plugin to read (D15).
         if let Some(dir) = c.socket.parent() {
-            let segment = crate::assistant::status::segment(keeper.assistant().map(|o| &o.record), keeper.notebook().map(|o| &o.record));
+            let segment = crate::assistant::status::segment(
+                keeper.assistant().map(|o| &o.record),
+                keeper.notebook().map(|o| &o.record),
+            );
             crate::assistant::status::keep(dir, segment.as_ref(), jiff::Timestamp::now());
         }
-        if problems.iter().all(|p| matches!(p, super::records::Problem::Refused { .. })) {
+        if problems
+            .iter()
+            .all(|p| matches!(p, super::records::Problem::Refused { .. }))
+        {
             self.said.clear();
         }
         for p in problems {
@@ -1521,33 +2021,75 @@ fn note_state(t: &mut Ticks, what: &str, f: impl FnOnce(&mut crate::daemon::stat
 /// for the commands here (A14). Announced or not: paused, with sync off or
 /// with the registry down, the commands still ask the server.
 fn read_accounts(c: &Config, o: &Options, t: &mut Ticks) {
-    let changed = t.state.as_deref().and_then(crate::daemon::state::read).and_then(|s| s.accounts_changed_ms);
+    let changed = t
+        .state
+        .as_deref()
+        .and_then(crate::daemon::state::read)
+        .and_then(|s| s.accounts_changed_ms);
     let began = jiff::Timestamp::now().as_millisecond();
     let again = t.accounts_at.is_some_and(|(_, knew)| knew != changed);
     // By the wall clock, as `accounts_seen` is: a read before a sleep is old.
-    let fresh = t.accounts_at.is_some_and(|(at, _)| (0..FRESH_EVERY.as_millis() as i64).contains(&(began - at)));
+    let fresh = t
+        .accounts_at
+        .is_some_and(|(at, _)| (0..FRESH_EVERY.as_millis() as i64).contains(&(began - at)));
     if !again && fresh && !t.instances.is_empty() {
         return;
     }
     if again {
         // A "signed in" believed for a minute may be of the login that changed.
-        t.instances.iter().for_each(|i| crate::readiness::forget(&i.name));
+        t.instances
+            .iter()
+            .for_each(|i| crate::readiness::forget(&i.name));
     }
     t.accounts_at = Some((began, changed));
     let (registry, reports) = (o.instances)();
     t.instances = instances(&registry, &reports, (o.catalog)().as_deref());
     // Before they are recorded, which says whether each is at its limit (A15).
     if let Some(home) = c.gruntas_home.as_deref() {
-        with_usage(&mut t.instances, &crate::usage::Usage::in_home(home).read(), jiff::Timestamp::now().as_millisecond());
+        with_usage(
+            &mut t.instances,
+            &crate::usage::Usage::in_home(home).read(),
+            jiff::Timestamp::now().as_millisecond(),
+        );
     }
     if let Some(home) = &t.state {
-        let of = |name: &str| registry.instances.get(name)?.backend.as_ref()?.home.as_ref().map(|h| h.display().to_string());
-        let accounts = t.instances.iter().map(|i| crate::daemon::state::Account { name: i.name.clone(), ready: i.ready, state: i.state.clone(), kind: i.kind.clone(), limited: i.limited(began), home: of(&i.name) }).collect();
+        let of = |name: &str| {
+            registry
+                .instances
+                .get(name)?
+                .backend
+                .as_ref()?
+                .home
+                .as_ref()
+                .map(|h| h.display().to_string())
+        };
+        let accounts = t
+            .instances
+            .iter()
+            .map(|i| crate::daemon::state::Account {
+                name: i.name.clone(),
+                ready: i.ready,
+                state: i.state.clone(),
+                kind: i.kind.clone(),
+                limited: i.limited(began),
+                home: of(&i.name),
+            })
+            .collect();
         crate::daemon::state::note(home, |s| s.accounts_read(accounts, began, changed));
     }
-    t.shareable = registry.instances.values().filter(|i| super::sharing::shareable(i).is_ok()).map(|i| i.name.clone()).collect();
+    t.shareable = registry
+        .instances
+        .values()
+        .filter(|i| super::sharing::shareable(i).is_ok())
+        .map(|i| i.name.clone())
+        .collect();
     t.pools = Some(pools_of(&registry));
-    t.spend = c.gruntas_home.as_deref().and_then(|home| crate::spend::read(home).ok()).map(|turns| crate::spend::totals(&turns)).unwrap_or_default();
+    t.spend = c
+        .gruntas_home
+        .as_deref()
+        .and_then(|home| crate::spend::read(home).ok())
+        .map(|turns| crate::spend::totals(&turns))
+        .unwrap_or_default();
 }
 
 /// The codes that say this device may no longer act for the person: the
@@ -1562,7 +2104,11 @@ pub const UNAUTHORIZED_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// A registry error in a person's words: its message, and its fix.
 pub fn words(e: &gruntas_api::Error) -> String {
-    let message = e.body.get("message").and_then(|m| m.as_str()).unwrap_or_default();
+    let message = e
+        .body
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or_default();
     match (message, e.fix()) {
         ("", f) if f.is_empty() => format!("the registry answered {}", e.status),
         (m, f) if f.is_empty() => m.to_string(),
@@ -1607,7 +2153,9 @@ fn refused(c: &Config, o: &Options, t: &mut Ticks, r: &Refusal) -> Next {
             _ if code == "unauthorized" => "it tries again in five minutes".to_string(),
             _ => "it tries again shortly".to_string(),
         };
-        eprintln!("gruntas: this machine could not announce itself to your other devices: {message} ({code}); {then}");
+        eprintln!(
+            "gruntas: this machine could not announce itself to your other devices: {message} ({code}); {then}"
+        );
     }
     next
 }
@@ -1622,8 +2170,19 @@ mod tests {
     /// gruntas's own, or a 4xx, is not.
     #[test]
     fn r_onb2_8_a_refusal_says_whether_the_registry_was_busy_or_down() {
-        let error = |status: u16, code: &str| gruntas_api::Error { status, body: [("error".to_string(), serde_json::json!(code))].into_iter().collect() };
-        for (status, code, retryable) in [(500, "internal_server_error", true), (429, "rate_limited", true), (503, "http_503", true), (400, "invalid_presence", false), (401, "unauthorized", false)] {
+        let error = |status: u16, code: &str| gruntas_api::Error {
+            status,
+            body: [("error".to_string(), serde_json::json!(code))]
+                .into_iter()
+                .collect(),
+        };
+        for (status, code, retryable) in [
+            (500, "internal_server_error", true),
+            (429, "rate_limited", true),
+            (503, "http_503", true),
+            (400, "invalid_presence", false),
+            (401, "unauthorized", false),
+        ] {
             let r = Refusal::from(&error(status, code));
             assert_eq!((r.code.as_str(), r.retryable), (code, retryable));
         }
@@ -1634,7 +2193,12 @@ mod tests {
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["lastError"]["retryable"], true);
         s.refused("invalid_presence", "no", 2);
-        assert!(serde_json::to_value(&s).unwrap()["lastError"].get("retryable").is_none(), "written only when true");
+        assert!(
+            serde_json::to_value(&s).unwrap()["lastError"]
+                .get("retryable")
+                .is_none(),
+            "written only when true"
+        );
     }
 
     const NOT_SET_UP_FOR_TEST: &str = crate::daemon::state::NOT_SET_UP;
@@ -1642,25 +2206,82 @@ mod tests {
     #[test]
     fn the_os_names_a_form_or_none() {
         use presence::Form::{Desktop, Laptop, Mini};
-        assert_eq!([3, 9, 10, 31, 35, 17, 1, 0].map(form_of_chassis), [Some(Desktop), Some(Laptop), Some(Laptop), Some(Laptop), Some(Mini), None, None, None]);
-        assert_eq!(["Macmini9,1", "MacBookPro18,1", "MacBookAir10,1", "iMac21,1", "MacPro7,1", "Mac14,3", ""].map(form_of_mac_model), [Some(Mini), Some(Laptop), Some(Laptop), Some(Desktop), Some(Desktop), None, None]);
-        assert_eq!(["Mac mini", "MacBook Pro", "Mac Studio", "iMac", "Something"].map(form_of_mac_name), [Some(Mini), Some(Laptop), Some(Desktop), Some(Desktop), None]);
+        assert_eq!(
+            [3, 9, 10, 31, 35, 17, 1, 0].map(form_of_chassis),
+            [
+                Some(Desktop),
+                Some(Laptop),
+                Some(Laptop),
+                Some(Laptop),
+                Some(Mini),
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(
+            [
+                "Macmini9,1",
+                "MacBookPro18,1",
+                "MacBookAir10,1",
+                "iMac21,1",
+                "MacPro7,1",
+                "Mac14,3",
+                ""
+            ]
+            .map(form_of_mac_model),
+            [
+                Some(Mini),
+                Some(Laptop),
+                Some(Laptop),
+                Some(Desktop),
+                Some(Desktop),
+                None,
+                None
+            ]
+        );
+        assert_eq!(
+            ["Mac mini", "MacBook Pro", "Mac Studio", "iMac", "Something"].map(form_of_mac_name),
+            [Some(Mini), Some(Laptop), Some(Desktop), Some(Desktop), None]
+        );
     }
 
     /// W1 D8: a machine's sessions in its daemon's directory, registered
     /// and saved as the daemon keeps them.
     fn daemon_with(dir: &Path, sessions: &[(&str, Option<u32>, bool)]) {
         use crate::protocol::{Activity, PluginHarness, Registration};
-        let (mut tasks, mut registry) = (crate::daemon::tasks::Tasks::default(), crate::daemon::registry::Registry::default());
+        let (mut tasks, mut registry) = (
+            crate::daemon::tasks::Tasks::default(),
+            crate::daemon::registry::Registry::default(),
+        );
         let now = crate::daemon::tasks::now();
         for (id, pid, ready) in sessions {
-            let r = Activity::Register(Registration { session_id: (*id).into(), harness: PluginHarness::Claude, harness_pid: *pid, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None });
+            let r = Activity::Register(Registration {
+                session_id: (*id).into(),
+                harness: PluginHarness::Claude,
+                harness_pid: *pid,
+                config_home: None,
+                cwd: None,
+                repository: None,
+                transcript_path: None,
+                attendance: None,
+            });
             tasks.apply(&r, &now);
             registry.apply(&r);
             // Its first prompt: no longer waiting at its start.
-            tasks.apply(&Activity::Active { session_id: (*id).into() }, &now);
+            tasks.apply(
+                &Activity::Active {
+                    session_id: (*id).into(),
+                },
+                &now,
+            );
             if *ready {
-                tasks.apply(&Activity::TurnEnd { session_id: (*id).into() }, &now);
+                tasks.apply(
+                    &Activity::TurnEnd {
+                        session_id: (*id).into(),
+                    },
+                    &now,
+                );
                 tasks.turn_end(id, false, &now);
             }
         }
@@ -1670,7 +2291,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("gruntas-w1-slots-{name}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("gruntas-w1-slots-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -1680,7 +2302,10 @@ mod tests {
     #[test]
     fn w1_03_slots_count_working_sessions_once_each() {
         let d = scratch("count");
-        let (builds, agents) = (crate::slots::Pool::new(d.join("run"), "builds", 2), crate::slots::Pool::new(d.join("run"), "agents", 8));
+        let (builds, agents) = (
+            crate::slots::Pool::new(d.join("run"), "builds", 2),
+            crate::slots::Pool::new(d.join("run"), "agents", 8),
+        );
         // The delegated task's slot, held by this process as the daemon
         // holds it, and named for its session; the daemon is the ancestor
         // of every session it starts, the other two among them.
@@ -1690,8 +2315,22 @@ mod tests {
         slot.name(Some("delegated"));
         let me = std::process::id();
         let gone = 0x7fff_fff0;
-        daemon_with(&d.join("daemon"), &[("w1", Some(gone), false), ("w2", None, false), ("w3", Some(me), false), ("ready", Some(gone + 2), true), ("delegated", Some(me), false)]);
-        assert_eq!(capacity(&builds, &agents, Some(&d.join("daemon"))).agent_slots.in_use, 4);
+        daemon_with(
+            &d.join("daemon"),
+            &[
+                ("w1", Some(gone), false),
+                ("w2", None, false),
+                ("w3", Some(me), false),
+                ("ready", Some(gone + 2), true),
+                ("delegated", Some(me), false),
+            ],
+        );
+        assert_eq!(
+            capacity(&builds, &agents, Some(&d.join("daemon")))
+                .agent_slots
+                .in_use,
+            4
+        );
         // A harness exits: the daemon marks it so, and the next read drops it.
         let dir = d.join("daemon");
         let mut tasks = crate::daemon::tasks::Tasks::read(&dir);
@@ -1709,13 +2348,44 @@ mod tests {
             _ => None,
         };
         use crate::slots::Holder;
-        let working = vec![("a".to_string(), Some(30)), ("b".to_string(), Some(40)), ("b".to_string(), Some(40)), ("c".to_string(), None), ("d".to_string(), Some(30))];
-        let run = Holder { pid: 10, session: None, named: false };
-        let host = Holder { pid: 20, session: Some("d".into()), named: true };
-        assert_eq!(crate::board::unslotted(&working, &[run], &parent), 2, "a and d are under `gruntas run`'s holder; b counts once");
-        assert_eq!(crate::board::unslotted(&working, std::slice::from_ref(&host), &parent), 3, "the daemon's slot is d's alone, not its descendants'");
-        let pending = Holder { pid: 20, session: None, named: true };
-        assert_eq!(crate::board::unslotted(&working, &[pending], &|_| panic!("no walk without a holder to find")), 4);
+        let working = vec![
+            ("a".to_string(), Some(30)),
+            ("b".to_string(), Some(40)),
+            ("b".to_string(), Some(40)),
+            ("c".to_string(), None),
+            ("d".to_string(), Some(30)),
+        ];
+        let run = Holder {
+            pid: 10,
+            session: None,
+            named: false,
+        };
+        let host = Holder {
+            pid: 20,
+            session: Some("d".into()),
+            named: true,
+        };
+        assert_eq!(
+            crate::board::unslotted(&working, &[run], &parent),
+            2,
+            "a and d are under `gruntas run`'s holder; b counts once"
+        );
+        assert_eq!(
+            crate::board::unslotted(&working, std::slice::from_ref(&host), &parent),
+            3,
+            "the daemon's slot is d's alone, not its descendants'"
+        );
+        let pending = Holder {
+            pid: 20,
+            session: None,
+            named: true,
+        };
+        assert_eq!(
+            crate::board::unslotted(&working, &[pending], &|_| panic!(
+                "no walk without a holder to find"
+            )),
+            4
+        );
     }
 
     /// W1-03: a machine full of working interactive sessions is not picked
@@ -1724,30 +2394,112 @@ mod tests {
     #[test]
     fn w1_03_working_sessions_fill_a_machine_ready_ones_do_not() {
         let d = scratch("full");
-        let (builds, agents) = (crate::slots::Pool::new(d.join("run"), "builds", 2), crate::slots::Pool::new(d.join("run"), "agents", 3));
+        let (builds, agents) = (
+            crate::slots::Pool::new(d.join("run"), "builds", 2),
+            crate::slots::Pool::new(d.join("run"), "agents", 3),
+        );
         let gone = 0x7fff_ff00;
-        daemon_with(&d.join("working"), &[("a", Some(gone), false), ("b", Some(gone + 1), false), ("c", Some(gone + 2), false)]);
-        daemon_with(&d.join("ready"), &[("a", Some(gone), true), ("b", Some(gone + 1), true), ("c", Some(gone + 2), true)]);
+        daemon_with(
+            &d.join("working"),
+            &[
+                ("a", Some(gone), false),
+                ("b", Some(gone + 1), false),
+                ("c", Some(gone + 2), false),
+            ],
+        );
+        daemon_with(
+            &d.join("ready"),
+            &[
+                ("a", Some(gone), true),
+                ("b", Some(gone + 1), true),
+                ("c", Some(gone + 2), true),
+            ],
+        );
         let full = capacity(&builds, &agents, Some(&d.join("working")));
         let parked = capacity(&builds, &agents, Some(&d.join("ready")));
-        let busy = |c: &presence::Capacity| super::super::placement::busy(&presence::Capacity { load_1m: 0.0, free_memory: u64::MAX, ..*c });
+        let busy = |c: &presence::Capacity| {
+            super::super::placement::busy(&presence::Capacity {
+                load_1m: 0.0,
+                free_memory: u64::MAX,
+                ..*c
+            })
+        };
         assert_eq!(busy(&full).as_deref(), Some("3 of 3 agent slots in use"));
         assert_eq!(busy(&parked), None);
-        let mut offer = presence::Teammates { owner: String::new(), clusters: Vec::new(), shareable: Vec::new(), slots: presence::Slots { in_use: 0, total: 2 }, spend: Vec::new(), people_list_at: 0 };
+        let mut offer = presence::Teammates {
+            owner: String::new(),
+            clusters: Vec::new(),
+            shareable: Vec::new(),
+            slots: presence::Slots {
+                in_use: 0,
+                total: 2,
+            },
+            spend: Vec::new(),
+            people_list_at: 0,
+        };
         limit_offer(&mut offer, Some(&full));
-        assert_eq!(offer.slots, presence::Slots { in_use: 2, total: 2 }, "no room offered on a full machine");
-        let mut offer = presence::Teammates { slots: presence::Slots { in_use: 0, total: 2 }, ..offer };
+        assert_eq!(
+            offer.slots,
+            presence::Slots {
+                in_use: 2,
+                total: 2
+            },
+            "no room offered on a full machine"
+        );
+        let mut offer = presence::Teammates {
+            slots: presence::Slots {
+                in_use: 0,
+                total: 2,
+            },
+            ..offer
+        };
         limit_offer(&mut offer, Some(&parked));
-        assert_eq!(offer.slots, presence::Slots { in_use: 0, total: 2 });
+        assert_eq!(
+            offer.slots,
+            presence::Slots {
+                in_use: 0,
+                total: 2
+            }
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     fn record() -> Announcement {
-        Announcement { device: "d".into(), name: "n".into(), os: "linux".into(), version: "1\n".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, steer: None, form: None, not_accepting_reason: None, assistant_record: 0, capabilities: Vec::new(), teammates: None, auto_upgrade: None, ..Default::default() }
+        Announcement {
+            device: "d".into(),
+            name: "n".into(),
+            os: "linux".into(),
+            version: "1\n".into(),
+            online_since_ms: 0,
+            instances: Vec::new(),
+            directories: Vec::new(),
+            sessions: Vec::new(),
+            capacity: None,
+            repositories: Vec::new(),
+            accepting: false,
+            steer: None,
+            form: None,
+            not_accepting_reason: None,
+            assistant_record: 0,
+            capabilities: Vec::new(),
+            teammates: None,
+            auto_upgrade: None,
+            ..Default::default()
+        }
     }
 
     fn instance(name: &str, models: usize) -> AnnouncedInstance {
-        AnnouncedInstance { name: name.into(), kind: "anthropic-api".into(), ready: true, state: "ready".into(), fix: Some("a\u{202e}b".into()), models: (0..models).map(|i| format!("model-{i:03}")).collect(), limit: None, login: None, windows: Vec::new() }
+        AnnouncedInstance {
+            name: name.into(),
+            kind: "anthropic-api".into(),
+            ready: true,
+            state: "ready".into(),
+            fix: Some("a\u{202e}b".into()),
+            models: (0..models).map(|i| format!("model-{i:03}")).collect(),
+            limit: None,
+            login: None,
+            windows: Vec::new(),
+        }
     }
 
     /// GA01 (D8): a host that was delivered a command refreshes every 2 s
@@ -1759,11 +2511,26 @@ mod tests {
         assert_eq!(r.every(every, t0), every, "no command yet: the usual 10 s");
         r.heard(t0);
         assert_eq!(r.every(every, t0), Duration::from_secs(2));
-        assert_eq!(r.every(every, t0 + Duration::from_secs(119)), Duration::from_secs(2));
-        assert_eq!(r.every(every, t0 + Duration::from_secs(120)), every, "two minutes on: back to 10 s");
+        assert_eq!(
+            r.every(every, t0 + Duration::from_secs(119)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            r.every(every, t0 + Duration::from_secs(120)),
+            every,
+            "two minutes on: back to 10 s"
+        );
         r.heard(t0 + Duration::from_secs(100));
-        assert_eq!(r.every(every, t0 + Duration::from_secs(200)), Duration::from_secs(2), "another command keeps it quick");
-        assert_eq!(r.every(Duration::from_millis(50), t0 + Duration::from_secs(200)), Duration::from_millis(50), "never slower than asked");
+        assert_eq!(
+            r.every(every, t0 + Duration::from_secs(200)),
+            Duration::from_secs(2),
+            "another command keeps it quick"
+        );
+        assert_eq!(
+            r.every(Duration::from_millis(50), t0 + Duration::from_secs(200)),
+            Duration::from_millis(50),
+            "never slower than asked"
+        );
     }
 
     /// R-HOST-3: the record is brought within its bounds before it is
@@ -1773,23 +2540,46 @@ mod tests {
     fn r_host_3_an_announcement_is_trimmed_to_its_bounds_models_first() {
         let mut a = record();
         a.instances = vec![instance("anthropic", 40), instance("bad\nname", 1)];
-        a.directories = (0..100).map(|i| format!("/work/{}/{i}", "d".repeat(150))).chain(["/evil\u{202e}".into()]).collect();
+        a.directories = (0..100)
+            .map(|i| format!("/work/{}/{i}", "d".repeat(150)))
+            .chain(["/evil\u{202e}".into()])
+            .collect();
         a.sessions = (0..300).map(|i| format!("{i:036}")).collect();
         fit(&mut a);
         a.check().unwrap();
         assert_eq!(a.version, "1 ");
-        assert_eq!(a.instances.len(), 1, "the instance whose name is refused is left out");
+        assert_eq!(
+            a.instances.len(),
+            1,
+            "the instance whose name is refused is left out"
+        );
         assert_eq!(a.instances[0].fix.as_deref(), Some("a b"));
-        assert!(a.instances[0].models.is_empty(), "models go first: {:?}", a.instances[0].models);
-        assert!(a.directories.len() < MAX_DIRECTORIES && a.directories.iter().all(|d| d.starts_with("/work/")), "then directories");
+        assert!(
+            a.instances[0].models.is_empty(),
+            "models go first: {:?}",
+            a.instances[0].models
+        );
+        assert!(
+            a.directories.len() < MAX_DIRECTORIES
+                && a.directories.iter().all(|d| d.starts_with("/work/")),
+            "then directories"
+        );
         assert_eq!(a.sessions.len(), MAX_SESSIONS, "sessions are not reached");
-        assert_eq!(a.sessions[0], format!("{:036}", 300 - MAX_SESSIONS), "the oldest went to the count");
+        assert_eq!(
+            a.sessions[0],
+            format!("{:036}", 300 - MAX_SESSIONS),
+            "the oldest went to the count"
+        );
 
         let mut small = record();
         small.instances = vec![instance("anthropic", 3)];
         small.directories = vec!["/work/a".into()];
         fit(&mut small);
-        assert_eq!((small.instances[0].models.len(), small.directories.len()), (3, 1), "a record within its bounds keeps everything");
+        assert_eq!(
+            (small.instances[0].models.len(), small.directories.len()),
+            (3, 1),
+            "a record within its bounds keeps everything"
+        );
     }
 
     /// FL18: windows past their bound are cut to it, and a record over its
@@ -1797,13 +2587,32 @@ mod tests {
     #[test]
     fn fl18_usage_windows_go_before_models() {
         use gruntas_client::presence::AnnouncedWindow;
-        let w = |i: i64| AnnouncedWindow { window: format!("window_{i}_{}", "w".repeat(40)), status: crate::protocol::LimitState::Allowed, used_percent: Some(1.0), resets_at_ms: Some(i), seen_at_ms: i };
+        let w = |i: i64| AnnouncedWindow {
+            window: format!("window_{i}_{}", "w".repeat(40)),
+            status: crate::protocol::LimitState::Allowed,
+            used_percent: Some(1.0),
+            resets_at_ms: Some(i),
+            seen_at_ms: i,
+        };
         let mut a = record();
-        a.instances = (0..MAX_INSTANCES).map(|i| AnnouncedInstance { windows: (0..6).map(w).collect(), ..instance(&format!("i{i}"), 2) }).collect();
+        a.instances = (0..MAX_INSTANCES)
+            .map(|i| AnnouncedInstance {
+                windows: (0..6).map(w).collect(),
+                ..instance(&format!("i{i}"), 2)
+            })
+            .collect();
         fit(&mut a);
         a.check().unwrap();
-        assert!(a.instances.iter().all(|i| i.models.len() == 2), "no model went");
-        assert!(a.instances.iter().all(|i| i.windows.len() < presence::MAX_WINDOWS && i.windows.first() == Some(&w(0))), "the newest windows stay");
+        assert!(
+            a.instances.iter().all(|i| i.models.len() == 2),
+            "no model went"
+        );
+        assert!(
+            a.instances.iter().all(
+                |i| i.windows.len() < presence::MAX_WINDOWS && i.windows.first() == Some(&w(0))
+            ),
+            "the newest windows stay"
+        );
     }
 
     /// R-CLU-24: teammate spend is cut to its count keeping the largest
@@ -1811,17 +2620,51 @@ mod tests {
     /// the models that route work.
     #[test]
     fn r_clu_24_teammate_spend_keeps_the_largest_bills_and_goes_before_models() {
-        let row = |i: usize| presence::TeammateSpend { teammate: format!("{i:064x}"), name: format!("person {i}"), instance: "work-api".into(), sessions: 1, tokens: 1, generated: 1, usd: i as f64, unpriced: false };
+        let row = |i: usize| presence::TeammateSpend {
+            teammate: format!("{i:064x}"),
+            name: format!("person {i}"),
+            instance: "work-api".into(),
+            sessions: 1,
+            tokens: 1,
+            generated: 1,
+            usd: i as f64,
+            unpriced: false,
+        };
         let mut a = record();
         a.instances = vec![instance("anthropic", 20)];
-        a.teammates = Some(presence::Teammates { spend: (0..100).map(row).chain([presence::TeammateSpend { name: "bad\u{1b}".into(), usd: 1e9, ..row(0) }]).collect(), ..presence::Teammates::default() });
-        a.directories = (0..64).map(|i| format!("/work/{}/{i}", "d".repeat(100))).collect();
+        a.teammates = Some(presence::Teammates {
+            spend: (0..100)
+                .map(row)
+                .chain([presence::TeammateSpend {
+                    name: "bad\u{1b}".into(),
+                    usd: 1e9,
+                    ..row(0)
+                }])
+                .collect(),
+            ..presence::Teammates::default()
+        });
+        a.directories = (0..64)
+            .map(|i| format!("/work/{}/{i}", "d".repeat(100)))
+            .collect();
         fit(&mut a);
         a.check().unwrap();
         let spend = &a.teammates.as_ref().unwrap().spend;
-        assert!(spend.len() < presence::MAX_SPEND, "spend went first: {}", spend.len());
-        assert!(spend.iter().all(|s| s.usd >= 99.0 - presence::MAX_SPEND as f64 && !s.name.contains('\u{1b}')), "the largest kept, the refused name left out");
-        assert_eq!(a.instances[0].models.len(), 20, "models are kept while spend can go");
+        assert!(
+            spend.len() < presence::MAX_SPEND,
+            "spend went first: {}",
+            spend.len()
+        );
+        assert!(
+            spend
+                .iter()
+                .all(|s| s.usd >= 99.0 - presence::MAX_SPEND as f64 && !s.name.contains('\u{1b}')),
+            "the largest kept, the refused name left out"
+        );
+        assert_eq!(
+            a.instances[0].models.len(),
+            20,
+            "models are kept while spend can go"
+        );
     }
 
     /// Auto-upgrade R-AUP-17: the auto-upgrade reason is cleaned and cut to
@@ -1830,30 +2673,58 @@ mod tests {
     /// the capacity.
     #[test]
     fn r_aup_17_the_auto_upgrade_state_has_its_place_in_the_shrink_order() {
-        let upgrade = presence::AutoUpgrade { state: presence::UpgradeState::Blocked, reason: Some(format!("bad\u{1b}sig{}", "é".repeat(presence::MAX_UPGRADE_REASON))), staged: Some("2026.12.12".into()), restart_due_ms: Some(1) };
+        let upgrade = presence::AutoUpgrade {
+            state: presence::UpgradeState::Blocked,
+            reason: Some(format!(
+                "bad\u{1b}sig{}",
+                "é".repeat(presence::MAX_UPGRADE_REASON)
+            )),
+            staged: Some("2026.12.12".into()),
+            restart_due_ms: Some(1),
+        };
         let mut a = record();
         a.auto_upgrade = Some(upgrade.clone());
         fit(&mut a);
         a.check().unwrap();
-        let reason = a.auto_upgrade.as_ref().and_then(|u| u.reason.clone()).unwrap();
-        assert!(reason.starts_with("bad sig") && reason.len() <= presence::MAX_UPGRADE_REASON, "{reason:?}");
+        let reason = a
+            .auto_upgrade
+            .as_ref()
+            .and_then(|u| u.reason.clone())
+            .unwrap();
+        assert!(
+            reason.starts_with("bad sig") && reason.len() <= presence::MAX_UPGRADE_REASON,
+            "{reason:?}"
+        );
 
         let mut full = record();
         full.instances = vec![instance("anthropic", 20)];
         full.auto_upgrade = Some(upgrade.clone());
-        full.directories = (0..64).map(|i| format!("/work/{}/{i}", "d".repeat(200))).collect();
+        full.directories = (0..64)
+            .map(|i| format!("/work/{}/{i}", "d".repeat(200)))
+            .collect();
         fit(&mut full);
         full.check().unwrap();
         let kept = full.auto_upgrade.clone().unwrap();
-        assert_eq!((kept.reason, kept.state, kept.staged.as_deref()), (None, presence::UpgradeState::Blocked, Some("2026.12.12")), "the reason went, the state stayed");
+        assert_eq!(
+            (kept.reason, kept.state, kept.staged.as_deref()),
+            (None, presence::UpgradeState::Blocked, Some("2026.12.12")),
+            "the reason went, the state stayed"
+        );
         assert!(full.instances[0].models.len() < 20, "then models");
 
         let mut overflow = record();
         overflow.auto_upgrade = Some(upgrade);
-        overflow.capacity = Some(presence::Capacity { cores: 1, ..presence::Capacity::default() });
+        overflow.capacity = Some(presence::Capacity {
+            cores: 1,
+            ..presence::Capacity::default()
+        });
         overflow.version = "v".repeat(MAX_JSON);
         fit(&mut overflow);
-        assert_eq!((overflow.auto_upgrade, overflow.capacity), (None, None), "the state goes before the capacity");
+        assert_eq!(
+            (overflow.auto_upgrade, overflow.capacity),
+            (None, None),
+            "the state goes before the capacity"
+        );
     }
 
     /// R-ALLOC-1: 64 repositories, the most models and a capacity fit in
@@ -1861,34 +2732,74 @@ mod tests {
     /// and sessions, and the capacity only once nothing else is left.
     #[test]
     fn r_alloc_1_the_capacity_is_the_last_thing_an_announcement_loses() {
-        let capacity = presence::Capacity { cores: 16, load_1m: 15.5, free_memory: 1 << 34, memory_pressure: None, build_slots: presence::Slots { in_use: 3, total: 3 }, agent_slots: presence::Slots { in_use: 2, total: 32 } };
-        let repo = |i: usize| presence::AnnouncedRepository { directory: format!("/home/someone/Repositories/project-{i:02}"), origin: format!("github.com/someone/project-{i:02}") };
+        let capacity = presence::Capacity {
+            cores: 16,
+            load_1m: 15.5,
+            free_memory: 1 << 34,
+            memory_pressure: None,
+            build_slots: presence::Slots {
+                in_use: 3,
+                total: 3,
+            },
+            agent_slots: presence::Slots {
+                in_use: 2,
+                total: 32,
+            },
+        };
+        let repo = |i: usize| presence::AnnouncedRepository {
+            directory: format!("/home/someone/Repositories/project-{i:02}"),
+            origin: format!("github.com/someone/project-{i:02}"),
+        };
         let mut a = record();
-        a.instances = (0..4).map(|n| instance(&format!("instance-{n}"), MAX_MODELS)).collect();
+        a.instances = (0..4)
+            .map(|n| instance(&format!("instance-{n}"), MAX_MODELS))
+            .collect();
         a.directories = (0..MAX_REPOSITORIES).map(|i| repo(i).directory).collect();
         a.repositories = (0..MAX_REPOSITORIES).map(repo).collect();
         a.capacity = Some(capacity);
         a.accepting = true;
         fit(&mut a);
         a.check().unwrap();
-        assert_eq!((a.repositories.len(), a.capacity), (MAX_REPOSITORIES, Some(capacity)), "64 repositories and the capacity survive");
+        assert_eq!(
+            (a.repositories.len(), a.capacity),
+            (MAX_REPOSITORIES, Some(capacity)),
+            "64 repositories and the capacity survive"
+        );
         assert!(serde_json::to_vec(&a).unwrap().len() <= MAX_JSON);
 
         let mut huge = a.clone();
-        huge.directories = (0..MAX_DIRECTORIES).map(|i| format!("/{}/{i}", "d".repeat(180))).collect();
+        huge.directories = (0..MAX_DIRECTORIES)
+            .map(|i| format!("/{}/{i}", "d".repeat(180)))
+            .collect();
         huge.sessions = (0..MAX_SESSIONS).map(|i| format!("{i:036}")).collect();
-        huge.repositories = (0..MAX_REPOSITORIES).map(|i| presence::AnnouncedRepository { directory: format!("/{}/{i}", "r".repeat(180)), origin: format!("github.com/{}/{i}", "o".repeat(100)) }).collect();
+        huge.repositories = (0..MAX_REPOSITORIES)
+            .map(|i| presence::AnnouncedRepository {
+                directory: format!("/{}/{i}", "r".repeat(180)),
+                origin: format!("github.com/{}/{i}", "o".repeat(100)),
+            })
+            .collect();
         fit(&mut huge);
         huge.check().unwrap();
-        assert!(huge.instances.iter().all(|i| i.models.is_empty()) && huge.directories.is_empty() && huge.sessions.is_empty(), "models, directories and sessions went first");
-        assert!(huge.repositories.len() < MAX_REPOSITORIES && !huge.repositories.is_empty(), "then repositories, from the end");
+        assert!(
+            huge.instances.iter().all(|i| i.models.is_empty())
+                && huge.directories.is_empty()
+                && huge.sessions.is_empty(),
+            "models, directories and sessions went first"
+        );
+        assert!(
+            huge.repositories.len() < MAX_REPOSITORIES && !huge.repositories.is_empty(),
+            "then repositories, from the end"
+        );
         assert_eq!(huge.capacity, Some(capacity), "the capacity stays");
 
         let mut overflow = record();
         overflow.capacity = Some(capacity);
         overflow.version = "v".repeat(MAX_JSON);
         fit(&mut overflow);
-        assert_eq!(overflow.capacity, None, "and goes only when nothing else is left");
+        assert_eq!(
+            overflow.capacity, None,
+            "and goes only when nothing else is left"
+        );
     }
 
     /// Slice 02 (R-ALLOC-1, R-ALLOC-12): the record carries the capacity,
@@ -1901,17 +2812,52 @@ mod tests {
         let (app, plain) = (root.join("app"), root.join("plain"));
         for d in [&app, &plain] {
             std::fs::create_dir_all(d).unwrap();
-            assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(d).status().unwrap().success());
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(d)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         }
-        assert!(std::process::Command::new("git").args(["remote", "add", "origin", "https://ann:ghp_secret@GitHub.com/acme/app.git"]).current_dir(&app).status().unwrap().success());
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://ann:ghp_secret@GitHub.com/acme/app.git"
+                ])
+                .current_dir(&app)
+                .status()
+                .unwrap()
+                .success()
+        );
         let mut a = record();
         a.directories = vec![app.display().to_string(), plain.display().to_string()];
-        let capacity = presence::Capacity { cores: 4, load_1m: 0.5, free_memory: 1 << 33, ..Default::default() };
-        let off = super::super::auto::policy(&|_| String::new(), Some(&serde_json::json!({"sync": {"accept": false}}))).unwrap();
+        let capacity = presence::Capacity {
+            cores: 4,
+            load_1m: 0.5,
+            free_memory: 1 << 33,
+            ..Default::default()
+        };
+        let off = super::super::auto::policy(
+            &|_| String::new(),
+            Some(&serde_json::json!({"sync": {"accept": false}})),
+        )
+        .unwrap();
         fill(&mut a, &off, capacity, false);
         assert_eq!(a.capacity, Some(capacity));
         assert!(!a.accepting, "sync.accept false");
-        assert_eq!(a.repositories, [presence::AnnouncedRepository { directory: app.display().to_string(), origin: "github.com/acme/app".into() }], "the directory with an origin, normalised; none without");
+        assert_eq!(
+            a.repositories,
+            [presence::AnnouncedRepository {
+                directory: app.display().to_string(),
+                origin: "github.com/acme/app".into()
+            }],
+            "the directory with an origin, normalised; none without"
+        );
         let on = super::super::auto::policy(&|_| String::new(), None).unwrap();
         fill(&mut a, &on, capacity, false);
         assert!(a.accepting, "on by default");
@@ -1923,10 +2869,27 @@ mod tests {
     /// work routes none.
     #[test]
     fn d16_routing_chats_is_announced_by_default_and_not_once_turned_off() {
-        let policy = |v: serde_json::Value| super::super::auto::policy(&|_| String::new(), Some(&v)).unwrap();
-        for (config, on_battery, routes) in [(serde_json::json!({}), false, true), (serde_json::json!({"sync": {"routesChats": false}}), false, false), (serde_json::json!({"sync": {"accept": false}}), false, false), (serde_json::json!({}), true, false), (serde_json::json!({"sync": {"auto": false}}), false, false)] {
+        let policy = |v: serde_json::Value| {
+            super::super::auto::policy(&|_| String::new(), Some(&v)).unwrap()
+        };
+        for (config, on_battery, routes) in [
+            (serde_json::json!({}), false, true),
+            (
+                serde_json::json!({"sync": {"routesChats": false}}),
+                false,
+                false,
+            ),
+            (serde_json::json!({"sync": {"accept": false}}), false, false),
+            (serde_json::json!({}), true, false),
+            (serde_json::json!({"sync": {"auto": false}}), false, false),
+        ] {
             let mut a = record();
-            fill(&mut a, &policy(config.clone()), presence::Capacity::default(), on_battery);
+            fill(
+                &mut a,
+                &policy(config.clone()),
+                presence::Capacity::default(),
+                on_battery,
+            );
             assert_eq!(a.routes_chats, routes, "{config}, on battery {on_battery}");
         }
     }
@@ -1937,12 +2900,32 @@ mod tests {
     fn r_srv_8_the_record_says_why_it_is_not_accepting() {
         use presence::NotAccepting::{AcceptOff, OnBattery};
         let on = super::super::auto::policy(&|_| String::new(), None).unwrap();
-        let off = super::super::auto::policy(&|_| String::new(), Some(&serde_json::json!({"sync": {"accept": false}}))).unwrap();
-        for (policy, on_battery, accepting, reason, wire) in [(&on, false, true, None, None), (&on, true, false, Some(OnBattery), Some("on_battery")), (&off, false, false, Some(AcceptOff), Some("accept_off")), (&off, true, false, Some(AcceptOff), Some("accept_off"))] {
+        let off = super::super::auto::policy(
+            &|_| String::new(),
+            Some(&serde_json::json!({"sync": {"accept": false}})),
+        )
+        .unwrap();
+        for (policy, on_battery, accepting, reason, wire) in [
+            (&on, false, true, None, None),
+            (&on, true, false, Some(OnBattery), Some("on_battery")),
+            (&off, false, false, Some(AcceptOff), Some("accept_off")),
+            (&off, true, false, Some(AcceptOff), Some("accept_off")),
+        ] {
             let mut a = record();
             fill(&mut a, policy, presence::Capacity::default(), on_battery);
-            assert_eq!((a.accepting, a.not_accepting_reason, a.not_accepting()), (accepting, reason, reason), "accept {}, on battery {on_battery}", policy.accepting);
-            assert_eq!(serde_json::to_value(&a).unwrap().get("notAcceptingReason").and_then(|v| v.as_str()), wire);
+            assert_eq!(
+                (a.accepting, a.not_accepting_reason, a.not_accepting()),
+                (accepting, reason, reason),
+                "accept {}, on battery {on_battery}",
+                policy.accepting
+            );
+            assert_eq!(
+                serde_json::to_value(&a)
+                    .unwrap()
+                    .get("notAcceptingReason")
+                    .and_then(|v| v.as_str()),
+                wire
+            );
         }
     }
 
@@ -1951,19 +2934,67 @@ mod tests {
     /// pool that cannot be read still reads as full.
     #[test]
     fn kt03_reported_heavy_commands_add_to_the_busy_build_slots_up_to_the_total() {
-        assert_eq!(slots(4, Some(1), 0), presence::Slots { in_use: 1, total: 4 });
-        assert_eq!(slots(4, Some(1), 2), presence::Slots { in_use: 3, total: 4 });
-        assert_eq!(slots(4, Some(3), 5), presence::Slots { in_use: 4, total: 4 }, "clamped to the total");
-        assert_eq!(slots(4, Some(usize::MAX), usize::MAX), presence::Slots { in_use: 4, total: 4 });
-        assert_eq!(slots(4, None, 0), presence::Slots { in_use: 4, total: 4 });
+        assert_eq!(
+            slots(4, Some(1), 0),
+            presence::Slots {
+                in_use: 1,
+                total: 4
+            }
+        );
+        assert_eq!(
+            slots(4, Some(1), 2),
+            presence::Slots {
+                in_use: 3,
+                total: 4
+            }
+        );
+        assert_eq!(
+            slots(4, Some(3), 5),
+            presence::Slots {
+                in_use: 4,
+                total: 4
+            },
+            "clamped to the total"
+        );
+        assert_eq!(
+            slots(4, Some(usize::MAX), usize::MAX),
+            presence::Slots {
+                in_use: 4,
+                total: 4
+            }
+        );
+        assert_eq!(
+            slots(4, None, 0),
+            presence::Slots {
+                in_use: 4,
+                total: 4
+            }
+        );
     }
 
     #[test]
     fn the_load_history_samples_the_processor_not_the_slots() {
-        let c = |cores, load_1m| presence::Capacity { cores, load_1m, free_memory: 0, memory_pressure: None, build_slots: presence::Slots { in_use: 0, total: 0 }, agent_slots: presence::Slots { in_use: 0, total: 4 } };
+        let c = |cores, load_1m| presence::Capacity {
+            cores,
+            load_1m,
+            free_memory: 0,
+            memory_pressure: None,
+            build_slots: presence::Slots {
+                in_use: 0,
+                total: 0,
+            },
+            agent_slots: presence::Slots {
+                in_use: 0,
+                total: 4,
+            },
+        };
         assert_eq!(processor_load(&c(8, 2.0)), (200, 800));
         assert_eq!(processor_load(&c(8, 0.004)), (0, 800));
-        assert_eq!(processor_load(&c(4, 9.5)), (400, 400), "past the cores is full");
+        assert_eq!(
+            processor_load(&c(4, 9.5)),
+            (400, 400),
+            "past the cores is full"
+        );
         assert_eq!(processor_load(&c(1, f64::INFINITY)), (100, 100));
     }
 
@@ -1976,8 +3007,23 @@ mod tests {
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 5);
         let held = agents.try_take().unwrap().expect("a slot");
         let c = capacity(&builds, &agents, None);
-        assert!(c.cores >= 1 && c.load_1m >= 0.0 && c.free_memory > 0, "{c:?}");
-        assert_eq!((c.build_slots, c.agent_slots), (presence::Slots { in_use: 0, total: 3 }, presence::Slots { in_use: 1, total: 5 }));
+        assert!(
+            c.cores >= 1 && c.load_1m >= 0.0 && c.free_memory > 0,
+            "{c:?}"
+        );
+        assert_eq!(
+            (c.build_slots, c.agent_slots),
+            (
+                presence::Slots {
+                    in_use: 0,
+                    total: 3
+                },
+                presence::Slots {
+                    in_use: 1,
+                    total: 5
+                }
+            )
+        );
         drop(held);
         let _ = std::fs::remove_dir_all(&runtime);
     }
@@ -1990,14 +3036,22 @@ mod tests {
         for i in 0..30 {
             doc["anthropic"]["models"][format!("claude-{i:02}")] = serde_json::json!({"family": "claude", "tool_call": true, "release_date": format!("2026-01-{:02}", i % 28 + 1)});
         }
-        doc["anthropic"]["models"]["embed"] = serde_json::json!({"tool_call": false, "release_date": "2027-01-01"});
+        doc["anthropic"]["models"]["embed"] =
+            serde_json::json!({"tool_call": false, "release_date": "2027-01-01"});
         let raw = serde_json::to_vec(&doc).unwrap();
         let got = models(Some(&raw), "anthropic", "anthropic-api", Some("claude-03"));
         assert_eq!(got.len(), MAX_MODELS);
         assert_eq!(got[0], "claude-03", "its own default first");
         assert_eq!(got[1], "claude-27", "then the newest");
-        assert!(!got.contains(&"embed".to_string()), "never one that is not agentic");
+        assert!(
+            !got.contains(&"embed".to_string()),
+            "never one that is not agentic"
+        );
         assert_eq!(got.iter().filter(|m| *m == "claude-03").count(), 1);
-        assert_eq!(models(None, "anthropic", "anthropic-api", None), [default_model_of("anthropic-api").unwrap()], "no catalog: its kind's default");
+        assert_eq!(
+            models(None, "anthropic", "anthropic-api", None),
+            [default_model_of("anthropic-api").unwrap()],
+            "no catalog: its kind's default"
+        );
     }
 }

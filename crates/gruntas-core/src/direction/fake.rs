@@ -23,7 +23,10 @@
 use super::failure::{self, Failure};
 use super::hooks::*;
 use super::pi_gate::{CallAsk, PermissionCheck, Verdict};
-use super::{choice, Act, AskKind, Asked, Choice, Decision, Entrance, Harness, Origin, Request, SessionRef, SessionState, StoppedAll};
+use super::{
+    Act, AskKind, Asked, Choice, Decision, Entrance, Harness, Origin, Request, SessionRef,
+    SessionState, StoppedAll, choice,
+};
 use std::sync::Mutex;
 
 /// The session the fakes name.
@@ -53,13 +56,20 @@ pub fn started() -> Decision {
 
 /// A start accepted and queued on `studio`, saying the catalog's line.
 pub fn queued() -> Decision {
-    Decision::Started(SessionRef { state: SessionState::Queued, notice: Some(failure::queued("studio")), ..session_ref() })
+    Decision::Started(SessionRef {
+        state: SessionState::Queued,
+        notice: Some(failure::queued("studio")),
+        ..session_ref()
+    })
 }
 
 /// The sentence sent to the session as a message, with the message's id
 /// (`[Not that one]` hands it back).
 pub fn sent() -> Decision {
-    Decision::Sent(SessionRef { message: Some(MESSAGE.into()), ..session_ref() })
+    Decision::Sent(SessionRef {
+        message: Some(MESSAGE.into()),
+        ..session_ref()
+    })
 }
 
 /// The id `sent` gives its message.
@@ -72,17 +82,28 @@ pub fn unplaced() -> Decision {
 
 /// The session stopped.
 pub fn stopped() -> Decision {
-    Decision::Sent(SessionRef { act: Act::Stop, ..session_ref() })
+    Decision::Sent(SessionRef {
+        act: Act::Stop,
+        ..session_ref()
+    })
 }
 
 /// `[Not that one]`: the message `sent` carried, withdrawn.
 pub fn withdrawn() -> Decision {
-    Decision::Sent(SessionRef { act: Act::Withdraw, message: Some(MESSAGE.into()), ..session_ref() })
+    Decision::Sent(SessionRef {
+        act: Act::Withdraw,
+        message: Some(MESSAGE.into()),
+        ..session_ref()
+    })
 }
 
 /// `stop --all`: one stopped, two of the person's own left running.
 pub fn stopped_all() -> Decision {
-    Decision::StoppedAll(StoppedAll { stopped: vec![session_ref()], left_running: 2, ..StoppedAll::default() })
+    Decision::StoppedAll(StoppedAll {
+        stopped: vec![session_ref()],
+        left_running: 2,
+        ..StoppedAll::default()
+    })
 }
 
 /// A pick-one between two projects.
@@ -90,7 +111,18 @@ pub fn asked() -> Decision {
     Decision::Asked(Asked {
         kind: AskKind::Project,
         question: "Where?".into(),
-        choices: vec![Choice { id: "gruntas".into(), label: "gruntas".into(), detail: None }, Choice { id: "cloud".into(), label: "cloud".into(), detail: None }],
+        choices: vec![
+            Choice {
+                id: "gruntas".into(),
+                label: "gruntas".into(),
+                detail: None,
+            },
+            Choice {
+                id: "cloud".into(),
+                label: "cloud".into(),
+                detail: None,
+            },
+        ],
     })
 }
 
@@ -99,7 +131,18 @@ pub fn confirm() -> Decision {
     Decision::Asked(Asked {
         kind: AskKind::ConfirmStart,
         question: "Start \"Fix the login test\" in gruntas?".into(),
-        choices: vec![Choice { id: choice::YES.into(), label: "Yes".into(), detail: None }, Choice { id: choice::NO.into(), label: "No".into(), detail: None }],
+        choices: vec![
+            Choice {
+                id: choice::YES.into(),
+                label: "Yes".into(),
+                detail: None,
+            },
+            Choice {
+                id: choice::NO.into(),
+                label: "No".into(),
+                detail: None,
+            },
+        ],
     })
 }
 
@@ -110,8 +153,16 @@ pub fn pick_session() -> Decision {
         kind: AskKind::Session,
         question: "Which one?".into(),
         choices: vec![
-            Choice { id: SESSION.into(), label: "Checkout totals are off".into(), detail: Some("shop · 2 h".into()) },
-            Choice { id: OTHER.into(), label: "Checkout totals are off".into(), detail: Some("shop-api · 10 min".into()) },
+            Choice {
+                id: SESSION.into(),
+                label: "Checkout totals are off".into(),
+                detail: Some("shop · 2 h".into()),
+            },
+            Choice {
+                id: OTHER.into(),
+                label: "Checkout totals are off".into(),
+                detail: Some("shop-api · 10 min".into()),
+            },
         ],
     })
 }
@@ -133,28 +184,42 @@ pub struct FakeAction {
 
 impl FakeAction {
     pub fn returning(decision: Decision) -> FakeAction {
-        FakeAction { fixed: Some(decision), asked: Mutex::new(Vec::new()) }
+        FakeAction {
+            fixed: Some(decision),
+            asked: Mutex::new(Vec::new()),
+        }
     }
 
     pub fn every_kind() -> FakeAction {
-        FakeAction { fixed: None, asked: Mutex::new(Vec::new()) }
+        FakeAction {
+            fixed: None,
+            asked: Mutex::new(Vec::new()),
+        }
     }
 }
 
 impl Action for FakeAction {
     fn direct(&self, request: Request) -> Decision {
-        let decision = self.fixed.clone().unwrap_or_else(|| match request.sentence.split_whitespace().last().map(str::to_lowercase).as_deref() {
-            Some("sent") => sent(),
-            Some("stopped") => stopped(),
-            Some("all") => stopped_all(),
-            Some("asked") => asked(),
-            Some("confirm") => confirm(),
-            Some("pick") => pick_session(),
-            Some("queued") => queued(),
-            Some("refused") => refused(Failure::NoClone),
-            Some("unplaced") => unplaced(),
-            Some("withdrawn") => withdrawn(),
-            _ => started(),
+        let decision = self.fixed.clone().unwrap_or_else(|| {
+            match request
+                .sentence
+                .split_whitespace()
+                .last()
+                .map(str::to_lowercase)
+                .as_deref()
+            {
+                Some("sent") => sent(),
+                Some("stopped") => stopped(),
+                Some("all") => stopped_all(),
+                Some("asked") => asked(),
+                Some("confirm") => confirm(),
+                Some("pick") => pick_session(),
+                Some("queued") => queued(),
+                Some("refused") => refused(Failure::NoClone),
+                Some("unplaced") => unplaced(),
+                Some("withdrawn") => withdrawn(),
+                _ => started(),
+            }
         });
         self.asked.lock().unwrap().push(request);
         decision
@@ -171,12 +236,20 @@ pub struct FakeRouter {
 
 impl FakeRouter {
     pub fn new(routed: Routed) -> FakeRouter {
-        FakeRouter { routed, asked: Mutex::new(Vec::new()), acted: Mutex::new(Vec::new()) }
+        FakeRouter {
+            routed,
+            asked: Mutex::new(Vec::new()),
+            acted: Mutex::new(Vec::new()),
+        }
     }
 
     /// A new session in `project`, titled `title`.
     pub fn start(project: &str, title: &str) -> FakeRouter {
-        FakeRouter::new(Routed::Route(Route::Start { project: project.into(), title: title.into(), harness: None }))
+        FakeRouter::new(Routed::Route(Route::Start {
+            project: project.into(),
+            title: title.into(),
+            harness: None,
+        }))
     }
 }
 
@@ -187,7 +260,10 @@ impl Router for FakeRouter {
     }
 
     fn acted(&self, request: &Request, decision: &Decision) {
-        self.acted.lock().unwrap().push((request.clone(), decision.clone()));
+        self.acted
+            .lock()
+            .unwrap()
+            .push((request.clone(), decision.clone()));
     }
 }
 
@@ -199,7 +275,10 @@ pub struct FakeNamer {
 
 impl FakeNamer {
     pub fn new(named: Named) -> FakeNamer {
-        FakeNamer { named, asked: Mutex::new(Vec::new()) }
+        FakeNamer {
+            named,
+            asked: Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -219,13 +298,19 @@ pub struct FakeStarter {
 
 impl FakeStarter {
     pub fn new(decision: Decision) -> FakeStarter {
-        FakeStarter { decision, asked: Mutex::new(Vec::new()) }
+        FakeStarter {
+            decision,
+            asked: Mutex::new(Vec::new()),
+        }
     }
 }
 
 impl Starter for FakeStarter {
     fn start(&self, request: &Request, route: &Route) -> Decision {
-        self.asked.lock().unwrap().push((request.clone(), route.clone()));
+        self.asked
+            .lock()
+            .unwrap()
+            .push((request.clone(), route.clone()));
         self.decision.clone()
     }
 }
@@ -238,13 +323,20 @@ pub struct FakeHeld {
 
 impl FakeHeld {
     pub fn with(held: Vec<HeldSession>) -> FakeHeld {
-        FakeHeld { held: Mutex::new(held) }
+        FakeHeld {
+            held: Mutex::new(held),
+        }
     }
 }
 
 impl HeldSessions for FakeHeld {
     fn get(&self, session: &str) -> Option<HeldSession> {
-        self.held.lock().unwrap().iter().find(|h| h.session == session).cloned()
+        self.held
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|h| h.session == session)
+            .cloned()
     }
 
     fn list(&self) -> Vec<HeldSession> {
@@ -270,7 +362,10 @@ pub struct FakePolicy {
 
 impl FakePolicy {
     pub fn new(answer: PolicyAnswer) -> FakePolicy {
-        FakePolicy { answer, asked: Mutex::new(Vec::new()) }
+        FakePolicy {
+            answer,
+            asked: Mutex::new(Vec::new()),
+        }
     }
 
     /// Everything allowed, under `profile`.
@@ -304,7 +399,10 @@ impl QuestionHold for FakeHold {
         self.held.lock().unwrap().push(question);
     }
     fn answered(&self, session: &str, request: &str) {
-        self.answered.lock().unwrap().push((session.to_string(), request.to_string()));
+        self.answered
+            .lock()
+            .unwrap()
+            .push((session.to_string(), request.to_string()));
     }
 }
 
@@ -316,18 +414,26 @@ pub struct FakePrOpener {
 
 impl FakePrOpener {
     pub fn new(pr: Pr) -> FakePrOpener {
-        FakePrOpener { pr, asked: Mutex::new(Vec::new()) }
+        FakePrOpener {
+            pr,
+            asked: Mutex::new(Vec::new()),
+        }
     }
 
     /// A PR opened at a fixed link.
     pub fn opened() -> FakePrOpener {
-        FakePrOpener::new(Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/1".into() })
+        FakePrOpener::new(Pr::Opened {
+            url: "https://github.com/gruntas/gruntas/pull/1".into(),
+        })
     }
 }
 
 impl PrOpener for FakePrOpener {
     fn open(&self, ended: &SessionEnded, held: &HeldSession) -> Pr {
-        self.asked.lock().unwrap().push((ended.clone(), held.clone()));
+        self.asked
+            .lock()
+            .unwrap()
+            .push((ended.clone(), held.clone()));
         self.pr.clone()
     }
 }
@@ -347,7 +453,12 @@ impl Outcomes for FakeOutcomes {
 /// A session's end as the daemon runs it (`hooks`, "As a session ends"):
 /// the PR first when the end wants one, then outcomes with its result.
 /// The real one, `action::end_session`, which the daemon runs.
-pub fn end_session(ended: &SessionEnded, held: &HeldSession, pr: &dyn PrOpener, outcomes: &dyn Outcomes) -> Outcome {
+pub fn end_session(
+    ended: &SessionEnded,
+    held: &HeldSession,
+    pr: &dyn PrOpener,
+    outcomes: &dyn Outcomes,
+) -> Outcome {
     super::action::end_session(ended, held, pr, outcomes)
 }
 
@@ -360,13 +471,19 @@ pub struct FakeCheck {
 
 impl FakeCheck {
     pub fn new(verdict: Option<Verdict>) -> FakeCheck {
-        FakeCheck { verdict, asked: Mutex::new(Vec::new()) }
+        FakeCheck {
+            verdict,
+            asked: Mutex::new(Vec::new()),
+        }
     }
 }
 
 impl PermissionCheck for FakeCheck {
     fn check(&self, session: &str, ask: &CallAsk) -> Option<Verdict> {
-        self.asked.lock().unwrap().push((session.into(), ask.clone()));
+        self.asked
+            .lock()
+            .unwrap()
+            .push((session.into(), ask.clone()));
         self.verdict.clone()
     }
 }
@@ -382,7 +499,10 @@ pub fn held_session() -> HeldSession {
         worktree: "/home/someone/.gruntas/worktrees/gruntas/fix-the-login-test".into(),
         branch: "gruntas/fix-the-login-test".into(),
         entrance: Entrance::Chat,
-        origin: Some(Origin::Chat { chat: "telegram".into(), message: 4242 }),
+        origin: Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: 4242,
+        }),
         harness: Harness::Claude,
         profile: Profile::Chat,
         rollover: true,
@@ -395,7 +515,14 @@ pub fn held_session() -> HeldSession {
 
 /// A machine's announcement saying it routes chats.
 pub fn routing_announcement() -> crate::presence::Announcement {
-    crate::presence::Announcement { device: "00".repeat(16), name: "studio".into(), os: "macos".into(), version: "dev".into(), routes_chats: true, ..Default::default() }
+    crate::presence::Announcement {
+        device: "00".repeat(16),
+        name: "studio".into(),
+        os: "macos".into(),
+        version: "dev".into(),
+        routes_chats: true,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -406,12 +533,56 @@ mod tests {
     #[test]
     fn the_fake_action_serves_every_kind() {
         let a = FakeAction::every_kind();
-        let kinds: Vec<&str> = ["fix the login test", "carry on sent", "stop it stopped", "stop all", "which one asked", "no clone refused", "busy queued", "thanks unplaced", "not that one withdrawn"].iter().map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind()).collect();
-        assert_eq!(kinds, ["started", "sent", "sent", "stoppedAll", "asked", "refused", "started", "unplaced", "sent"]);
-        assert_eq!(a.direct(Request::new("not that one withdrawn", Entrance::Chat)), withdrawn());
+        let kinds: Vec<&str> = [
+            "fix the login test",
+            "carry on sent",
+            "stop it stopped",
+            "stop all",
+            "which one asked",
+            "no clone refused",
+            "busy queued",
+            "thanks unplaced",
+            "not that one withdrawn",
+        ]
+        .iter()
+        .map(|s| a.direct(Request::new(*s, Entrance::Terminal)).kind())
+        .collect();
+        assert_eq!(
+            kinds,
+            [
+                "started",
+                "sent",
+                "sent",
+                "stoppedAll",
+                "asked",
+                "refused",
+                "started",
+                "unplaced",
+                "sent"
+            ]
+        );
+        assert_eq!(
+            a.direct(Request::new("not that one withdrawn", Entrance::Chat)),
+            withdrawn()
+        );
         assert_eq!(a.asked.lock().unwrap().len(), 10);
-        for d in [started(), queued(), sent(), stopped(), stopped_all(), asked(), confirm(), pick_session(), refused(Failure::AtCap), unplaced(), withdrawn()] {
-            assert_eq!(FakeAction::returning(d.clone()).direct(Request::new("anything", Entrance::Chat)), d);
+        for d in [
+            started(),
+            queued(),
+            sent(),
+            stopped(),
+            stopped_all(),
+            asked(),
+            confirm(),
+            pick_session(),
+            refused(Failure::AtCap),
+            unplaced(),
+            withdrawn(),
+        ] {
+            assert_eq!(
+                FakeAction::returning(d.clone()).direct(Request::new("anything", Entrance::Chat)),
+                d
+            );
         }
     }
 
@@ -420,41 +591,107 @@ mod tests {
     #[test]
     fn every_hook_has_a_fake() {
         let r = FakeRouter::start("gruntas", "Fix the login test");
-        assert!(matches!(r.route(&Request::new("fix the login test in gruntas", Entrance::Mcp)), Routed::Route(Route::Start { .. })));
+        assert!(matches!(
+            r.route(&Request::new(
+                "fix the login test in gruntas",
+                Entrance::Mcp
+            )),
+            Routed::Route(Route::Start { .. })
+        ));
         assert_eq!(r.asked.lock().unwrap().len(), 1);
-        r.acted(&Request::new("fix the login test in gruntas", Entrance::Mcp), &started());
-        assert_eq!(r.acted.lock().unwrap()[0].1, started(), "the focus hears of the start");
+        r.acted(
+            &Request::new("fix the login test in gruntas", Entrance::Mcp),
+            &started(),
+        );
+        assert_eq!(
+            r.acted.lock().unwrap()[0].1,
+            started(),
+            "the focus hears of the start"
+        );
 
-        let n = FakeNamer::new(Named::PickOne(vec![Candidate { session: "s1".into(), title: "Fix the login test".into(), project: "gruntas".into(), age_secs: 60, state: SessionState::Waiting }]));
+        let n = FakeNamer::new(Named::PickOne(vec![Candidate {
+            session: "s1".into(),
+            title: "Fix the login test".into(),
+            project: "gruntas".into(),
+            age_secs: 60,
+            state: SessionState::Waiting,
+        }]));
         assert!(matches!(n.name("the login one"), Named::PickOne(c) if c.len() == 1));
 
         let s = FakeStarter::new(stopped());
-        let route = Route::Continue { session: SESSION.into(), act: Act::Stop };
-        assert_eq!(s.start(&Request::new("stop the login one", Entrance::Terminal), &route), stopped());
+        let route = Route::Continue {
+            session: SESSION.into(),
+            act: Act::Stop,
+        };
+        assert_eq!(
+            s.start(
+                &Request::new("stop the login one", Entrance::Terminal),
+                &route
+            ),
+            stopped()
+        );
         assert_eq!(s.asked.lock().unwrap()[0].1, route);
 
         let store = FakeHeld::default();
         store.put(held_session());
-        store.put(HeldSession { title: "Renamed".into(), ..held_session() });
+        store.put(HeldSession {
+            title: "Renamed".into(),
+            ..held_session()
+        });
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.get(SESSION).unwrap().title, "Renamed");
         assert!(store.get(OTHER).is_none());
         store.remove(SESSION);
         assert!(store.list().is_empty());
 
-        let ask = PolicyAsk { turn: Turn::Start, project: "gruntas".into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, harness: Harness::Pi, session: None, origin: None, from_here: true };
-        assert_eq!(FakePolicy::allow(Profile::Chat).may(&ask), PolicyAnswer::Allow(Profile::Chat));
-        assert!(matches!(FakePolicy::refuse(Failure::NotOptedIn).may(&ask), PolicyAnswer::Refuse(r) if r.failure() == Some(Failure::NotOptedIn)));
+        let ask = PolicyAsk {
+            turn: Turn::Start,
+            project: "gruntas".into(),
+            entrance: Entrance::Chat,
+            started_by: StartedBy::Chat,
+            harness: Harness::Pi,
+            session: None,
+            origin: None,
+            from_here: true,
+        };
+        assert_eq!(
+            FakePolicy::allow(Profile::Chat).may(&ask),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
+        assert!(
+            matches!(FakePolicy::refuse(Failure::NotOptedIn).may(&ask), PolicyAnswer::Refuse(r) if r.failure() == Some(Failure::NotOptedIn))
+        );
 
         let hold = FakeHold::default();
-        hold.hold(HeldQuestion { session: "s1".into(), title: "Fix the login test".into(), request: "r1".into(), question: crate::protocol::Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: vec![], multi_select: false, secret: false } });
+        hold.hold(HeldQuestion {
+            session: "s1".into(),
+            title: "Fix the login test".into(),
+            request: "r1".into(),
+            question: crate::protocol::Question {
+                id: "q".into(),
+                header: String::new(),
+                question: "Merge it?".into(),
+                options: vec![],
+                multi_select: false,
+                secret: false,
+            },
+        });
         assert_eq!(hold.held.lock().unwrap().len(), 1);
 
-        let call = CallAsk { ask: "a1".into(), call: "c1".into(), tool: "bash".into(), input: serde_json::Value::Null };
-        assert_eq!(FakeCheck::new(Some(Verdict::Allow)).check("s1", &call), Some(Verdict::Allow));
+        let call = CallAsk {
+            ask: "a1".into(),
+            call: "c1".into(),
+            tool: "bash".into(),
+            input: serde_json::Value::Null,
+        };
+        assert_eq!(
+            FakeCheck::new(Some(Verdict::Allow)).check("s1", &call),
+            Some(Verdict::Allow)
+        );
         assert_eq!(FakeCheck::new(None).check("s1", &call), None);
 
-        let held: HeldSession = serde_json::from_value(serde_json::to_value(held_session()).unwrap()).unwrap();
+        let held: HeldSession =
+            serde_json::from_value(serde_json::to_value(held_session()).unwrap()).unwrap();
         assert_eq!(held, held_session());
         assert!(routing_announcement().routes_chats);
     }
@@ -464,16 +701,37 @@ mod tests {
     #[test]
     fn a_session_ends_pr_first_then_outcomes() {
         let held = held_session();
-        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end, reason: None };
+        let ended = |end, changed| SessionEnded {
+            session: SESSION.into(),
+            branch: held.branch.clone(),
+            changed,
+            end,
+            reason: None,
+        };
         let (pr, outcomes) = (FakePrOpener::opened(), FakeOutcomes::default());
         let done = end_session(&ended(End::Done, true), &held, &pr, &outcomes);
         assert!(matches!(done.pr, Pr::Opened { .. }));
         assert_eq!(pr.asked.lock().unwrap().len(), 1);
-        assert_eq!(end_session(&ended(End::Done, false), &held, &pr, &outcomes).pr, Pr::NoChanges);
+        assert_eq!(
+            end_session(&ended(End::Done, false), &held, &pr, &outcomes).pr,
+            Pr::NoChanges
+        );
         for end in [End::Stopped, End::Failed, End::Crashed, End::Unknown] {
-            assert_eq!(end_session(&ended(end, true), &held, &pr, &outcomes).pr, Pr::NotDone, "{end:?}: no PR, the branch kept");
+            assert_eq!(
+                end_session(&ended(end, true), &held, &pr, &outcomes).pr,
+                Pr::NotDone,
+                "{end:?}: no PR, the branch kept"
+            );
         }
-        assert_eq!(pr.asked.lock().unwrap().len(), 1, "the PR is asked only for a done session with changes");
-        assert_eq!(outcomes.reported.lock().unwrap().len(), 6, "every end is reported");
+        assert_eq!(
+            pr.asked.lock().unwrap().len(),
+            1,
+            "the PR is asked only for a done session with changes"
+        );
+        assert_eq!(
+            outcomes.reported.lock().unwrap().len(),
+            6,
+            "every end is reported"
+        );
     }
 }

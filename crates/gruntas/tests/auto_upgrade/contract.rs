@@ -2,7 +2,7 @@
 //! the debug build's release source as the daemon will read them.
 
 use super::fixture::{self, Releases};
-use gruntas_api::autoupgrade::release::{covered, SignedMetadata, CHECKSUMS, METADATA};
+use gruntas_api::autoupgrade::release::{CHECKSUMS, METADATA, SignedMetadata, covered};
 use gruntas_api::autoupgrade::seams::{DirSource, ReleaseSource};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("gruntas-au-contract-{name}-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("gruntas-au-contract-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -26,8 +27,17 @@ fn unpacked(archive: &Path, dir: &Path) {
 }
 
 fn version(exe: &Path) -> String {
-    let out = Command::new(exe).arg("--version").env_clear().env("GRUNTAS_NO_UPDATE_CHECK", "1").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(exe)
+        .arg("--version")
+        .env_clear()
+        .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -43,7 +53,10 @@ fn r_aup_21_a_healthy_fixture_release_runs_as_its_stamped_version() {
     let source = DirSource(releases.dir.clone());
     let listed = source.releases().unwrap();
     assert_eq!((listed.len(), listed[0].version.as_str()), (1, "2099.1.2"));
-    assert_eq!(listed[0].published_at, Some("2099-01-02T00:00:00Z".parse().unwrap()));
+    assert_eq!(
+        listed[0].published_at,
+        Some("2099-01-02T00:00:00Z".parse().unwrap())
+    );
     let sums = String::from_utf8(source.fetch("2099.1.2", CHECKSUMS, 1 << 20).unwrap()).unwrap();
     let meta = source.fetch("2099.1.2", METADATA, 1 << 20).unwrap();
     assert!(covered(&sums, METADATA, &meta));
@@ -56,7 +69,11 @@ fn r_aup_21_a_healthy_fixture_release_runs_as_its_stamped_version() {
     unpacked(&archive, &bin);
     assert_eq!(version(&bin.join("gruntas")), "2099.1.2");
     assert!(bin.join("gruntas-mcp").exists());
-    assert_ne!(version(Path::new(env!("CARGO_BIN_EXE_gruntas"))), "2099.1.2", "the build it was copied from is unchanged");
+    assert_ne!(
+        version(Path::new(env!("CARGO_BIN_EXE_gruntas"))),
+        "2099.1.2",
+        "the build it was copied from is unchanged"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -66,12 +83,18 @@ fn r_aup_21_a_broken_fixture_release_exits_at_once() {
     let root = scratch("broken");
     let releases = Releases::new(&root.join("releases"));
     let archive = releases.broken("2099.1.3", "2099-01-03T00:00:00Z");
-    assert_eq!(DirSource(releases.dir.clone()).releases().unwrap()[0].version, "2099.1.3");
+    assert_eq!(
+        DirSource(releases.dir.clone()).releases().unwrap()[0].version,
+        "2099.1.3"
+    );
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     unpacked(&archive, &bin);
     let started = Instant::now();
-    let status = Command::new(bin.join("gruntas")).args(["host", "serve"]).status().unwrap();
+    let status = Command::new(bin.join("gruntas"))
+        .args(["host", "serve"])
+        .status()
+        .unwrap();
     assert_eq!(status.code(), Some(3));
     assert!(started.elapsed() < Duration::from_secs(5));
     let _ = std::fs::remove_dir_all(&root);

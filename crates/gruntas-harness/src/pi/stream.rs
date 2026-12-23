@@ -36,7 +36,10 @@ pub struct Ended {
 
 impl Translate {
     pub fn new(turn: &str) -> Translate {
-        Translate { turn: turn.to_string(), ..Translate::default() }
+        Translate {
+            turn: turn.to_string(),
+            ..Translate::default()
+        }
     }
 
     fn id(&mut self) -> String {
@@ -47,7 +50,13 @@ impl Translate {
     /// An item for something the engine itself reports (a steer taken).
     pub fn user(&mut self, item: Item) -> Vec<EngineEvent> {
         let id = self.id();
-        vec![EngineEvent::ItemStarted { item_id: id.clone(), kind: item.kind() }, EngineEvent::ItemCompleted { item_id: id, item }]
+        vec![
+            EngineEvent::ItemStarted {
+                item_id: id.clone(),
+                kind: item.kind(),
+            },
+            EngineEvent::ItemCompleted { item_id: id, item },
+        ]
     }
 
     /// One of pi's records: the events it makes, and how the assistant
@@ -75,16 +84,34 @@ impl Translate {
         let index = e["contentIndex"].as_u64().unwrap_or(0);
         let mut out = Vec::new();
         let (kind, delta) = match e["type"].as_str() {
-            Some("text_delta") => (ItemKind::AssistantText, Delta::Text { text: e["delta"].as_str().unwrap_or_default().to_string() }),
-            Some("thinking_delta") => (ItemKind::Reasoning, Delta::Text { text: e["delta"].as_str().unwrap_or_default().to_string() }),
+            Some("text_delta") => (
+                ItemKind::AssistantText,
+                Delta::Text {
+                    text: e["delta"].as_str().unwrap_or_default().to_string(),
+                },
+            ),
+            Some("thinking_delta") => (
+                ItemKind::Reasoning,
+                Delta::Text {
+                    text: e["delta"].as_str().unwrap_or_default().to_string(),
+                },
+            ),
             Some("toolcall_start") => {
-                let kind = ItemKind::ToolCall { call_id: e["id"].as_str().unwrap_or_default().to_string(), name: e["toolName"].as_str().unwrap_or_default().to_string() };
+                let kind = ItemKind::ToolCall {
+                    call_id: e["id"].as_str().unwrap_or_default().to_string(),
+                    name: e["toolName"].as_str().unwrap_or_default().to_string(),
+                };
                 self.open_block(index, kind, &mut out);
                 return out;
             }
             Some("toolcall_delta") => match self.open.get(&index) {
                 Some((id, ItemKind::ToolCall { .. })) => {
-                    out.push(EngineEvent::ItemDelta { item_id: id.clone(), delta: Delta::ToolInput { partial_json: e["delta"].as_str().unwrap_or_default().to_string() } });
+                    out.push(EngineEvent::ItemDelta {
+                        item_id: id.clone(),
+                        delta: Delta::ToolInput {
+                            partial_json: e["delta"].as_str().unwrap_or_default().to_string(),
+                        },
+                    });
                     return out;
                 }
                 _ => return out,
@@ -104,7 +131,10 @@ impl Translate {
             return id.clone();
         }
         let id = self.id();
-        out.push(EngineEvent::ItemStarted { item_id: id.clone(), kind: kind.clone() });
+        out.push(EngineEvent::ItemStarted {
+            item_id: id.clone(),
+            kind: kind.clone(),
+        });
         self.open.insert(index, (id.clone(), kind));
         id
     }
@@ -116,29 +146,63 @@ impl Translate {
         let mut ids = Vec::new();
         for (i, block) in m["content"].as_array().into_iter().flatten().enumerate() {
             let item = match block["type"].as_str() {
-                Some("text") => Item::AssistantText { text: block["text"].as_str().unwrap_or_default().to_string() },
-                Some("thinking") => Item::Reasoning { text: block["thinking"].as_str().unwrap_or_default().to_string(), blob: None },
+                Some("text") => Item::AssistantText {
+                    text: block["text"].as_str().unwrap_or_default().to_string(),
+                },
+                Some("thinking") => Item::Reasoning {
+                    text: block["thinking"].as_str().unwrap_or_default().to_string(),
+                    blob: None,
+                },
                 Some("toolCall") if whole => Item::ToolCall {
                     call_id: block["id"].as_str().unwrap_or_default().to_string(),
                     name: block["name"].as_str().unwrap_or_default().to_string(),
-                    input: if block["arguments"].is_object() { block["arguments"].clone() } else { Value::Object(Default::default()) },
+                    input: if block["arguments"].is_object() {
+                        block["arguments"].clone()
+                    } else {
+                        Value::Object(Default::default())
+                    },
                 },
                 _ => continue,
             };
             let id = self.open_block(i as u64, item.kind(), &mut out);
-            out.push(EngineEvent::ItemCompleted { item_id: id.clone(), item });
+            out.push(EngineEvent::ItemCompleted {
+                item_id: id.clone(),
+                item,
+            });
             ids.push(id);
         }
         self.open.clear();
-        let model = m["responseModel"].as_str().or(m["model"].as_str()).unwrap_or_default().to_string();
-        out.push(EngineEvent::ResponseCompleted { response_id: m["responseId"].as_str().map(String::from), model, usage: usage(&m["usage"]), stop_reason: Some(stop_reason.clone()).filter(|s| !s.is_empty()), item_ids: ids });
+        let model = m["responseModel"]
+            .as_str()
+            .or(m["model"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        out.push(EngineEvent::ResponseCompleted {
+            response_id: m["responseId"].as_str().map(String::from),
+            model,
+            usage: usage(&m["usage"]),
+            stop_reason: Some(stop_reason.clone()).filter(|s| !s.is_empty()),
+            item_ids: ids,
+        });
         let error = m["errorMessage"].as_str().map(String::from);
         (out, Ended { stop_reason, error })
     }
 
     fn tool_result(&mut self, m: &Value) -> Vec<EngineEvent> {
-        let output = m["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
-        let item = Item::ToolResult { call_id: m["toolCallId"].as_str().unwrap_or_default().to_string(), output, is_error: m["isError"] == true, images: Vec::new() };
+        let output = m["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["type"] == "text")
+            .filter_map(|c| c["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let item = Item::ToolResult {
+            call_id: m["toolCallId"].as_str().unwrap_or_default().to_string(),
+            output,
+            is_error: m["isError"] == true,
+            images: Vec::new(),
+        };
         self.user(item)
     }
 }
@@ -146,7 +210,13 @@ impl Translate {
 /// pi's usage, priced the five ways: pi counts reasoning inside output.
 pub fn usage(u: &Value) -> Usage {
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
-    Usage { input_tokens: n("input"), output_tokens: n("output"), cache_read_tokens: n("cacheRead"), cache_write_tokens: n("cacheWrite"), reasoning_tokens: 0 }
+    Usage {
+        input_tokens: n("input"),
+        output_tokens: n("output"),
+        cache_read_tokens: n("cacheRead"),
+        cache_write_tokens: n("cacheWrite"),
+        reasoning_tokens: 0,
+    }
 }
 
 #[cfg(test)]
@@ -172,11 +242,39 @@ mod tests {
                 json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Hello"}], "model": "m", "usage": {"input": 3, "output": 2, "cacheRead": 1, "cacheWrite": 0}, "stopReason": "stop"}}),
             ],
         );
-        assert_eq!(evs.iter().filter(|e| matches!(e, EngineEvent::ItemStarted { .. })).count(), 1);
-        assert!(matches!(&evs[0], EngineEvent::ItemStarted { kind: ItemKind::AssistantText, .. }));
-        assert!(matches!(&evs[3], EngineEvent::ItemCompleted { item: Item::AssistantText { text }, .. } if text == "Hello"));
-        let EngineEvent::ResponseCompleted { usage, item_ids, model, .. } = &evs[4] else { panic!("{evs:?}") };
-        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cache_read_tokens), (3, 2, 1));
+        assert_eq!(
+            evs.iter()
+                .filter(|e| matches!(e, EngineEvent::ItemStarted { .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            &evs[0],
+            EngineEvent::ItemStarted {
+                kind: ItemKind::AssistantText,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&evs[3], EngineEvent::ItemCompleted { item: Item::AssistantText { text }, .. } if text == "Hello")
+        );
+        let EngineEvent::ResponseCompleted {
+            usage,
+            item_ids,
+            model,
+            ..
+        } = &evs[4]
+        else {
+            panic!("{evs:?}")
+        };
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens
+            ),
+            (3, 2, 1)
+        );
         assert_eq!(item_ids.len(), 1);
         assert_eq!(model, "m");
     }
@@ -199,6 +297,12 @@ mod tests {
         let mut t = Translate::new("t2");
         let (evs, ended) = t.record(&json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "par"}, {"type": "toolCall", "id": "c2", "name": "bash", "arguments": {}}], "stopReason": "aborted"}}));
         assert_eq!(ended.unwrap().stop_reason, "aborted");
-        assert!(!evs.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item: Item::ToolCall { .. }, .. })));
+        assert!(!evs.iter().any(|e| matches!(
+            e,
+            EngineEvent::ItemCompleted {
+                item: Item::ToolCall { .. },
+                ..
+            }
+        )));
     }
 }

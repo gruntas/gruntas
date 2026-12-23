@@ -13,23 +13,36 @@ const DIMENSION_HEADER_BYTES: usize = 64 << 10;
 /// The dimensions, or (0, 0) for a non-image and for any header that does not
 /// parse — a measurement must never fail a push.
 pub fn image_size(content_type: &str, body: &[u8]) -> (i64, i64) {
-    let mime = content_type.split(';').next().unwrap_or("").trim().to_lowercase();
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
     if !mime.starts_with("image/") {
         return (0, 0);
     }
     let body = &body[..body.len().min(DIMENSION_HEADER_BYTES)];
-    let found = webp(body).or_else(|| if mime == "image/svg+xml" { svg(body) } else { None }).or_else(|| {
-        // DecodeConfig dispatches on the magic, whatever the declared type.
-        if body.starts_with(b"GIF8") && body.len() > 5 && body[5] == b'a' {
-            gif(body)
-        } else if body.starts_with(b"\xff\xd8") {
-            jpeg(body)
-        } else if body.starts_with(b"\x89PNG\r\n\x1a\n") {
-            png(body)
-        } else {
-            None
-        }
-    });
+    let found = webp(body)
+        .or_else(|| {
+            if mime == "image/svg+xml" {
+                svg(body)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            // DecodeConfig dispatches on the magic, whatever the declared type.
+            if body.starts_with(b"GIF8") && body.len() > 5 && body[5] == b'a' {
+                gif(body)
+            } else if body.starts_with(b"\xff\xd8") {
+                jpeg(body)
+            } else if body.starts_with(b"\x89PNG\r\n\x1a\n") {
+                png(body)
+            } else {
+                None
+            }
+        });
     found.unwrap_or((0, 0))
 }
 
@@ -62,11 +75,15 @@ pub fn webp(b: &[u8]) -> Option<(i64, i64)> {
                 return None;
             }
             let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
-            Some(((bits & 0x3fff) as i64 + 1, ((bits >> 14) & 0x3fff) as i64 + 1))
+            Some((
+                (bits & 0x3fff) as i64 + 1,
+                ((bits >> 14) & 0x3fff) as i64 + 1,
+            ))
         }
         // Extended: the canvas outright, as two 24-bit values holding size-1.
         b"VP8X" => {
-            let three = |i: usize| (b[i] as i64 | (b[i + 1] as i64) << 8 | (b[i + 2] as i64) << 16) + 1;
+            let three =
+                |i: usize| (b[i] as i64 | (b[i + 1] as i64) << 8 | (b[i + 2] as i64) << 16) + 1;
             Some((three(24), three(27)))
         }
         _ => None,
@@ -89,7 +106,11 @@ fn crc32(data: &[u8]) -> u32 {
     for &x in data {
         c ^= x as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
     }
     !c
@@ -112,12 +133,16 @@ fn png(b: &[u8]) -> Option<(i64, i64)> {
         pos += 12 + length;
         match kind {
             b"IHDR" => {
-                if size.is_some() || length != 13 || data[10] != 0 || data[11] != 0 || data[12] > 1 {
+                if size.is_some() || length != 13 || data[10] != 0 || data[11] != 0 || data[12] > 1
+                {
                     return None;
                 }
                 let (w, h) = (be32(data) as i32, be32(&data[4..]) as i32);
                 depth = data[8] as u32;
-                let valid = matches!((depth, data[9]), (1 | 2 | 4, 0 | 3) | (8, 0 | 2 | 3 | 4 | 6) | (16, 0 | 2 | 4 | 6));
+                let valid = matches!(
+                    (depth, data[9]),
+                    (1 | 2 | 4, 0 | 3) | (8, 0 | 2 | 3 | 4 | 6) | (16, 0 | 2 | 4 | 6)
+                );
                 // Up to 8 bytes a pixel, so a count that overflows at 8x is refused.
                 if w <= 0 || h <= 0 || !valid || (w as i64 * h as i64).checked_mul(8).is_none() {
                     return None;
@@ -129,7 +154,13 @@ fn png(b: &[u8]) -> Option<(i64, i64)> {
             }
             b"PLTE" => {
                 let np = length / 3;
-                if size.is_none() || palette || !length.is_multiple_of(3) || np == 0 || np > 256 || np > 1 << depth {
+                if size.is_none()
+                    || palette
+                    || !length.is_multiple_of(3)
+                    || np == 0
+                    || np > 256
+                    || np > 1 << depth
+                {
                     return None;
                 }
                 palette = true;

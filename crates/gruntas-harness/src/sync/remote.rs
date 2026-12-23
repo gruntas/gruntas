@@ -7,10 +7,10 @@
 //! (`accept_step_up`), and the day's delegated starts it may begin
 //! (`claim_delegated_start`).
 
-use gruntas_client::host_command::{refusal, HostAnswer};
 use gruntas_client::approval::{self, Act, Approval, DelegatedStarts, Pin, StepUpRefusal};
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::DeviceId;
+use gruntas_client::host_command::{HostAnswer, refusal};
 use gruntas_client::remote::{Lowered, Remote};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -18,7 +18,9 @@ use std::sync::Mutex;
 
 /// The global config beside the `sessions` directory, in gruntas's home.
 fn config(sessions: &Path) -> Option<PathBuf> {
-    sessions.parent().map(|home| home.join(gruntas_api::home::CONFIG))
+    sessions
+        .parent()
+        .map(|home| home.join(gruntas_api::home::CONFIG))
 }
 
 /// What `raw`, the global config, names for `key`: `Err` for a value that
@@ -34,7 +36,9 @@ fn named<'a>(raw: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, 
 /// narrowest, when the file or the value does not read, so a broken
 /// config never widens what a browser may do.
 pub fn level(sessions: &Path) -> Remote {
-    config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map_or(Remote::Off, |raw| level_in(&raw))
+    config(sessions)
+        .and_then(|f| crate::connect::read_config(&f).ok())
+        .map_or(Remote::Off, |raw| level_in(&raw))
 }
 
 fn level_in(raw: &Map<String, Value>) -> Remote {
@@ -49,8 +53,15 @@ fn level_in(raw: &Map<String, Value>) -> Remote {
 /// `permissionPrompts` names it: `off`, `deny` or `allow`; `off` when none
 /// is named or the config or the value does not read.
 pub fn permission_prompts(sessions: &Path) -> &'static str {
-    let named = config(sessions).and_then(|f| crate::connect::read_config(&f).ok()).map(|raw| current(&raw, Lowered::Permissions));
-    Lowered::Permissions.values().iter().copied().find(|v| named.as_deref() == Some(*v)).unwrap_or("off")
+    let named = config(sessions)
+        .and_then(|f| crate::connect::read_config(&f).ok())
+        .map(|raw| current(&raw, Lowered::Permissions));
+    Lowered::Permissions
+        .values()
+        .iter()
+        .copied()
+        .find(|v| named.as_deref() == Some(*v))
+        .unwrap_or("off")
 }
 
 /// The approval keys this machine pinned on a terminal; none when the
@@ -74,7 +85,8 @@ pub fn pins_read(sessions: &Path) -> Option<Vec<Pin>> {
 /// The approval keys pinned in the global config in gruntas's `home`, as
 /// `pins` reads them.
 pub fn pins_in(home: &Path) -> Vec<Pin> {
-    crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).map_or_else(|_| Vec::new(), |raw| Pin::read(raw.get(approval::PINS_KEY)))
+    crate::connect::read_config(&home.join(gruntas_api::home::CONFIG))
+        .map_or_else(|_| Vec::new(), |raw| Pin::read(raw.get(approval::PINS_KEY)))
 }
 
 /// A step-up act from the browser device `from` (D10), judged as this
@@ -82,9 +94,28 @@ pub fn pins_in(home: &Path) -> Vec<Pin> {
 /// assistant record's current `epoch` and the verified list. `machine` is
 /// this machine's name, which a refusal names.
 #[allow(clippy::too_many_arguments)]
-pub fn accept_step_up(sessions: &Path, machine: &str, epoch: u64, chain: &Chain, from: &DeviceId, act: &Act, approval: &Approval) -> Result<(), StepUpRefusal> {
+pub fn accept_step_up(
+    sessions: &Path,
+    machine: &str,
+    epoch: u64,
+    chain: &Chain,
+    from: &DeviceId,
+    act: &Act,
+    approval: &Approval,
+) -> Result<(), StepUpRefusal> {
     let pins = pins(sessions);
-    approval::accept(&approval::Target { machine, remote: level(sessions), pins: &pins, epoch, chain }, from, act, approval)
+    approval::accept(
+        &approval::Target {
+            machine,
+            remote: level(sessions),
+            pins: &pins,
+            epoch,
+            chain,
+        },
+        from,
+        act,
+        approval,
+    )
 }
 
 /// The file in gruntas's home this machine counts its delegated starts in.
@@ -98,15 +129,24 @@ pub const STARTS_FILE: &str = "delegated-starts.json";
 pub fn claim_delegated_start(sessions: &Path, day: &str) -> Result<u32, StepUpRefusal> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(home) = sessions.parent() else { return Err(StepUpRefusal::CapReached) };
+    let Some(home) = sessions.parent() else {
+        return Err(StepUpRefusal::CapReached);
+    };
     let mut starts = match std::fs::read(home.join(STARTS_FILE)) {
-        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| DelegatedStarts { day: day.into(), count: approval::DELEGATED_STARTS_PER_DAY }),
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| DelegatedStarts {
+            day: day.into(),
+            count: approval::DELEGATED_STARTS_PER_DAY,
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => DelegatedStarts::default(),
-        Err(_) => DelegatedStarts { day: day.into(), count: approval::DELEGATED_STARTS_PER_DAY },
+        Err(_) => DelegatedStarts {
+            day: day.into(),
+            count: approval::DELEGATED_STARTS_PER_DAY,
+        },
     };
     let claimed = starts.claim(day);
     let bytes = serde_json::to_vec(&starts).map_err(|_| StepUpRefusal::CapReached)?;
-    crate::daemon::registry::write_private_synced(home, STARTS_FILE, &bytes).map_err(|_| StepUpRefusal::CapReached)?;
+    crate::daemon::registry::write_private_synced(home, STARTS_FILE, &bytes)
+        .map_err(|_| StepUpRefusal::CapReached)?;
     claimed
 }
 
@@ -118,13 +158,20 @@ fn current(raw: &Map<String, Value>, setting: Lowered) -> String {
         Lowered::Remote => level_in(raw).name().into(),
         Lowered::Steer | Lowered::Decide => match named(raw, setting.key()) {
             Ok(None) => crate::steer::Setting::default(),
-            Ok(Some(s)) => crate::steer::Setting::parse(s).unwrap_or(crate::steer::Setting::Children),
+            Ok(Some(s)) => {
+                crate::steer::Setting::parse(s).unwrap_or(crate::steer::Setting::Children)
+            }
             Err(()) => crate::steer::Setting::Children,
         }
         .name()
         .into(),
         // Off, its default (spec, D12), unless a value it knows is named.
-        Lowered::Permissions => named(raw, setting.key()).ok().flatten().filter(|v| setting.rank(v).is_some()).unwrap_or("off").into(),
+        Lowered::Permissions => named(raw, setting.key())
+            .ok()
+            .flatten()
+            .filter(|v| setting.rank(v).is_some())
+            .unwrap_or("off")
+            .into(),
     }
 }
 
@@ -137,22 +184,49 @@ pub(crate) fn lower(sessions: &Path, host: &str, setting: Lowered, value: &str) 
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (key, name) = (setting.key(), setting.name());
-    let Some(file) = config(sessions) else { return HostAnswer::refused("host_failed", format!("{host} has no config to write {name} to")) };
+    let Some(file) = config(sessions) else {
+        return HostAnswer::refused(
+            "host_failed",
+            format!("{host} has no config to write {name} to"),
+        );
+    };
     // A config that does not read is not written over: what it holds is
     // read as the narrowest already.
     let mut raw = match crate::connect::read_config(&file) {
         Ok(raw) => raw,
-        Err(e) => return HostAnswer::refused("host_failed", format!("{host} could not lower {name}: {e}")),
+        Err(e) => {
+            return HostAnswer::refused(
+                "host_failed",
+                format!("{host} could not lower {name}: {e}"),
+            );
+        }
     };
     let now = current(&raw, setting);
     if !setting.narrows(value, &now) {
-        let how = setting.raise_with(value).map_or_else(|| "on a terminal there".to_string(), |c| format!("on {host}, run {c}"));
-        return HostAnswer::refused(refusal::WIDEN_ON_TERMINAL, format!("{value} widens {name} on {host}, which is {now}. Only a terminal widens it: {how}."));
+        let how = setting.raise_with(value).map_or_else(
+            || "on a terminal there".to_string(),
+            |c| format!("on {host}, run {c}"),
+        );
+        return HostAnswer::refused(
+            refusal::WIDEN_ON_TERMINAL,
+            format!(
+                "{value} widens {name} on {host}, which is {now}. Only a terminal widens it: {how}."
+            ),
+        );
     }
     raw.insert(key.into(), Value::String(value.into()));
     match crate::connect::write_config(&file, &raw) {
-        Ok(()) => HostAnswer::Lowered { setting, value: value.into() },
-        Err(e) => HostAnswer::refused("host_failed", format!("{host} could not lower {name}: writing {}: {e}", file.display())),
+        Ok(()) => HostAnswer::Lowered {
+            setting,
+            value: value.into(),
+        },
+        Err(e) => HostAnswer::refused(
+            "host_failed",
+            format!(
+                "{host} could not lower {name}: writing {}: {e}",
+                file.display()
+            ),
+        ),
     }
 }
 
@@ -162,7 +236,8 @@ mod tests {
 
     /// A fresh home holding `config`, if any: its `sessions` directory.
     fn home(name: &str, config: Option<&str>) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("gruntas-remote-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gruntas-remote-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
         if let Some(c) = config {
@@ -178,7 +253,19 @@ mod tests {
     /// TG02 (D10): steer by default; a value that does not read is off.
     #[test]
     fn tg02_the_level_is_steer_by_default_and_off_when_unreadable() {
-        for (n, (config, want)) in [(None, Remote::Steer), (Some(r#"{"other":1}"#), Remote::Steer), (Some(r#"{"remote":null}"#), Remote::Steer), (Some(r#"{"remote":"full"}"#), Remote::Full), (Some(r#"{"remote":"answer"}"#), Remote::Answer), (Some(r#"{"remote":"everything"}"#), Remote::Off), (Some(r#"{"remote":3}"#), Remote::Off), (Some("not json"), Remote::Off)].into_iter().enumerate() {
+        for (n, (config, want)) in [
+            (None, Remote::Steer),
+            (Some(r#"{"other":1}"#), Remote::Steer),
+            (Some(r#"{"remote":null}"#), Remote::Steer),
+            (Some(r#"{"remote":"full"}"#), Remote::Full),
+            (Some(r#"{"remote":"answer"}"#), Remote::Answer),
+            (Some(r#"{"remote":"everything"}"#), Remote::Off),
+            (Some(r#"{"remote":3}"#), Remote::Off),
+            (Some("not json"), Remote::Off),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let sessions = home(&format!("level-{n}"), config);
             assert_eq!(level(&sessions), want, "{config:?}");
         }
@@ -190,18 +277,60 @@ mod tests {
     /// and writes nothing. The same value is no widening.
     #[test]
     fn tg02_lower_narrows_each_setting_and_refuses_a_widening() {
-        let sessions = home("lower", Some(r#"{"remote":"full","steer":"any","decide":"attended","permissionPrompts":"allow","rollover":"off","permissions":{"deny":["Bash(rm:*)"],"defaultMode":"plan"}}"#));
-        for (setting, value) in [(Lowered::Remote, "answer"), (Lowered::Steer, "attended"), (Lowered::Decide, "children"), (Lowered::Permissions, "deny"), (Lowered::Remote, "answer"), (Lowered::Remote, "off")] {
-            assert_eq!(lower(&sessions, "box", setting, value), HostAnswer::Lowered { setting, value: value.into() }, "{setting:?} {value}");
+        let sessions = home(
+            "lower",
+            Some(
+                r#"{"remote":"full","steer":"any","decide":"attended","permissionPrompts":"allow","rollover":"off","permissions":{"deny":["Bash(rm:*)"],"defaultMode":"plan"}}"#,
+            ),
+        );
+        for (setting, value) in [
+            (Lowered::Remote, "answer"),
+            (Lowered::Steer, "attended"),
+            (Lowered::Decide, "children"),
+            (Lowered::Permissions, "deny"),
+            (Lowered::Remote, "answer"),
+            (Lowered::Remote, "off"),
+        ] {
+            assert_eq!(
+                lower(&sessions, "box", setting, value),
+                HostAnswer::Lowered {
+                    setting,
+                    value: value.into()
+                },
+                "{setting:?} {value}"
+            );
             assert_eq!(read(&sessions)[setting.key()], value);
         }
         assert_eq!(read(&sessions)["rollover"], "off");
-        assert_eq!(read(&sessions)["permissions"], serde_json::json!({"deny": ["Bash(rm:*)"], "defaultMode": "plan"}), "Claude Code's permissions object is never written over");
+        assert_eq!(
+            read(&sessions)["permissions"],
+            serde_json::json!({"deny": ["Bash(rm:*)"], "defaultMode": "plan"}),
+            "Claude Code's permissions object is never written over"
+        );
         let before = read(&sessions);
-        for (setting, value, raise) in [(Lowered::Remote, "answer", "gruntas remote answer"), (Lowered::Steer, "any", "gruntas config set steer any"), (Lowered::Decide, "attended", "gruntas config set decide attended"), (Lowered::Permissions, "allow", "gruntas config set permissions allow")] {
-            let HostAnswer::Refused { code, message } = lower(&sessions, "box", setting, value) else { panic!("{setting:?} {value} widened") };
+        for (setting, value, raise) in [
+            (Lowered::Remote, "answer", "gruntas remote answer"),
+            (Lowered::Steer, "any", "gruntas config set steer any"),
+            (
+                Lowered::Decide,
+                "attended",
+                "gruntas config set decide attended",
+            ),
+            (
+                Lowered::Permissions,
+                "allow",
+                "gruntas config set permissions allow",
+            ),
+        ] {
+            let HostAnswer::Refused { code, message } = lower(&sessions, "box", setting, value)
+            else {
+                panic!("{setting:?} {value} widened")
+            };
             assert_eq!(code, refusal::WIDEN_ON_TERMINAL);
-            assert!(message.ends_with(raise) || message.contains(&format!("on box, run {raise}.")), "{message}");
+            assert!(
+                message.ends_with(raise) || message.contains(&format!("on box, run {raise}.")),
+                "{message}"
+            );
         }
         assert_eq!(read(&sessions), before, "nothing was written");
     }
@@ -212,20 +341,33 @@ mod tests {
     fn tg02_lowerings_at_once_never_widen_nor_undo_each_other() {
         let sessions = home("race", Some(r#"{"remote":"full","steer":"any"}"#));
         std::thread::scope(|s| {
-            for (setting, value) in [(Lowered::Remote, "answer"), (Lowered::Remote, "off"), (Lowered::Steer, "children"), (Lowered::Remote, "steer")] {
+            for (setting, value) in [
+                (Lowered::Remote, "answer"),
+                (Lowered::Remote, "off"),
+                (Lowered::Steer, "children"),
+                (Lowered::Remote, "steer"),
+            ] {
                 let sessions = &sessions;
                 s.spawn(move || lower(sessions, "box", setting, value));
             }
         });
-        assert_eq!(read(&sessions), serde_json::json!({"remote": "off", "steer": "children"}));
+        assert_eq!(
+            read(&sessions),
+            serde_json::json!({"remote": "off", "steer": "children"})
+        );
     }
 
     /// TG02: a config that does not read is not written over.
     #[test]
     fn tg02_lower_leaves_a_broken_config_alone() {
         let sessions = home("broken", Some("not json"));
-        assert!(matches!(lower(&sessions, "box", Lowered::Remote, "off"), HostAnswer::Refused { code, .. } if code == "host_failed"));
-        assert_eq!(std::fs::read(config(&sessions).unwrap()).unwrap(), b"not json");
+        assert!(
+            matches!(lower(&sessions, "box", Lowered::Remote, "off"), HostAnswer::Refused { code, .. } if code == "host_failed")
+        );
+        assert_eq!(
+            std::fs::read(config(&sessions).unwrap()).unwrap(),
+            b"not json"
+        );
     }
 
     /// TG03 (D10, R-TG-9): as the host reads its config: a pinned key's
@@ -236,25 +378,79 @@ mod tests {
         use gruntas_client::approval::ApprovalKey;
         use gruntas_client::device_chain::{Change, Kind, Subject};
         use gruntas_client::e2e::{DeviceKey, SigningKey};
-        let (machine, machine_signing, phone) = (DeviceKey::generate(), SigningKey::generate(), DeviceKey::generate());
-        let subject = |kind, name: &str, d: &DeviceKey, s: &SigningKey| Subject { kind, name: name.into(), os: "iOS".into(), device: d.public(), signing: s.public() };
-        let (chain, first) = Chain::start(subject(Kind::Device, "box", &machine, &machine_signing), &machine_signing, None, 1).unwrap();
-        let (chain, _) = chain.batch(&first.newest, vec![Change::Add(subject(Kind::Browser, "Telegram on iPhone", &phone, &SigningKey::generate()))], machine.id(), &machine_signing, 1).unwrap();
+        let (machine, machine_signing, phone) = (
+            DeviceKey::generate(),
+            SigningKey::generate(),
+            DeviceKey::generate(),
+        );
+        let subject = |kind, name: &str, d: &DeviceKey, s: &SigningKey| Subject {
+            kind,
+            name: name.into(),
+            os: "iOS".into(),
+            device: d.public(),
+            signing: s.public(),
+        };
+        let (chain, first) = Chain::start(
+            subject(Kind::Device, "box", &machine, &machine_signing),
+            &machine_signing,
+            None,
+            1,
+        )
+        .unwrap();
+        let (chain, _) = chain
+            .batch(
+                &first.newest,
+                vec![Change::Add(subject(
+                    Kind::Browser,
+                    "Telegram on iPhone",
+                    &phone,
+                    &SigningKey::generate(),
+                ))],
+                machine.id(),
+                &machine_signing,
+                1,
+            )
+            .unwrap();
         let key = ApprovalKey::from_seed(&[3; 32]).unwrap();
-        let act = Act::Resume { day: "2026-12-02".into() };
+        let act = Act::Resume {
+            day: "2026-12-02".into(),
+        };
         let approval = key.approve(&act, 4).unwrap();
         let pinned = serde_json::json!({ "remote": "full", "approvalPins": [{ "device": phone.id().to_string(), "fingerprint": key.fingerprint() }] });
         let sessions = home("step-up", Some(&pinned.to_string()));
-        assert_eq!(accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval), Ok(()));
-        assert_eq!(accept_step_up(&sessions, "box", 5, &chain, &phone.id(), &act, &approval).unwrap_err().code(), "approval_invalid", "an old epoch");
+        assert_eq!(
+            accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval),
+            Ok(())
+        );
+        assert_eq!(
+            accept_step_up(&sessions, "box", 5, &chain, &phone.id(), &act, &approval)
+                .unwrap_err()
+                .code(),
+            "approval_invalid",
+            "an old epoch"
+        );
         let mut at_steer = pinned.clone();
         at_steer["remote"] = "steer".into();
         let sessions = home("step-up-steer", Some(&at_steer.to_string()));
-        assert_eq!(accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval).unwrap_err().code(), "remote_too_low");
-        for config in [r#"{"remote":"full"}"#, r#"{"remote":"full","approvalPins":"everything"}"#, "not json"] {
+        assert_eq!(
+            accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval)
+                .unwrap_err()
+                .code(),
+            "remote_too_low"
+        );
+        for config in [
+            r#"{"remote":"full"}"#,
+            r#"{"remote":"full","approvalPins":"everything"}"#,
+            "not json",
+        ] {
             let sessions = home("step-up-unpinned", Some(config));
-            let code = accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval).unwrap_err().code();
-            assert!(code == "approval_not_pinned" || (config == "not json" && code == "remote_too_low"), "{config}: {code}");
+            let code = accept_step_up(&sessions, "box", 4, &chain, &phone.id(), &act, &approval)
+                .unwrap_err()
+                .code();
+            assert!(
+                code == "approval_not_pinned" || (config == "not json" && code == "remote_too_low"),
+                "{config}: {code}"
+            );
         }
     }
 
@@ -267,10 +463,20 @@ mod tests {
         for n in 1..=20 {
             assert_eq!(claim_delegated_start(&sessions, "2026-12-02"), Ok(n));
         }
-        assert_eq!(claim_delegated_start(&sessions, "2026-12-02").unwrap_err().code(), "cap_reached");
+        assert_eq!(
+            claim_delegated_start(&sessions, "2026-12-02")
+                .unwrap_err()
+                .code(),
+            "cap_reached"
+        );
         assert_eq!(claim_delegated_start(&sessions, "2026-12-03"), Ok(1));
         std::fs::write(sessions.parent().unwrap().join(STARTS_FILE), "broken").unwrap();
-        assert_eq!(claim_delegated_start(&sessions, "2026-12-03").unwrap_err().code(), "cap_reached");
+        assert_eq!(
+            claim_delegated_start(&sessions, "2026-12-03")
+                .unwrap_err()
+                .code(),
+            "cap_reached"
+        );
         assert_eq!(claim_delegated_start(&sessions, "2026-12-04"), Ok(1));
     }
 
@@ -278,9 +484,33 @@ mod tests {
     #[test]
     fn tg02_lower_from_the_defaults() {
         let sessions = home("defaults", None);
-        assert_eq!(lower(&sessions, "box", Lowered::Remote, "answer"), HostAnswer::Lowered { setting: Lowered::Remote, value: "answer".into() });
-        assert!(matches!(lower(&sessions, "box", Lowered::Steer, "any"), HostAnswer::Refused { .. }), "attended is the default");
-        assert!(matches!(lower(&sessions, "box", Lowered::Permissions, "deny"), HostAnswer::Refused { .. }), "off is the default");
-        assert_eq!(lower(&sessions, "box", Lowered::Permissions, "off"), HostAnswer::Lowered { setting: Lowered::Permissions, value: "off".into() });
+        assert_eq!(
+            lower(&sessions, "box", Lowered::Remote, "answer"),
+            HostAnswer::Lowered {
+                setting: Lowered::Remote,
+                value: "answer".into()
+            }
+        );
+        assert!(
+            matches!(
+                lower(&sessions, "box", Lowered::Steer, "any"),
+                HostAnswer::Refused { .. }
+            ),
+            "attended is the default"
+        );
+        assert!(
+            matches!(
+                lower(&sessions, "box", Lowered::Permissions, "deny"),
+                HostAnswer::Refused { .. }
+            ),
+            "off is the default"
+        );
+        assert_eq!(
+            lower(&sessions, "box", Lowered::Permissions, "off"),
+            HostAnswer::Lowered {
+                setting: Lowered::Permissions,
+                value: "off".into()
+            }
+        );
     }
 }

@@ -73,7 +73,10 @@ impl std::fmt::Debug for Stored {
             .field("issuer", &self.issuer)
             .field("client_id", &self.client_id)
             .field("access_token", &"<secret>")
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "<secret>"))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<secret>"),
+            )
             .field("expires_at_ms", &self.expires_at_ms)
             .finish()
     }
@@ -81,7 +84,10 @@ impl std::fmt::Debug for Stored {
 
 impl Stored {
     pub(crate) fn fresh(&self, at_ms: i64) -> bool {
-        !self.access_token.is_empty() && self.expires_at_ms.is_none_or(|e| e - EXPIRY_MARGIN_MS > at_ms)
+        !self.access_token.is_empty()
+            && self
+                .expires_at_ms
+                .is_none_or(|e| e - EXPIRY_MARGIN_MS > at_ms)
     }
 
     /// A login no call can use: its access token is spent and there is no
@@ -122,7 +128,10 @@ struct KeptEntry {
 
 impl From<KeptEntry> for KeptLogin {
     fn from(e: KeptEntry) -> KeptLogin {
-        KeptLogin { login: e.login, origin: e.origin }
+        KeptLogin {
+            login: e.login,
+            origin: e.origin,
+        }
     }
 }
 
@@ -133,11 +142,18 @@ mod login_text {
     use serde::Deserialize as _;
 
     pub fn serialize<S: serde::Serializer>(l: &Login, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(std::str::from_utf8(l.expose()).map_err(|_| serde::ser::Error::custom("a kept login is text"))?)
+        s.serialize_str(
+            std::str::from_utf8(l.expose())
+                .map_err(|_| serde::ser::Error::custom("a kept login is text"))?,
+        )
     }
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Login, D::Error> {
-        Ok(Login::new(gruntas_client::Zeroizing::new(String::deserialize(d)?).as_bytes().to_vec()))
+        Ok(Login::new(
+            gruntas_client::Zeroizing::new(String::deserialize(d)?)
+                .as_bytes()
+                .to_vec(),
+        ))
     }
 }
 
@@ -172,7 +188,11 @@ impl Store {
     /// A file that cannot be read is an error, never an empty store:
     /// writing over it would drop every other login in it.
     fn read(&self) -> Result<File, EngineError> {
-        gruntas_api::creds::read(&self.path).map_err(|e| fail(format!("{e}. gruntas will not write over it. Fix it or move it aside, then sign in again")))
+        gruntas_api::creds::read(&self.path).map_err(|e| {
+            fail(format!(
+                "{e}. gruntas will not write over it. Fix it or move it aside, then sign in again"
+            ))
+        })
     }
 
     pub fn load(&self, instance: &str) -> Result<Option<Stored>, EngineError> {
@@ -189,7 +209,10 @@ impl Store {
     }
 
     /// `modify`, for a caller already holding the lock.
-    fn modify_locked<R>(&self, edit: impl FnOnce(&mut File) -> (R, bool)) -> Result<R, EngineError> {
+    fn modify_locked<R>(
+        &self,
+        edit: impl FnOnce(&mut File) -> (R, bool),
+    ) -> Result<R, EngineError> {
         let mut f = self.read()?;
         let (r, changed) = edit(&mut f);
         if changed {
@@ -201,28 +224,55 @@ impl Store {
 
     /// Stores a login.
     pub fn save(&self, instance: &str, stored: &Stored) -> Result<(), EngineError> {
-        self.modify(|f| (f.instances.insert(instance.into(), stored.clone()), true)).map(drop)
+        self.modify(|f| (f.instances.insert(instance.into(), stored.clone()), true))
+            .map(drop)
     }
 
     /// Stores an API key for an instance, replacing the one it had.
     pub fn save_key(&self, instance: &str, key: &crate::keys::KeyRef) -> Result<(), EngineError> {
-        self.modify(|f| (f.keys.insert(instance.into(), key.clone()), true)).map(drop)
+        self.modify(|f| (f.keys.insert(instance.into(), key.clone()), true))
+            .map(drop)
     }
 
     /// Forgets an instance's login, its stored key and its `logins` entry.
     /// Whether there was any.
     pub fn remove(&self, instance: &str) -> Result<bool, EngineError> {
         self.modify(|f| {
-            let had = f.instances.remove(instance).is_some() | f.keys.remove(instance).is_some() | f.logins.remove(instance).is_some();
+            let had = f.instances.remove(instance).is_some()
+                | f.keys.remove(instance).is_some()
+                | f.logins.remove(instance).is_some();
             (had, had)
         })
     }
 
     /// Keeps `login` as `account`'s in `logins`, replacing the one it had.
     /// A login that is not text is refused: the file holds text.
-    pub fn save_login(&self, account: &str, login: &Login, origin: LoginOrigin) -> Result<(), EngineError> {
-        let text = std::str::from_utf8(login.expose()).map_err(|_| fail(format!("the login for {account} is not text, so it is not kept")))?;
-        self.modify(|f| (f.logins.insert(account.into(), KeptEntry { login: Login::new(text.as_bytes().to_vec()), origin }).is_some(), true)).map(drop)
+    pub fn save_login(
+        &self,
+        account: &str,
+        login: &Login,
+        origin: LoginOrigin,
+    ) -> Result<(), EngineError> {
+        let text = std::str::from_utf8(login.expose()).map_err(|_| {
+            fail(format!(
+                "the login for {account} is not text, so it is not kept"
+            ))
+        })?;
+        self.modify(|f| {
+            (
+                f.logins
+                    .insert(
+                        account.into(),
+                        KeptEntry {
+                            login: Login::new(text.as_bytes().to_vec()),
+                            origin,
+                        },
+                    )
+                    .is_some(),
+                true,
+            )
+        })
+        .map(drop)
     }
 
     /// `account`'s entry in `logins`.
@@ -232,7 +282,12 @@ impl Store {
 
     /// Every entry in `logins`, by account.
     pub fn logins(&self) -> Result<BTreeMap<String, KeptLogin>, EngineError> {
-        Ok(self.read()?.logins.into_iter().map(|(account, e)| (account, e.into())).collect())
+        Ok(self
+            .read()?
+            .logins
+            .into_iter()
+            .map(|(account, e)| (account, e.into()))
+            .collect())
     }
 
     /// Forgets `account`'s entry in `logins` alone. Whether there was one.
@@ -249,7 +304,9 @@ impl Store {
     /// there was any of them to move.
     pub fn rename(&self, from: &str, to: &str) -> Result<bool, EngineError> {
         self.modify(|f| {
-            let stale = f.instances.remove(to).is_some() | f.keys.remove(to).is_some() | f.logins.remove(to).is_some();
+            let stale = f.instances.remove(to).is_some()
+                | f.keys.remove(to).is_some()
+                | f.logins.remove(to).is_some();
             let login = f.instances.remove(from);
             let key = f.keys.remove(from);
             let kept = f.logins.remove(from);
@@ -289,7 +346,8 @@ impl Store {
 pub(crate) fn random_token(n: usize) -> Result<String, EngineError> {
     use base64::Engine as _;
     let mut b = vec![0u8; n];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).map_err(|_| fail("the operating system gave no random bytes for the login"))?;
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b)
+        .map_err(|_| fail("the operating system gave no random bytes for the login"))?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b))
 }
 
@@ -307,8 +365,12 @@ impl Pkce {
     pub fn from_verifier(verifier: String) -> Pkce {
         use base64::Engine as _;
         use sha2::Digest as _;
-        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
-        Pkce { verifier, challenge }
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(verifier.as_bytes()));
+        Pkce {
+            verifier,
+            challenge,
+        }
     }
 }
 
@@ -326,20 +388,36 @@ pub struct Endpoints {
 /// address (a local stand-in).
 pub(crate) fn trusted(url: &str) -> Result<url::Url, EngineError> {
     let u = url::Url::parse(url).map_err(|e| fail(format!("{url:?} is not a URL ({e})")))?;
-    let loopback = matches!(u.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback()) || matches!(u.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()) || u.host_str() == Some("localhost");
+    let loopback = matches!(u.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+        || matches!(u.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
+        || u.host_str() == Some("localhost");
     if u.scheme() == "https" || (u.scheme() == "http" && loopback) {
         Ok(u)
     } else {
-        Err(fail(format!("{url} is not https. gruntas sends credentials to https endpoints only")))
+        Err(fail(format!(
+            "{url} is not https. gruntas sends credentials to https endpoints only"
+        )))
     }
 }
 
-pub(crate) async fn get_json(http: &reqwest::Client, url: &str) -> Result<Option<Value>, EngineError> {
-    let r = http.get(url).header("accept", "application/json").timeout(AUTH_REQUEST_TIMEOUT).send().await.map_err(|e| fail(format!("{url} could not be reached: {e}")))?;
+pub(crate) async fn get_json(
+    http: &reqwest::Client,
+    url: &str,
+) -> Result<Option<Value>, EngineError> {
+    let r = http
+        .get(url)
+        .header("accept", "application/json")
+        .timeout(AUTH_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| fail(format!("{url} could not be reached: {e}")))?;
     if !r.status().is_success() {
         return Ok(None);
     }
-    Ok(r.text().await.ok().and_then(|t| serde_json::from_str(&t).ok()))
+    Ok(r.text()
+        .await
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok()))
 }
 
 /// Text a server sent, as one line a terminal can show: control characters
@@ -353,8 +431,14 @@ pub(crate) fn oauth_error(v: &Value) -> (String, String) {
     (s("error"), s("error_description"))
 }
 
-pub(crate) async fn post_form(http: &reqwest::Client, url: &str, form: &[(&str, &str)]) -> Result<(u16, Value), EngineError> {
-    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
+pub(crate) async fn post_form(
+    http: &reqwest::Client,
+    url: &str,
+    form: &[(&str, &str)],
+) -> Result<(u16, Value), EngineError> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form)
+        .finish();
     let r = http
         .post(url)
         .header("content-type", "application/x-www-form-urlencoded")
@@ -365,13 +449,28 @@ pub(crate) async fn post_form(http: &reqwest::Client, url: &str, form: &[(&str, 
         .await
         .map_err(|e| fail(format!("{url} could not be reached: {e}")))?;
     let status = r.status().as_u16();
-    let v = r.text().await.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let v = r
+        .text()
+        .await
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
     Ok((status, v))
 }
 
 /// A token answer as what is stored.
-pub(crate) fn stored_from(v: &Value, e: &Endpoints, client_id: &str, scope: &str, old_refresh: Option<String>) -> Result<Stored, EngineError> {
-    let access = v.get("access_token").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| fail("the token endpoint answered without an access token"))?;
+pub(crate) fn stored_from(
+    v: &Value,
+    e: &Endpoints,
+    client_id: &str,
+    scope: &str,
+    old_refresh: Option<String>,
+) -> Result<Stored, EngineError> {
+    let access = v
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| fail("the token endpoint answered without an access token"))?;
     let now = now_ms();
     Ok(Stored {
         issuer: e.issuer.clone(),
@@ -379,9 +478,21 @@ pub(crate) fn stored_from(v: &Value, e: &Endpoints, client_id: &str, scope: &str
         token_endpoint: e.token.clone(),
         access_token: access.into(),
         // A server that does not rotate the refresh token keeps the old one.
-        refresh_token: v.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from).or(old_refresh),
-        expires_at_ms: v.get("expires_in").and_then(Value::as_i64).map(|s| now.saturating_add(s.saturating_mul(1000))),
-        scope: v.get("scope").and_then(Value::as_str).unwrap_or(scope).into(),
+        refresh_token: v
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .or(old_refresh),
+        expires_at_ms: v
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .map(|s| now.saturating_add(s.saturating_mul(1000))),
+        scope: v
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or(scope)
+            .into(),
         obtained_at_ms: now,
     })
 }
@@ -389,9 +500,14 @@ pub(crate) fn stored_from(v: &Value, e: &Endpoints, client_id: &str, scope: &str
 /// Waits for the browser's redirect and answers it. Anything that is not
 /// the callback, or carries another state, is answered 404 and ignored: a
 /// page on this machine probing the port cannot end the login.
-pub(crate) async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<String, EngineError> {
+pub(crate) async fn callback(
+    listener: &tokio::net::TcpListener,
+    state: &str,
+) -> Result<String, EngineError> {
     loop {
-        let Ok((mut conn, _)) = listener.accept().await else { continue };
+        let Ok((mut conn, _)) = listener.accept().await else {
+            continue;
+        };
         let mut buf = vec![0u8; 8192];
         let mut n = 0;
         while n < buf.len() {
@@ -406,23 +522,48 @@ pub(crate) async fn callback(listener: &tokio::net::TcpListener, state: &str) ->
             }
         }
         let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-        let target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or_default().to_string();
-        let parsed = url::Url::parse(&format!("http://127.0.0.1{target}")).ok().filter(|u| u.path() == "/callback");
+        let target = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or_default()
+            .to_string();
+        let parsed = url::Url::parse(&format!("http://127.0.0.1{target}"))
+            .ok()
+            .filter(|u| u.path() == "/callback");
         let Some(u) = parsed else {
-            let _ = conn.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+            let _ = conn
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
             continue;
         };
         let q: BTreeMap<String, String> = u.query_pairs().into_owned().collect();
         if q.get("state").map(String::as_str) != Some(state) {
-            let _ = conn.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+            let _ = conn
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
             continue;
         }
         let (page, result) = match (q.get("code"), q.get("error")) {
-            (Some(code), None) => ("gruntas is signed in. You can close this tab.", Ok(code.clone())),
+            (Some(code), None) => (
+                "gruntas is signed in. You can close this tab.",
+                Ok(code.clone()),
+            ),
             (_, err) => {
                 let err = clean(&err.cloned().unwrap_or_else(|| "no code".into()));
-                let desc = clean(q.get("error_description").map(String::as_str).unwrap_or_default());
-                ("The sign-in did not complete. You can close this tab and look at the terminal.", Err(fail(format!("the sign-in was refused ({err} {desc})"))))
+                let desc = clean(
+                    q.get("error_description")
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                );
+                (
+                    "The sign-in did not complete. You can close this tab and look at the terminal.",
+                    Err(fail(format!("the sign-in was refused ({err} {desc})"))),
+                )
             }
         };
         let body = format!("<!doctype html><title>gruntas</title><p>{page}</p>");
@@ -443,19 +584,48 @@ mod tests {
         assert_eq!(p.challenge, "bE2uqzu2U3uJ17rqzvAysH4RilUGdKI9RF-LyFG35ds");
         let (a, b) = (Pkce::new().unwrap(), Pkce::new().unwrap());
         assert_ne!(a.verifier, b.verifier);
-        assert!((43..=128).contains(&a.verifier.len()), "RFC 7636 bounds the verifier");
-        assert!(trusted("http://example.com/token").is_err(), "a secret never goes over plain http");
-        assert!(trusted("http://127.0.0.1:9/token").is_ok() && trusted("https://auth.x.ai/token").is_ok());
-        let s = Stored { issuer: "i".into(), client_id: "c".into(), token_endpoint: "t".into(), access_token: "at-secret".into(), refresh_token: Some("rt-secret".into()), expires_at_ms: Some(0), scope: String::new(), obtained_at_ms: 0 };
+        assert!(
+            (43..=128).contains(&a.verifier.len()),
+            "RFC 7636 bounds the verifier"
+        );
+        assert!(
+            trusted("http://example.com/token").is_err(),
+            "a secret never goes over plain http"
+        );
+        assert!(
+            trusted("http://127.0.0.1:9/token").is_ok()
+                && trusted("https://auth.x.ai/token").is_ok()
+        );
+        let s = Stored {
+            issuer: "i".into(),
+            client_id: "c".into(),
+            token_endpoint: "t".into(),
+            access_token: "at-secret".into(),
+            refresh_token: Some("rt-secret".into()),
+            expires_at_ms: Some(0),
+            scope: String::new(),
+            obtained_at_ms: 0,
+        };
         let shown = format!("{s:?}");
-        assert!(!shown.contains("at-secret") && !shown.contains("rt-secret"), "{shown}");
-        assert!(!s.fresh(1) && Stored { expires_at_ms: None, ..s.clone() }.fresh(1));
+        assert!(
+            !shown.contains("at-secret") && !shown.contains("rt-secret"),
+            "{shown}"
+        );
+        assert!(
+            !s.fresh(1)
+                && Stored {
+                    expires_at_ms: None,
+                    ..s.clone()
+                }
+                .fresh(1)
+        );
     }
 
     /// A scratch credentials file holding the registry's keys, a login, a
     /// stored key and a section this gruntas does not know.
     fn scratch(name: &str) -> (PathBuf, Store) {
-        let dir = std::env::temp_dir().join(format!("gruntas-logins-slot-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gruntas-logins-slot-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("credentials.json");
@@ -488,41 +658,92 @@ mod tests {
     fn lc02_the_file_keeps_every_other_key_when_logins_is_written_or_an_entry_removed() {
         let (dir, store) = scratch("keeps");
         let before = file(&store);
-        store.save_login("claude:work", &Login::new(LOGIN.into()), LoginOrigin::Made).unwrap();
-        store.save_login("claude:trip", &Login::new("placeholder-login-0002".into()), LoginOrigin::Received).unwrap();
+        store
+            .save_login("claude:work", &Login::new(LOGIN.into()), LoginOrigin::Made)
+            .unwrap();
+        store
+            .save_login(
+                "claude:trip",
+                &Login::new("placeholder-login-0002".into()),
+                LoginOrigin::Received,
+            )
+            .unwrap();
         assert_eq!(rest(&store), before, "every other key is as it was");
-        assert_eq!(file(&store)["logins"], serde_json::json!({ "claude:trip": { "login": "placeholder-login-0002", "origin": "received" }, "claude:work": { "login": LOGIN, "origin": "made" } }));
+        assert_eq!(
+            file(&store)["logins"],
+            serde_json::json!({ "claude:trip": { "login": "placeholder-login-0002", "origin": "received" }, "claude:work": { "login": LOGIN, "origin": "made" } })
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let kept = store.login("claude:work").unwrap().unwrap();
-        assert_eq!((kept.login.expose(), kept.origin), (LOGIN.as_bytes(), LoginOrigin::Made));
-        assert_eq!(store.logins().unwrap().into_keys().collect::<Vec<_>>(), ["claude:trip", "claude:work"]);
-        assert!(!format!("{kept:?}").contains(LOGIN), "a kept login never prints its bytes");
+        assert_eq!(
+            (kept.login.expose(), kept.origin),
+            (LOGIN.as_bytes(), LoginOrigin::Made)
+        );
+        assert_eq!(
+            store.logins().unwrap().into_keys().collect::<Vec<_>>(),
+            ["claude:trip", "claude:work"]
+        );
+        assert!(
+            !format!("{kept:?}").contains(LOGIN),
+            "a kept login never prints its bytes"
+        );
 
         assert!(store.remove_login("claude:trip").unwrap());
         assert!(!store.remove_login("claude:trip").unwrap(), "already gone");
         assert_eq!(rest(&store), before);
         assert!(store.remove_login("claude:work").unwrap());
-        assert_eq!(file(&store), before, "with the last entry gone, the file is as it was");
+        assert_eq!(
+            file(&store),
+            before,
+            "with the last entry gone, the file is as it was"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn lc02_removing_an_account_drops_its_logins_entry_and_renaming_re_keys_it() {
         let (dir, store) = scratch("moves");
-        store.save_login("claude:work", &Login::new(LOGIN.into()), LoginOrigin::Received).unwrap();
-        store.save_login("claude:stale", &Login::new("placeholder-login-0003".into()), LoginOrigin::Made).unwrap();
+        store
+            .save_login(
+                "claude:work",
+                &Login::new(LOGIN.into()),
+                LoginOrigin::Received,
+            )
+            .unwrap();
+        store
+            .save_login(
+                "claude:stale",
+                &Login::new("placeholder-login-0003".into()),
+                LoginOrigin::Made,
+            )
+            .unwrap();
         // Whatever was left under the new name goes: it was another's.
         assert!(store.rename("claude:work", "claude:stale").unwrap());
         let logins = store.logins().unwrap();
         assert_eq!(logins.keys().collect::<Vec<_>>(), ["claude:stale"]);
-        assert_eq!((logins["claude:stale"].login.expose(), logins["claude:stale"].origin), (LOGIN.as_bytes(), LoginOrigin::Received));
-        assert!(store.remove("claude:stale").unwrap(), "an account with only a logins entry had a login to forget");
+        assert_eq!(
+            (
+                logins["claude:stale"].login.expose(),
+                logins["claude:stale"].origin
+            ),
+            (LOGIN.as_bytes(), LoginOrigin::Received)
+        );
+        assert!(
+            store.remove("claude:stale").unwrap(),
+            "an account with only a logins entry had a login to forget"
+        );
         assert!(store.logins().unwrap().is_empty());
-        assert_eq!(file(&store)["keys"], serde_json::json!({ "openai:work": { "env": "OPENAI_API_KEY" } }));
+        assert_eq!(
+            file(&store)["keys"],
+            serde_json::json!({ "openai:work": { "env": "OPENAI_API_KEY" } })
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -530,11 +751,28 @@ mod tests {
     fn lc02_a_login_that_is_not_text_is_refused_without_its_bytes_and_nothing_is_written() {
         let (dir, store) = scratch("text");
         let before = file(&store);
-        let e = store.save_login("claude:work", &Login::new(vec![0xff, 0xfe, b'x']), LoginOrigin::Made).unwrap_err();
-        assert!(e.message.contains("claude:work") && !e.message.contains('x'.to_string().repeat(2).as_str()), "{}", e.message);
+        let e = store
+            .save_login(
+                "claude:work",
+                &Login::new(vec![0xff, 0xfe, b'x']),
+                LoginOrigin::Made,
+            )
+            .unwrap_err();
+        assert!(
+            e.message.contains("claude:work")
+                && !e.message.contains('x'.to_string().repeat(2).as_str()),
+            "{}",
+            e.message
+        );
         assert_eq!(file(&store), before);
         // A file whose logins this gruntas cannot read is named by place, never quoted.
-        std::fs::write(&store.path, format!("{{\"logins\": {{\"claude:work\": {{\"login\": 7, \"origin\": \"{LOGIN}\"}}}}}}")).unwrap();
+        std::fs::write(
+            &store.path,
+            format!(
+                "{{\"logins\": {{\"claude:work\": {{\"login\": 7, \"origin\": \"{LOGIN}\"}}}}}}"
+            ),
+        )
+        .unwrap();
         let e = store.logins().unwrap_err();
         assert!(!e.message.contains(LOGIN), "{}", e.message);
         let _ = std::fs::remove_dir_all(dir);

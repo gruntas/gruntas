@@ -79,7 +79,11 @@ pub const MAX_CODE: usize = 64;
 /// and those are dropped unread. The remote side picks the place, the model
 /// and the words, never the permissions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum HostCommand {
     /// A new session in `cwd`, one of the directories the host announced,
     /// its first turn `prompt` on `model`.
@@ -147,7 +151,11 @@ pub enum HostCommand {
     /// `text` given to `session` (D5): a prompt when it is idle, a steer
     /// when a turn runs. `origin`, always an agent's, is checked against
     /// the host's `steer` setting. Answered `delivered`, or refused.
-    Message { session: String, text: String, origin: Origin },
+    Message {
+        session: String,
+        text: String,
+        origin: Origin,
+    },
     /// `session`'s running turn stopped (D5), held to the `steer` setting
     /// as a message is. Answered `delivered`, or refused `nothing_running`.
     Interrupt { session: String, origin: Origin },
@@ -240,9 +248,15 @@ pub struct RepoReadRequest {
 /// relative to the worktree; `revisions` is an object name or a range
 /// (`a..b`), which the owning daemon validates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "what", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "what",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum RepoRead {
-    File { path: String },
+    File {
+        path: String,
+    },
     Log {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revisions: Option<String>,
@@ -684,7 +698,10 @@ pub struct ModelChoice {
 
 impl From<ModelRef> for ModelChoice {
     fn from(m: ModelRef) -> ModelChoice {
-        ModelChoice { instance: Some(m.instance), model: Some(m.model) }
+        ModelChoice {
+            instance: Some(m.instance),
+            model: Some(m.model),
+        }
     }
 }
 
@@ -729,7 +746,16 @@ pub enum RunRefusal {
 }
 
 impl RunRefusal {
-    pub const ALL: [RunRefusal; 8] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob, RunRefusal::Untrusted];
+    pub const ALL: [RunRefusal; 8] = [
+        RunRefusal::NoClone,
+        RunRefusal::NoModel,
+        RunRefusal::NoSlot,
+        RunRefusal::NotAccepting,
+        RunRefusal::OnBattery,
+        RunRefusal::MachineLimit,
+        RunRefusal::BadJob,
+        RunRefusal::Untrusted,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -755,15 +781,49 @@ impl RunRefusal {
 }
 
 /// The command types a host runs.
-const KNOWN: [&str; 23] = ["logins", "outcome", "direct", "start", "take", "run", "exec", "ping", "read", "changes", "message", "interrupt", "lists", "decide", "repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest", "lower", "ring", "showDecision", "wake"];
+const KNOWN: [&str; 23] = [
+    "logins",
+    "outcome",
+    "direct",
+    "start",
+    "take",
+    "run",
+    "exec",
+    "ping",
+    "read",
+    "changes",
+    "message",
+    "interrupt",
+    "lists",
+    "decide",
+    "repoRead",
+    "ledger",
+    "planStep",
+    "ruleAnswer",
+    "assistantRequest",
+    "lower",
+    "ring",
+    "showDecision",
+    "wake",
+];
 
 /// The assistant's command types: a host before them refuses each
 /// `unknown_command`, said as `NEEDS_UPDATING`.
-pub const ASSISTANT_COMMANDS: [&str; 5] = ["repoRead", "ledger", "planStep", "ruleAnswer", "assistantRequest"];
+pub const ASSISTANT_COMMANDS: [&str; 5] = [
+    "repoRead",
+    "ledger",
+    "planStep",
+    "ruleAnswer",
+    "assistantRequest",
+];
 
 /// The host's answer to a command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum HostAnswer {
     /// The session started: its first turn runs on the host.
     Started { session_id: String },
@@ -829,7 +889,10 @@ pub enum HostAnswer {
 
 impl HostAnswer {
     pub fn refused(code: &str, message: impl Into<String>) -> HostAnswer {
-        HostAnswer::Refused { code: code.into(), message: message.into() }
+        HostAnswer::Refused {
+            code: code.into(),
+            message: message.into(),
+        }
     }
 
     /// Whether this is a host older than the command saying it knows no
@@ -843,7 +906,9 @@ impl HostAnswer {
     /// own fix line. None for an answer that is no refusal.
     pub fn refusal_line(&self, name: &str) -> Option<String> {
         match self {
-            _ if self.needs_updating() => Some(format!("{name}: {NEEDS_UPDATING}. Its gruntas does not know this question yet, so update gruntas there")),
+            _ if self.needs_updating() => Some(format!(
+                "{name}: {NEEDS_UPDATING}. Its gruntas does not know this question yet, so update gruntas there"
+            )),
             HostAnswer::Refused { message, .. } => Some(format!("{name}: {message}")),
             _ => None,
         }
@@ -859,16 +924,36 @@ pub fn binding(id: &str, from: &DeviceId, to: &DeviceId) -> Vec<u8> {
 
 /// `c` sealed by `me` to the person's devices, for `to` to open, under
 /// `id`: a fresh random UUID of the sender's, which the registry keys it by.
-pub fn seal_command(c: &HostCommand, id: &str, me: &DeviceId, to: &DeviceId, keys: &UserKeys, current_generation: u32) -> Result<Vec<u8>, String> {
+pub fn seal_command(
+    c: &HostCommand,
+    id: &str,
+    me: &DeviceId,
+    to: &DeviceId,
+    keys: &UserKeys,
+    current_generation: u32,
+) -> Result<Vec<u8>, String> {
     if let HostCommand::Start { prompt, .. } = c
         && prompt.len() > MAX_PROMPT
     {
-        return Err(format!("the prompt is {} bytes, more than a host takes ({MAX_PROMPT})", prompt.len()));
+        return Err(format!(
+            "the prompt is {} bytes, more than a host takes ({MAX_PROMPT})",
+            prompt.len()
+        ));
     }
     let json = serde_json::to_vec(c).map_err(|e| format!("the command does not encode: {e}"))?;
-    let sealed = e2e::seal_to_person(keys, current_generation, Label::HostCommand, &binding(id, me, to), &json).map_err(|e| e.0)?;
+    let sealed = e2e::seal_to_person(
+        keys,
+        current_generation,
+        Label::HostCommand,
+        &binding(id, me, to),
+        &json,
+    )
+    .map_err(|e| e.0)?;
     if sealed.len() > MAX_SEALED {
-        return Err(format!("the command seals to {} bytes, more than the server carries ({MAX_SEALED}). Shorten the prompt", sealed.len()));
+        return Err(format!(
+            "the command seals to {} bytes, more than the server carries ({MAX_SEALED}). Shorten the prompt",
+            sealed.len()
+        ));
     }
     Ok(sealed)
 }
@@ -884,15 +969,42 @@ pub fn seal_command(c: &HostCommand, id: &str, me: &DeviceId, to: &DeviceId, key
 /// current generation, since a device removed since still holds the older
 /// ones. Whether it is a browser is its kind on that list.
 #[allow(clippy::too_many_arguments)]
-pub fn open_command(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain, remote: Remote) -> Result<Result<HostCommand, HostAnswer>, String> {
+pub fn open_command(
+    sealed: &[u8],
+    id: &str,
+    from: &DeviceId,
+    me: &DeviceId,
+    keys: &UserKeys,
+    chain: &Chain,
+    remote: Remote,
+) -> Result<Result<HostCommand, HostAnswer>, String> {
     // Bounded by what a host takes, not by what today's registry carries:
     // a registry that carries more meets the host's own limit.
-    let json = open(sealed, MAX_PROMPT + MAX_SEALED, Label::HostCommand, &binding(id, from, me), from, keys, chain, "command")?;
-    let typed: serde_json::Value = serde_json::from_slice(&json).map_err(|_| format!("the command from {from} is not JSON"))?;
+    let json = open(
+        sealed,
+        MAX_PROMPT + MAX_SEALED,
+        Label::HostCommand,
+        &binding(id, from, me),
+        from,
+        keys,
+        chain,
+        "command",
+    )?;
+    let typed: serde_json::Value = serde_json::from_slice(&json)
+        .map_err(|_| format!("the command from {from} is not JSON"))?;
     let devices = chain.devices();
-    let browser = devices.iter().any(|d| d.id() == *from && d.kind == Kind::Browser);
-    let machine = devices.iter().find(|d| d.id() == *me).map_or("this machine", |d| d.name.as_str());
-    Ok(admit(typed, from, browser.then_some(Browser { remote, machine })))
+    let browser = devices
+        .iter()
+        .any(|d| d.id() == *from && d.kind == Kind::Browser);
+    let machine = devices
+        .iter()
+        .find(|d| d.id() == *me)
+        .map_or("this machine", |d| d.name.as_str());
+    Ok(admit(
+        typed,
+        from,
+        browser.then_some(Browser { remote, machine }),
+    ))
 }
 
 /// What a host takes from a browser device: its `remote` setting, and its
@@ -907,26 +1019,63 @@ pub struct Browser<'a> {
 /// answer with. `browser` is set when `from` is a browser device, which
 /// takes what its `remote` setting takes and whose steers carry the
 /// person's origin.
-pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<'_>>) -> Result<HostCommand, HostAnswer> {
-    let kind = typed.get("type").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+pub fn admit(
+    typed: serde_json::Value,
+    from: &DeviceId,
+    browser: Option<Browser<'_>>,
+) -> Result<HostCommand, HostAnswer> {
+    let kind = typed
+        .get("type")
+        .and_then(|t| t.as_str())
+        .unwrap_or_default()
+        .to_string();
     // A take from the synced log (central state D18) is what a browser may
     // ask, as `continue`: a handoff's take it never sends.
-    let asked = if kind == "take" && typed.get("fromLog").is_some_and(|p| !p.is_null()) { "continue".to_string() } else { kind.clone() };
+    let asked = if kind == "take" && typed.get("fromLog").is_some_and(|p| !p.is_null()) {
+        "continue".to_string()
+    } else {
+        kind.clone()
+    };
     if let Some(b) = browser
         && !b.remote.takes(&asked)
     {
         return Err(match Remote::needed(&asked) {
-            Some(needed) => HostAnswer::refused(refusal::REMOTE_TOO_LOW, format!("{0} doesn't take this from a phone. On {0}, run gruntas remote {1}.", b.machine, needed.name())),
-            None => HostAnswer::refused(refusal::NOT_FOR_BROWSER, format!("a browser may send only {}, not {:?}", Remote::Full.commands().join(", "), kind.escape_debug().to_string())),
+            Some(needed) => HostAnswer::refused(
+                refusal::REMOTE_TOO_LOW,
+                format!(
+                    "{0} doesn't take this from a phone. On {0}, run gruntas remote {1}.",
+                    b.machine,
+                    needed.name()
+                ),
+            ),
+            None => HostAnswer::refused(
+                refusal::NOT_FOR_BROWSER,
+                format!(
+                    "a browser may send only {}, not {:?}",
+                    Remote::Full.commands().join(", "),
+                    kind.escape_debug().to_string()
+                ),
+            ),
         });
     }
     let browser = browser.is_some();
     if !KNOWN.contains(&kind.as_str()) {
-        return Err(HostAnswer::refused("unknown_command", format!("this machine does not know the command {kind:?}. Upgrade gruntas on it")));
+        return Err(HostAnswer::refused(
+            "unknown_command",
+            format!("this machine does not know the command {kind:?}. Upgrade gruntas on it"),
+        ));
     }
     let c: HostCommand = match serde_json::from_value(typed) {
         Ok(c) => c,
-        Err(e) => return Err(HostAnswer::refused("bad_command", format!("the {kind} command does not read: {}", e.to_string().escape_debug()))),
+        Err(e) => {
+            return Err(HostAnswer::refused(
+                "bad_command",
+                format!(
+                    "the {kind} command does not read: {}",
+                    e.to_string().escape_debug()
+                ),
+            ));
+        }
     };
     // A request this host cannot read all of (a newer reply-to, harness,
     // origin or answer) is not acted on as if the field were absent:
@@ -934,23 +1083,44 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     if let HostCommand::Direct(r) = &c
         && let Some(what) = r.newer()
     {
-        return Err(HostAnswer::refused(refusal::UNKNOWN_COMMAND, format!("this machine does not know {what} yet. Upgrade gruntas on it")));
+        return Err(HostAnswer::refused(
+            refusal::UNKNOWN_COMMAND,
+            format!("this machine does not know {what} yet. Upgrade gruntas on it"),
+        ));
     }
     if let HostCommand::Start { prompt, .. } = &c
         && prompt.len() > MAX_PROMPT
     {
-        return Err(HostAnswer::refused("prompt_too_long", format!("the prompt is {} bytes, more than this machine takes ({MAX_PROMPT}). Send a shorter one", prompt.len())));
+        return Err(HostAnswer::refused(
+            "prompt_too_long",
+            format!(
+                "the prompt is {} bytes, more than this machine takes ({MAX_PROMPT}). Send a shorter one",
+                prompt.len()
+            ),
+        ));
     }
     // Who the result is for is the device the command is bound to.
     if let HostCommand::Run(RunTask { requested_by, .. }) = &c
         && *requested_by != from.to_string()
     {
-        return Err(HostAnswer::refused("bad_command", format!("the task says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
+        return Err(HostAnswer::refused(
+            "bad_command",
+            format!(
+                "the task says it is from {}, not from {from}, which sent it",
+                requested_by.escape_debug()
+            ),
+        ));
     }
     if let HostCommand::Exec(ExecTask { requested_by, .. }) = &c
         && *requested_by != from.to_string()
     {
-        return Err(HostAnswer::refused("bad_command", format!("the command says it is from {}, not from {from}, which sent it", requested_by.escape_debug())));
+        return Err(HostAnswer::refused(
+            "bad_command",
+            format!(
+                "the command says it is from {}, not from {from}, which sent it",
+                requested_by.escape_debug()
+            ),
+        ));
     }
     // Passed on to the registry and to the transport's open.
     if let HostCommand::Run(RunTask { job, .. }) | HostCommand::Exec(ExecTask { job, .. }) = &c
@@ -960,26 +1130,53 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
     }
     // Matched against the worktree's paths only, but bounded and printable.
     if let HostCommand::Exec(ExecTask { artifacts, .. }) = &c
-        && (artifacts.len() > MAX_ARTIFACTS || artifacts.iter().any(|g| g.trim().is_empty() || g.len() > MAX_ARTIFACT_GLOB || g.chars().any(char::is_control)))
+        && (artifacts.len() > MAX_ARTIFACTS
+            || artifacts.iter().any(|g| {
+                g.trim().is_empty()
+                    || g.len() > MAX_ARTIFACT_GLOB
+                    || g.chars().any(char::is_control)
+            }))
     {
-        return Err(HostAnswer::refused("bad_command", format!("the command's artifacts are not globs this host takes: at most {MAX_ARTIFACTS}, each 1 to {MAX_ARTIFACT_GLOB} printable bytes")));
+        return Err(HostAnswer::refused(
+            "bad_command",
+            format!(
+                "the command's artifacts are not globs this host takes: at most {MAX_ARTIFACTS}, each 1 to {MAX_ARTIFACT_GLOB} printable bytes"
+            ),
+        ));
     }
     // Only ever looked up, but bounded and printable.
     if let HostCommand::Ping { session: Some(s) } = &c
         && (s.is_empty() || s.len() > MAX_SESSION_ID || s.chars().any(char::is_control))
     {
-        return Err(HostAnswer::refused("bad_command", "the ping names no session id this host takes"));
+        return Err(HostAnswer::refused(
+            "bad_command",
+            "the ping names no session id this host takes",
+        ));
     }
     // Passed on as an argument: only ever a session id.
     if let HostCommand::Take { session_id, .. } = &c
         && !session_id_shaped(session_id)
     {
-        return Err(HostAnswer::refused("bad_command", format!("{:?} is not a session id", session_id.escape_debug().to_string())));
+        return Err(HostAnswer::refused(
+            "bad_command",
+            format!(
+                "{:?} is not a session id",
+                session_id.escape_debug().to_string()
+            ),
+        ));
     }
-    if let HostCommand::Take { from_log: Some(project), .. } = &c
-        && (project.is_empty() || project.chars().count() > crate::lists::MAX_NOTE || crate::lists::clean(project) != *project)
+    if let HostCommand::Take {
+        from_log: Some(project),
+        ..
+    } = &c
+        && (project.is_empty()
+            || project.chars().count() > crate::lists::MAX_NOTE
+            || crate::lists::clean(project) != *project)
     {
-        return Err(HostAnswer::refused("bad_command", "a continue names no repository this host takes"));
+        return Err(HostAnswer::refused(
+            "bad_command",
+            "a continue names no repository this host takes",
+        ));
     }
     if let Some(why) = god_unfit(&c, browser) {
         return Err(HostAnswer::refused("bad_command", why));
@@ -993,7 +1190,10 @@ pub fn admit(typed: serde_json::Value, from: &DeviceId, browser: Option<Browser<
 /// tools only ever send an agent's, and a person's would pass the
 /// `steer` setting unchecked).
 fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
-    let session = |s: &str| (!session_id_shaped(s)).then(|| format!("{:?} is not a session id", s.escape_debug().to_string()));
+    let session = |s: &str| {
+        (!session_id_shaped(s))
+            .then(|| format!("{:?} is not a session id", s.escape_debug().to_string()))
+    };
     match c {
         HostCommand::Read { session: s, page } => session(s).or_else(|| page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the read names no page cursor this host takes".into())),
         HostCommand::Changes { since } => since.parse::<jiff::Timestamp>().is_err().then(|| format!("{:?} is not a time", since.escape_debug().to_string())),
@@ -1036,36 +1236,90 @@ fn god_unfit(c: &HostCommand, browser: bool) -> Option<String> {
 /// characters, not empty, and nothing `lists::clean` would take out, so
 /// one name never passes for another (`ab ` or `a\u{200b}b` for `ab`).
 fn name_unfit(what: &str, s: &str, most: usize) -> Option<String> {
-    (s.is_empty() || s.chars().count() > most || crate::lists::clean(s) != s).then(|| format!("the {what} is empty, longer than {most} characters or not printable as given"))
+    (s.is_empty() || s.chars().count() > most || crate::lists::clean(s) != s).then(|| {
+        format!("the {what} is empty, longer than {most} characters or not printable as given")
+    })
 }
 
 fn lists_unfit(q: &ListsQuery) -> Option<String> {
     use crate::lists::{MAX_NAME, MAX_NOTE};
-    q.project.as_deref().and_then(|p| name_unfit("project", p, MAX_NOTE))
-        .or_else(|| (q.also.len() > crate::store::project::MAX_ORIGINS || (q.project.is_none() && !q.also.is_empty())).then(|| "the lists command names too many origins, or origins with no project".into()))
-        .or_else(|| q.also.iter().find_map(|p| name_unfit("project", p, MAX_NOTE)))
-        .or_else(|| q.key.as_deref().and_then(|k| name_unfit("list's key", k, MAX_NAME)))
-        .or_else(|| q.page.as_ref().filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control)).map(|_| "the lists command names no page cursor this host takes".into()))
+    q.project
+        .as_deref()
+        .and_then(|p| name_unfit("project", p, MAX_NOTE))
+        .or_else(|| {
+            (q.also.len() > crate::store::project::MAX_ORIGINS
+                || (q.project.is_none() && !q.also.is_empty()))
+            .then(|| "the lists command names too many origins, or origins with no project".into())
+        })
+        .or_else(|| {
+            q.also
+                .iter()
+                .find_map(|p| name_unfit("project", p, MAX_NOTE))
+        })
+        .or_else(|| {
+            q.key
+                .as_deref()
+                .and_then(|k| name_unfit("list's key", k, MAX_NAME))
+        })
+        .or_else(|| {
+            q.page
+                .as_ref()
+                .filter(|p| p.is_empty() || p.len() > MAX_CURSOR || p.chars().any(char::is_control))
+                .map(|_| "the lists command names no page cursor this host takes".into())
+        })
 }
 
 /// The `decide` an agent on another device sends. A person's origin is
 /// refused, as a steer's is: it would pass the `decide` setting on the
 /// command's word alone (D9, D10).
 fn decide_unfit(d: &DecideRequest, browser: bool) -> Option<String> {
-    use crate::lists::{clean, Choice, MAX_ANSWER_TEXT, MAX_VIA, OPTION_IDS};
+    use crate::lists::{Choice, MAX_ANSWER_TEXT, MAX_VIA, OPTION_IDS, clean};
     let choice = match &d.choice {
-        Choice::Option(o) => (!OPTION_IDS.contains(&o.as_str())).then(|| format!("an option is named a to f, not {:?}", o.escape_debug().to_string())),
+        Choice::Option(o) => (!OPTION_IDS.contains(&o.as_str())).then(|| {
+            format!(
+                "an option is named a to f, not {:?}",
+                o.escape_debug().to_string()
+            )
+        }),
         Choice::Text(t) => {
             let n = clean(t).chars().count();
-            (n == 0 || n > MAX_ANSWER_TEXT).then(|| format!("the answer is empty or longer than {MAX_ANSWER_TEXT} characters"))
+            (n == 0 || n > MAX_ANSWER_TEXT)
+                .then(|| format!("the answer is empty or longer than {MAX_ANSWER_TEXT} characters"))
         }
     };
-    (!session_id_shaped(&d.decision)).then(|| format!("{:?} is not a decision id", d.decision.escape_debug().to_string()))
+    (!session_id_shaped(&d.decision))
+        .then(|| {
+            format!(
+                "{:?} is not a decision id",
+                d.decision.escape_debug().to_string()
+            )
+        })
         .or(choice)
-        .or_else(|| d.origin.via.as_deref().and_then(|v| name_unfit("answer's channel", v, MAX_VIA)))
-        .or_else(|| (!browser && d.origin.kind != crate::protocol::OriginKind::Agent).then(|| "an answer from another device comes from an agent, and says which".into()))
-        .or_else(|| (!browser && !d.origin.session_id.as_deref().is_some_and(session_id_shaped)).then(|| "an agent's answer names its session".into()))
-        .or_else(|| (browser && (d.origin.kind != crate::protocol::OriginKind::Person || d.origin.session_id.is_some())).then(|| "a browser's answer is the person's own, naming no session".into()))
+        .or_else(|| {
+            d.origin
+                .via
+                .as_deref()
+                .and_then(|v| name_unfit("answer's channel", v, MAX_VIA))
+        })
+        .or_else(|| {
+            (!browser && d.origin.kind != crate::protocol::OriginKind::Agent)
+                .then(|| "an answer from another device comes from an agent, and says which".into())
+        })
+        .or_else(|| {
+            (!browser
+                && !d
+                    .origin
+                    .session_id
+                    .as_deref()
+                    .is_some_and(session_id_shaped))
+            .then(|| "an agent's answer names its session".into())
+        })
+        .or_else(|| {
+            (browser
+                && (d.origin.kind != crate::protocol::OriginKind::Person
+                    || d.origin.session_id.is_some()))
+            .then(|| "a browser's answer is the person's own, naming no session".into())
+        })
         .or_else(|| no_role(&d.origin))
 }
 
@@ -1078,7 +1332,9 @@ fn agent_origin(o: &Origin, browser: bool) -> Option<String> {
     use crate::protocol::OriginKind::{Agent, Person};
     match (browser, &o.kind) {
         (false, Agent) | (true, Person) => None,
-        (false, _) => Some("a steer from another device comes from an agent, and says which".into()),
+        (false, _) => {
+            Some("a steer from another device comes from an agent, and says which".into())
+        }
         (true, _) => Some("a steer from a browser is the person's own".into()),
     }
     .or_else(|| no_role(o))
@@ -1090,14 +1346,23 @@ fn agent_origin(o: &Origin, browser: bool) -> Option<String> {
 /// beyond its shape is the owning daemon's.
 fn repo_unfit(r: &RepoReadRequest) -> Option<String> {
     use crate::lists::{MAX_NAME, MAX_NOTE};
-    let arg = |what: &str, s: &str| (s.is_empty() || s.len() > MAX_REPO_ARG || s.chars().any(|c| c.is_control())).then(|| format!("the {what} is empty, longer than {MAX_REPO_ARG} bytes or not printable"));
+    let arg = |what: &str, s: &str| {
+        (s.is_empty() || s.len() > MAX_REPO_ARG || s.chars().any(|c| c.is_control())).then(|| {
+            format!("the {what} is empty, longer than {MAX_REPO_ARG} bytes or not printable")
+        })
+    };
     let (revisions, paths): (Option<&String>, &[String]) = match &r.read {
         RepoRead::File { path } => (None, std::slice::from_ref(path)),
-        RepoRead::Log { revisions, paths } | RepoRead::Diff { revisions, paths } => (revisions.as_ref(), paths),
+        RepoRead::Log { revisions, paths } | RepoRead::Diff { revisions, paths } => {
+            (revisions.as_ref(), paths)
+        }
     };
     name_unfit("project", &r.project, MAX_NOTE)
         .or_else(|| name_unfit("list's key", &r.list, MAX_NAME))
-        .or_else(|| (paths.len() > MAX_REPO_PATHS).then(|| format!("the read names more than {MAX_REPO_PATHS} paths")))
+        .or_else(|| {
+            (paths.len() > MAX_REPO_PATHS)
+                .then(|| format!("the read names more than {MAX_REPO_PATHS} paths"))
+        })
         .or_else(|| paths.iter().find_map(|p| arg("path", p)))
         .or_else(|| revisions.and_then(|v| arg("revision", v)))
 }
@@ -1106,10 +1371,13 @@ fn repo_unfit(r: &RepoReadRequest) -> Option<String> {
 /// carry nothing the approved step's hash or the rule doesn't cover: no
 /// session, attendance or relay of their own.
 fn assistant_origin(o: &Origin) -> Option<String> {
-    if o.kind != crate::protocol::OriginKind::Agent || o.role != Some(crate::protocol::OriginRole::Assistant) {
+    if o.kind != crate::protocol::OriginKind::Agent
+        || o.role != Some(crate::protocol::OriginRole::Assistant)
+    {
         return Some("the assistant's actions come from an agent with the role assistant".into());
     }
-    (o.session_id.is_some() || o.attendance.is_some() || o.via.is_some()).then(|| "the assistant's actions name no session, attendance or relay of their own".into())
+    (o.session_id.is_some() || o.attendance.is_some() || o.via.is_some())
+        .then(|| "the assistant's actions name no session, attendance or relay of their own".into())
 }
 
 /// A chat message's id as Telegram numbers them: above 0.
@@ -1118,105 +1386,233 @@ fn chat_message_unfit(message: i64) -> Option<String> {
 }
 
 fn no_role(o: &Origin) -> Option<String> {
-    o.role.is_some().then(|| "only the assistant's plan steps and rule answers carry a role".into())
+    o.role
+        .is_some()
+        .then(|| "only the assistant's plan steps and rule answers carry a role".into())
 }
 
 /// `a`, `me`'s answer to the command `id` from `to`, sealed for `to`. A
 /// refusal's code and message are cut to `MAX_CODE` and `MAX_MESSAGE` bytes
 /// of JSON, so it always fits what the registry takes.
-pub fn seal_answer(a: &HostAnswer, id: &str, me: &DeviceId, to: &DeviceId, keys: &UserKeys, current_generation: u32) -> Result<Vec<u8>, String> {
+pub fn seal_answer(
+    a: &HostAnswer,
+    id: &str,
+    me: &DeviceId,
+    to: &DeviceId,
+    keys: &UserKeys,
+    current_generation: u32,
+) -> Result<Vec<u8>, String> {
     let sealed = seal_any_size(a, id, me, to, keys, current_generation)?;
     if sealed.len() > MAX_ANSWER {
-        return Err(format!("the answer seals to {} bytes, more than the registry carries ({MAX_ANSWER})", sealed.len()));
+        return Err(format!(
+            "the answer seals to {} bytes, more than the registry carries ({MAX_ANSWER})",
+            sealed.len()
+        ));
     }
     Ok(sealed)
 }
 
 /// `seal_answer` with no limit on the size.
-fn seal_any_size(a: &HostAnswer, id: &str, me: &DeviceId, to: &DeviceId, keys: &UserKeys, current_generation: u32) -> Result<Vec<u8>, String> {
+fn seal_any_size(
+    a: &HostAnswer,
+    id: &str,
+    me: &DeviceId,
+    to: &DeviceId,
+    keys: &UserKeys,
+    current_generation: u32,
+) -> Result<Vec<u8>, String> {
     let a = match a {
-        HostAnswer::Refused { code, message } => HostAnswer::Refused { code: cut(code, MAX_CODE), message: cut(message, MAX_MESSAGE) },
+        HostAnswer::Refused { code, message } => HostAnswer::Refused {
+            code: cut(code, MAX_CODE),
+            message: cut(message, MAX_MESSAGE),
+        },
         done => done.clone(),
     };
     let json = serde_json::to_vec(&a).map_err(|e| format!("the answer does not encode: {e}"))?;
-    e2e::seal_to_person(keys, current_generation, Label::HostAnswer, &binding(id, me, to), &json).map_err(|e| e.0)
+    e2e::seal_to_person(
+        keys,
+        current_generation,
+        Label::HostAnswer,
+        &binding(id, me, to),
+        &json,
+    )
+    .map_err(|e| e.0)
 }
 
 /// `a`, too big for an answer, sealed as the command `id`'s answer record:
 /// bound as the answer is, under a label of its own, at most `MAX_RECORD`
 /// bytes. A record holds a whole answer, never another `recorded`.
-pub fn seal_record(a: &HostAnswer, id: &str, me: &DeviceId, to: &DeviceId, keys: &UserKeys, current_generation: u32) -> Result<Vec<u8>, String> {
+pub fn seal_record(
+    a: &HostAnswer,
+    id: &str,
+    me: &DeviceId,
+    to: &DeviceId,
+    keys: &UserKeys,
+    current_generation: u32,
+) -> Result<Vec<u8>, String> {
     if matches!(a, HostAnswer::Recorded) {
         return Err("an answer record holds an answer, not a pointer to one".into());
     }
     let json = serde_json::to_vec(a).map_err(|e| format!("the answer does not encode: {e}"))?;
-    let sealed = e2e::seal_to_person(keys, current_generation, Label::AnswerRecord, &binding(id, me, to), &json).map_err(|e| e.0)?;
+    let sealed = e2e::seal_to_person(
+        keys,
+        current_generation,
+        Label::AnswerRecord,
+        &binding(id, me, to),
+        &json,
+    )
+    .map_err(|e| e.0)?;
     if sealed.len() > MAX_RECORD {
-        return Err(format!("the answer seals to {} bytes, more than an answer record carries ({MAX_RECORD})", sealed.len()));
+        return Err(format!(
+            "the answer seals to {} bytes, more than an answer record carries ({MAX_RECORD})",
+            sealed.len()
+        ));
     }
     Ok(sealed)
 }
 
 /// The command `id`'s answer record from `from`, the host, opened by `me`:
 /// held to the device list as `open_answer` is.
-pub fn open_record(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<HostAnswer, String> {
-    let json = open(sealed, MAX_RECORD, Label::AnswerRecord, &binding(id, from, me), from, keys, chain, "answer record")?;
+pub fn open_record(
+    sealed: &[u8],
+    id: &str,
+    from: &DeviceId,
+    me: &DeviceId,
+    keys: &UserKeys,
+    chain: &Chain,
+) -> Result<HostAnswer, String> {
+    let json = open(
+        sealed,
+        MAX_RECORD,
+        Label::AnswerRecord,
+        &binding(id, from, me),
+        from,
+        keys,
+        chain,
+        "answer record",
+    )?;
     match serde_json::from_slice(&json) {
         Ok(HostAnswer::Recorded) => Err(format!("the answer record from {from} points at another")),
         Ok(a) => Ok(a),
-        Err(e) => Err(format!("the answer record from {from} does not read: {}", e.to_string().escape_debug())),
+        Err(e) => Err(format!(
+            "the answer record from {from} does not read: {}",
+            e.to_string().escape_debug()
+        )),
     }
 }
 
 /// `a` sealed as `seal_answer` seals it when that fits the registry's 4 KB;
 /// else the answer is `recorded` and the second bytes are its answer
 /// record, which the host writes before it answers.
-pub fn seal_answer_or_record(a: &HostAnswer, id: &str, me: &DeviceId, to: &DeviceId, keys: &UserKeys, current_generation: u32) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+pub fn seal_answer_or_record(
+    a: &HostAnswer,
+    id: &str,
+    me: &DeviceId,
+    to: &DeviceId,
+    keys: &UserKeys,
+    current_generation: u32,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     let sealed = seal_any_size(a, id, me, to, keys, current_generation)?;
     if sealed.len() <= MAX_ANSWER {
         return Ok((sealed, None));
     }
     let record = seal_record(a, id, me, to, keys, current_generation)?;
-    Ok((seal_answer(&HostAnswer::Recorded, id, me, to, keys, current_generation)?, Some(record)))
+    Ok((
+        seal_answer(&HostAnswer::Recorded, id, me, to, keys, current_generation)?,
+        Some(record),
+    ))
 }
 
 /// The answer `from`, the host, gave `me` to the command `id`, opened: the
 /// host must be on the verified list `chain`, as `open_command` holds the
 /// sender to it.
-pub fn open_answer(sealed: &[u8], id: &str, from: &DeviceId, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> Result<HostAnswer, String> {
-    let json = open(sealed, MAX_ANSWER, Label::HostAnswer, &binding(id, from, me), from, keys, chain, "answer")?;
-    serde_json::from_slice(&json).map_err(|e| format!("the answer from {from} does not read: {}", e.to_string().escape_debug()))
+pub fn open_answer(
+    sealed: &[u8],
+    id: &str,
+    from: &DeviceId,
+    me: &DeviceId,
+    keys: &UserKeys,
+    chain: &Chain,
+) -> Result<HostAnswer, String> {
+    let json = open(
+        sealed,
+        MAX_ANSWER,
+        Label::HostAnswer,
+        &binding(id, from, me),
+        from,
+        keys,
+        chain,
+        "answer",
+    )?;
+    serde_json::from_slice(&json).map_err(|e| {
+        format!(
+            "the answer from {from} does not read: {}",
+            e.to_string().escape_debug()
+        )
+    })
 }
 
 /// The checks both opens share: the device on the list and not the
 /// recovery kit, the bytes within `most`, the generation the list's
 /// current one, then the seal.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open(sealed: &[u8], most: usize, label: Label, binding: &[u8], from: &DeviceId, keys: &UserKeys, chain: &Chain, what: &str) -> Result<Vec<u8>, String> {
-    let listed = chain.devices().iter().find(|d| d.id() == *from).ok_or_else(|| format!("the {what} is from device {from}, which is not on your device list"))?;
+pub(crate) fn open(
+    sealed: &[u8],
+    most: usize,
+    label: Label,
+    binding: &[u8],
+    from: &DeviceId,
+    keys: &UserKeys,
+    chain: &Chain,
+    what: &str,
+) -> Result<Vec<u8>, String> {
+    let listed = chain
+        .devices()
+        .iter()
+        .find(|d| d.id() == *from)
+        .ok_or_else(|| {
+            format!("the {what} is from device {from}, which is not on your device list")
+        })?;
     if listed.kind == Kind::Recovery {
-        return Err(format!("the {what} is from your recovery kit, which sends nothing"));
+        return Err(format!(
+            "the {what} is from your recovery kit, which sends nothing"
+        ));
     }
     if sealed.len() > most {
-        return Err(format!("the {what} from {from} is {} bytes, more than {most}", sealed.len()));
+        return Err(format!(
+            "the {what} from {from} is {} bytes, more than {most}",
+            sealed.len()
+        ));
     }
     let generation = e2e::person_generation(sealed).map_err(|e| e.0)?;
     if generation < chain.generation() {
-        return Err(format!("the {what} from {from} is sealed under user key generation {generation}, older than the generation {} your device list names current", chain.generation()));
+        return Err(format!(
+            "the {what} from {from} is sealed under user key generation {generation}, older than the generation {} your device list names current",
+            chain.generation()
+        ));
     }
     e2e::open_from_person(sealed, label, binding, keys).map_err(|e| e.0)
 }
 
 /// Whether `s` is a session id as text: 8-4-4-4-12 hex digits.
 pub fn session_id_shaped(s: &str) -> bool {
-    s.len() == 36 && s.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }
 
 /// Whether `s` is a registry slug as text: 1–64 ASCII letters, digits,
 /// `_` and `-`. A transport named anywhere (a `run`'s job, a child's
 /// `task.result`) is held to it before it is passed on.
 pub fn slug_shaped(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Whether `s` is a transport key as text: 64 hex digits.
@@ -1248,9 +1644,17 @@ pub fn stricter(a: PermissionMode, b: PermissionMode) -> PermissionMode {
 /// stays in, or an `Edit` ask rule. A teammate's task asks for none: always
 /// the host's own.
 pub fn child_mode(host: PermissionMode, asked: Option<PermissionMode>) -> PermissionMode {
-    let host = if host.asks_nothing() { PermissionMode::Default } else { host };
+    let host = if host.asks_nothing() {
+        PermissionMode::Default
+    } else {
+        host
+    };
     match asked {
-        Some(PermissionMode::AcceptEdits | PermissionMode::BypassPermissions | PermissionMode::Unhinged) if host == PermissionMode::Default => PermissionMode::AcceptEdits,
+        Some(
+            PermissionMode::AcceptEdits
+            | PermissionMode::BypassPermissions
+            | PermissionMode::Unhinged,
+        ) if host == PermissionMode::Default => PermissionMode::AcceptEdits,
         Some(asked) => stricter(host, asked),
         None => host,
     }
@@ -1265,9 +1669,12 @@ fn cut(s: &str, most: usize) -> String {
     }
     let room = most.saturating_sub('…'.len_utf8());
     let mut used = 0;
-    let kept: String = s.chars().take_while(|&c| {
-        used += encoded(c);
-        used <= room
-    }).collect();
+    let kept: String = s
+        .chars()
+        .take_while(|&c| {
+            used += encoded(c);
+            used <= room
+        })
+        .collect();
     kept + "…"
 }

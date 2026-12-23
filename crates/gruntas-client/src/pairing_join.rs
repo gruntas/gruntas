@@ -27,8 +27,8 @@ use crate::e2e::{self, DeviceKey};
 use crate::keystore::Keystore;
 use crate::pairing::{Binding, NewDevice, PairB, PairingCode};
 use crate::pairing_payload;
-use gruntas_api::sync::{Pairing, PairingStep};
 use gruntas_api::Error;
+use gruntas_api::sync::{Pairing, PairingStep};
 use std::time::{Duration, Instant};
 
 /// The registry's pairing mailbox as the joining device reaches it.
@@ -71,7 +71,11 @@ impl Default for Timing {
     /// A person walking between two machines, within the registry's ten
     /// minutes (its `poll_interval` is not used).
     fn default() -> Timing {
-        Timing { poll: Duration::from_millis(500), wait: Duration::from_secs(10 * 60), posted: Duration::from_secs(60) }
+        Timing {
+            poll: Duration::from_millis(500),
+            wait: Duration::from_secs(10 * 60),
+            posted: Duration::from_secs(60),
+        }
     }
 }
 
@@ -144,8 +148,19 @@ impl Field {
 /// pairing it starts; `binding.a_device` is the device the reply must come
 /// from, and `me` this device as it introduces itself, its key `device`.
 #[allow(clippy::too_many_arguments)]
-pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<Joined, JoinFailed> {
-    let (seq, name) = match steps(mailbox, store, device, binding, code, &me, timing, keep_locks) {
+pub fn join(
+    mailbox: &dyn Mailbox,
+    store: &Keystore,
+    device: &DeviceKey,
+    binding: Binding,
+    code: PairingCode,
+    me: NewDevice,
+    timing: &Timing,
+    keep_locks: &KeepLocks<'_>,
+) -> Result<Joined, JoinFailed> {
+    let (seq, name) = match steps(
+        mailbox, store, device, binding, code, &me, timing, keep_locks,
+    ) {
         Ok(joined) => joined,
         Err(Stop { saved, locks }) => {
             mailbox.end();
@@ -172,21 +187,41 @@ pub fn join(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding
 /// a clash). Every failure is a `Stop`: whether this run kept keys the
 /// caller must forget, and why the locks were not kept, when that was it.
 #[allow(clippy::too_many_arguments)]
-fn steps(mailbox: &dyn Mailbox, store: &Keystore, device: &DeviceKey, binding: Binding, code: PairingCode, me: &NewDevice, timing: &Timing, keep_locks: &KeepLocks<'_>) -> Result<(u64, String), Stop> {
+fn steps(
+    mailbox: &dyn Mailbox,
+    store: &Keystore,
+    device: &DeviceKey,
+    binding: Binding,
+    code: PairingCode,
+    me: &NewDevice,
+    timing: &Timing,
+    keep_locks: &KeepLocks<'_>,
+) -> Result<(u64, String), Stop> {
     let (a_device, person) = (binding.a_device, binding.user_id.clone());
     let (b, hello) = PairB::start(binding, code, me.clone()).map_err(|_| false)?;
     mailbox.step(PairingStep::Join, &hello).map_err(|_| false)?;
     let spake = wait_for(mailbox, Field::InitiatorMessage, timing).ok_or(false)?;
     let (await_reply, confirm) = b.receive_spake(&spake).map_err(|_| false)?;
-    mailbox.step(PairingStep::Confirmation, &confirm).map_err(|_| false)?;
+    mailbox
+        .step(PairingStep::Confirmation, &confirm)
+        .map_err(|_| false)?;
     let reply = wait_for(mailbox, Field::SealedReply, timing).ok_or(false)?;
     let received = await_reply.receive_reply(&reply).map_err(|_| false)?;
-    let checked = pairing_payload::check(received.payload(), a_device, me, device).map_err(|_| false)?;
-    let name = checked.chain.devices().iter().find(|d| d.device == me.device).map_or_else(|| me.name.clone(), |d| d.name.clone());
+    let checked =
+        pairing_payload::check(received.payload(), a_device, me, device).map_err(|_| false)?;
+    let name = checked
+        .chain
+        .devices()
+        .iter()
+        .find(|d| d.device == me.device)
+        .map_or_else(|| me.name.clone(), |d| d.name.clone());
     // Lock mode first (D9): taken before the keys, so no device here holds
     // the user key without the locks A carried. They only ever add a lock,
     // so a join that fails after leaves nothing weaker.
-    keep_locks(&person, &checked.chain, &checked.locks).map_err(|why| Stop { saved: false, locks: Some(why) })?;
+    keep_locks(&person, &checked.chain, &checked.locks).map_err(|why| Stop {
+        saved: false,
+        locks: Some(why),
+    })?;
     // Kept before the ack, so an ack that lands always leaves the keys
     // here; a failure after this forgets them again. A user key an earlier
     // pairing left goes only now, on A's authenticated word that this

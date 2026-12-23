@@ -23,19 +23,21 @@
 //! verify its record by, with its name and room from their announcements
 //! (CL05).
 
-use super::synced::{keys, signed, Keys};
 use super::Ctx;
-use crate::output::problem::Problem;
+use super::synced::{Keys, keys, signed};
 use crate::output::Format;
-use gruntas_api::{fail, Client, Error};
+use crate::output::problem::Problem;
+use gruntas_api::{Client, Error, fail};
 use gruntas_client::cluster::{Record, SignedRecord, State as RecordState};
 use gruntas_client::device_chain::{Head, Kind};
 use gruntas_client::e2e::DeviceId;
-use gruntas_client::people_list::{check_cluster, Change, PeopleList, SignedEntry, Signer, DEFAULT_CLUSTER};
+use gruntas_client::people_list::{
+    Change, DEFAULT_CLUSTER, PeopleList, SignedEntry, Signer, check_cluster,
+};
 use gruntas_client::presence::Announcement;
 use gruntas_harness::instances::{Registry, Resolved};
-use gruntas_harness::sync::sharing::{self, view, Sharing};
-use serde_json::{json, Value};
+use gruntas_harness::sync::sharing::{self, Sharing, view};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -63,10 +65,25 @@ fn here_within(ctx: &Ctx, what: &str, within: Option<std::time::Duration>) -> Re
     };
     let key = api.verify_key()?;
     if key.workspace.is_empty() {
-        return Err(Problem::new("no_workspace", format!("{what} needs a key to a workspace")).fix("Sign in", "gruntas login").into());
+        return Err(
+            Problem::new("no_workspace", format!("{what} needs a key to a workspace"))
+                .fix("Sign in", "gruntas login")
+                .into(),
+        );
     }
-    let ws_name = if key.workspace_name.is_empty() { key.workspace.clone() } else { super::sync::printable(&key.workspace_name) };
-    Ok(Here { k, api, ws: key.workspace, ws_name, plan: key.plan, home: super::chain::home(ctx)? })
+    let ws_name = if key.workspace_name.is_empty() {
+        key.workspace.clone()
+    } else {
+        super::sync::printable(&key.workspace_name)
+    };
+    Ok(Here {
+        k,
+        api,
+        ws: key.workspace,
+        ws_name,
+        plan: key.plan,
+        home: super::chain::home(ctx)?,
+    })
 }
 
 impl Here {
@@ -75,11 +92,17 @@ impl Here {
     }
 
     fn machine_name(&self, id: DeviceId) -> Option<String> {
-        self.k.chain.devices().iter().find(|d| d.id() == id).map(|d| super::sync::printable(&d.name))
+        self.k
+            .chain
+            .devices()
+            .iter()
+            .find(|d| d.id() == id)
+            .map(|d| super::sync::printable(&d.name))
     }
 
     fn this_machine(&self) -> String {
-        self.machine_name(self.k.device).unwrap_or_else(|| "this machine".into())
+        self.machine_name(self.k.device)
+            .unwrap_or_else(|| "this machine".into())
     }
 
     fn label(&self, cluster: &str) -> String {
@@ -90,8 +113,19 @@ impl Here {
     /// the pin when there is one; none when it can't be.
     fn people(&self) -> Option<PeopleList> {
         let served = self.api.people_list(&self.ws).ok()?;
-        let entries = served.entries.iter().map(|e| SignedEntry::from_parts(e.bytes.clone(), &e.signature)).collect::<Result<Vec<_>, _>>().ok()?;
-        PeopleList::verify(&entries, pin(&self.home, &self.ws), std::slice::from_ref(&self.k.chain), &self.ws).ok()
+        let entries = served
+            .entries
+            .iter()
+            .map(|e| SignedEntry::from_parts(e.bytes.clone(), &e.signature))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        PeopleList::verify(
+            &entries,
+            pin(&self.home, &self.ws),
+            std::slice::from_ref(&self.k.chain),
+            &self.ws,
+        )
+        .ok()
     }
 
     /// The named clusters as the registry knows them; none from one that
@@ -129,7 +163,8 @@ impl Here {
             .into_iter()
             .filter_map(|p| {
                 let d = DeviceId::parse(&p.device)?;
-                let a = gruntas_client::presence::open(&p.sealed, &d, &self.k.user, &self.k.chain).ok()?;
+                let a = gruntas_client::presence::open(&p.sealed, &d, &self.k.user, &self.k.chain)
+                    .ok()?;
                 Some((d, p.online, a))
             })
             .collect()
@@ -145,9 +180,18 @@ fn pin(_home: &Path, _ws: &str) -> Option<Head> {
 
 /// The clusters the person can use: `default`, and each named cluster the
 /// verified people list puts them in.
-fn usable(h: &Here, people: Option<&PeopleList>, named: &[gruntas_api::clusters::Named]) -> Vec<(String, bool)> {
+fn usable(
+    h: &Here,
+    people: Option<&PeopleList>,
+    named: &[gruntas_api::clusters::Named],
+) -> Vec<(String, bool)> {
     let mut out = vec![(DEFAULT_CLUSTER.to_string(), false)];
-    out.extend(named.iter().filter(|n| people.is_some_and(|p| p.in_cluster(&h.me(), &n.name))).map(|n| (n.name.clone(), n.frozen)));
+    out.extend(
+        named
+            .iter()
+            .filter(|n| people.is_some_and(|p| p.in_cluster(&h.me(), &n.name)))
+            .map(|n| (n.name.clone(), n.frozen)),
+    );
     out
 }
 
@@ -161,26 +205,60 @@ fn views(h: &Here) -> Result<(Vec<view::Cluster>, Vec<String>), Error> {
         if r.owner == me {
             let state = match announced.iter().find(|(d, ..)| *d == r.machine) {
                 Some((_, false, _)) => view::State::Offline,
-                Some((_, true, a)) => a.teammates.as_ref().map_or(view::State::Online { in_use: 0, total: 0 }, |t| view::State::Online { in_use: t.slots.in_use, total: t.slots.total }),
+                Some((_, true, a)) => a.teammates.as_ref().map_or(
+                    view::State::Online {
+                        in_use: 0,
+                        total: 0,
+                    },
+                    |t| view::State::Online {
+                        in_use: t.slots.in_use,
+                        total: t.slots.total,
+                    },
+                ),
                 None => view::State::Shared,
             };
-            return view::Machine { name: h.machine_name(r.machine).unwrap_or_else(|| short(r.machine)), owner: "you".into(), state };
+            return view::Machine {
+                name: h
+                    .machine_name(r.machine)
+                    .unwrap_or_else(|| short(r.machine)),
+                owner: "you".into(),
+                state,
+            };
         }
-        let owner = people.as_ref().and_then(|p| p.person(&r.owner)).map_or_else(|| "a teammate".into(), |p| super::sync::printable(&p.name));
-        view::Machine { name: short(r.machine), owner, state: view::State::Shared }
+        let owner = people
+            .as_ref()
+            .and_then(|p| p.person(&r.owner))
+            .map_or_else(|| "a teammate".into(), |p| super::sync::printable(&p.name));
+        view::Machine {
+            name: short(r.machine),
+            owner,
+            state: view::State::Shared,
+        }
     };
     let clusters = usable(h, people.as_ref(), &named)
         .into_iter()
-        .map(|(name, frozen)| view::Cluster { machines: records.iter().filter(|r| r.cluster == name && r.state == RecordState::In).map(machine).collect(), name, frozen })
+        .map(|(name, frozen)| view::Cluster {
+            machines: records
+                .iter()
+                .filter(|r| r.cluster == name && r.state == RecordState::In)
+                .map(machine)
+                .collect(),
+            name,
+            frozen,
+        })
         .collect();
-    let private = h
-        .k
-        .chain
-        .devices()
-        .iter()
-        .filter(|d| d.kind == Kind::Device && !records.iter().any(|r| r.machine == d.id() && r.state == RecordState::In))
-        .map(|d| super::sync::printable(&d.name))
-        .collect();
+    let private =
+        h.k.chain
+            .devices()
+            .iter()
+            .filter(|d| {
+                d.kind == Kind::Device
+                    && !records
+                        .iter()
+                        .any(|r| r.machine == d.id() && r.state == RecordState::In)
+            })
+            .map(|d| super::sync::printable(&d.name))
+            .collect();
     Ok((clusters, private))
 }
 
@@ -202,7 +280,11 @@ fn cluster_json(h: &Here, c: &view::Cluster) -> Value {
             json!({"name": m.name, "owner": m.owner, "state": state, "teammateSlots": slots, "room": m.room()})
         })
         .collect();
-    let label = if c.name == DEFAULT_CLUSTER { Some(h.label(&c.name)) } else { None };
+    let label = if c.name == DEFAULT_CLUSTER {
+        Some(h.label(&c.name))
+    } else {
+        None
+    };
     json!({"name": c.name, "label": label, "frozen": c.frozen, "why": c.frozen.then(|| view::frozen(&c.name, &h.ws_name, &h.plan)), "machines": machines})
 }
 
@@ -211,7 +293,11 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
     let h = here(ctx, "gruntas cluster")?;
     let (clusters, private) = views(&h)?;
     if ctx.format == Format::Human {
-        let _ = write!(ctx.io.stdout, "{}", view::list(&h.ws_name, &h.plan, &clusters, &private));
+        let _ = write!(
+            ctx.io.stdout,
+            "{}",
+            view::list(&h.ws_name, &h.plan, &clusters, &private)
+        );
         return Ok(());
     }
     let rows: Vec<Value> = clusters.iter().map(|c| cluster_json(&h, c)).collect();
@@ -249,13 +335,29 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Erro
         Some((ws, name)) => (Some(ws.trim()), name.trim()),
         None => (None, typed),
     };
-    let spelt = !name.is_empty() && workspace.is_none_or(|ws| !ws.is_empty() && !ws.contains('/')) && (name == DEFAULT_CLUSTER || check_cluster(name).is_ok());
+    let spelt = !name.is_empty()
+        && workspace.is_none_or(|ws| !ws.is_empty() && !ws.contains('/'))
+        && (name == DEFAULT_CLUSTER || check_cluster(name).is_ok());
     if !spelt {
-        return Err(fail("bad_argument", format!("{typed:?} names no cluster. Name one with gruntas project set cluster <name>, or <workspace>/<name>, and gruntas cluster lists yours")));
+        return Err(fail(
+            "bad_argument",
+            format!(
+                "{typed:?} names no cluster. Name one with gruntas project set cluster <name>, or <workspace>/<name>, and gruntas cluster lists yours"
+            ),
+        ));
     }
     let what = "gruntas project set cluster <name>";
-    let unchecked = |ws: &str, why: &str| Ok((format!("{ws}/{name}"), format!("{name} in workspace {ws} (not checked: {why})")));
-    let why = |e: &Error| Some(e.fix()).filter(|f| !f.is_empty()).unwrap_or_else(|| e.code().to_string());
+    let unchecked = |ws: &str, why: &str| {
+        Ok((
+            format!("{ws}/{name}"),
+            format!("{name} in workspace {ws} (not checked: {why})"),
+        ))
+    };
+    let why = |e: &Error| {
+        Some(e.fix())
+            .filter(|f| !f.is_empty())
+            .unwrap_or_else(|| e.code().to_string())
+    };
     let h = match workspace {
         Some(ws) => match here_within(ctx, what, Some(std::time::Duration::from_secs(5))) {
             Ok(h) => h,
@@ -263,7 +365,9 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Erro
         },
         None => here(ctx, what)?,
     };
-    if let Some(ws) = workspace.filter(|ws| !ws.eq_ignore_ascii_case(&h.ws) && !ws.eq_ignore_ascii_case(&h.ws_name)) {
+    if let Some(ws) = workspace
+        .filter(|ws| !ws.eq_ignore_ascii_case(&h.ws) && !ws.eq_ignore_ascii_case(&h.ws_name))
+    {
         return unchecked(ws, &format!("this machine's key is for {}", h.ws_name));
     }
     // A named cluster is checked against the verified people list; one
@@ -273,19 +377,35 @@ pub(super) fn qualified(ctx: &Ctx, typed: &str) -> Result<(String, String), Erro
             Ok(n) => n,
             Err(e) => return unchecked(&h.ws, &why(&e)),
         };
-        let Some(people) = h.people() else { return unchecked(&h.ws, "the workspace's people list could not be read") };
-        if !usable(&h, Some(&people), &named).iter().any(|(c, _)| c == name) {
+        let Some(people) = h.people() else {
+            return unchecked(&h.ws, "the workspace's people list could not be read");
+        };
+        if !usable(&h, Some(&people), &named)
+            .iter()
+            .any(|(c, _)| c == name)
+        {
             return Err(fail("not_a_cluster_you_are_in", view::not_yours(name)));
         }
     }
-    Ok((format!("{}/{name}", h.ws), format!("{name} in {}", h.ws_name)))
+    Ok((
+        format!("{}/{name}", h.ws),
+        format!("{name} in {}", h.ws_name),
+    ))
 }
 
 fn one(args: &[String], what: &str) -> Result<String, Error> {
     match args {
         [c] => Ok(c.trim().to_string()),
-        [] => Err(Problem::new("missing_argument", "Name the cluster").fix("Like this", format!("gruntas {what} default")).into()),
-        _ => Err(fail("unexpected_argument", format!("gruntas {what} takes one cluster, and got {:?}", args.join(" ")))),
+        [] => Err(Problem::new("missing_argument", "Name the cluster")
+            .fix("Like this", format!("gruntas {what} default"))
+            .into()),
+        _ => Err(fail(
+            "unexpected_argument",
+            format!(
+                "gruntas {what} takes one cluster, and got {:?}",
+                args.join(" ")
+            ),
+        )),
     }
 }
 
@@ -301,10 +421,16 @@ fn joinable(h: &Here, c: &str) -> Result<(), Error> {
         if named.iter().any(|n| n.name == c) {
             return Err(fail("cluster_frozen", view::frozen(c, &h.ws_name, &h.plan)));
         }
-        return Err(fail("named_clusters_need_business", view::NAMED_ON_BUSINESS));
+        return Err(fail(
+            "named_clusters_need_business",
+            view::NAMED_ON_BUSINESS,
+        ));
     }
     let named = h.named()?;
-    let found = named.iter().find(|n| n.name == c).filter(|_| h.people().is_some_and(|p| p.in_cluster(&h.me(), c)));
+    let found = named
+        .iter()
+        .find(|n| n.name == c)
+        .filter(|_| h.people().is_some_and(|p| p.in_cluster(&h.me(), c)));
     match found {
         None => Err(fail("not_a_cluster_you_are_in", view::not_yours(c))),
         Some(n) if n.frozen => Err(fail("cluster_frozen", view::frozen(c, &h.ws_name, &h.plan))),
@@ -313,7 +439,10 @@ fn joinable(h: &Here, c: &str) -> Result<(), Error> {
 }
 
 fn registry(ctx: &Ctx) -> Result<Registry, Error> {
-    Ok(Registry::resolve(&super::prompt::load_instances()?, ctx.io.env))
+    Ok(Registry::resolve(
+        &super::prompt::load_instances()?,
+        ctx.io.env,
+    ))
 }
 
 fn load(home: &Path) -> Result<Sharing, Error> {
@@ -326,38 +455,80 @@ fn save(home: &Path, s: &Sharing) -> Result<(), Error> {
 
 /// An instance by name, held to `sharing::shareable`.
 fn shareable<'r>(registry: &'r Registry, name: &str) -> Result<&'r Resolved, Error> {
-    let inst = registry.get(name).map_err(|e| fail("no_such_instance", e))?;
+    let inst = registry
+        .get(name)
+        .map_err(|e| fail("no_such_instance", e))?;
     sharing::shareable(inst).map_err(|e| fail("never_shared", e))?;
     Ok(inst)
 }
 
 /// What an instance offered to teammates is, in a person's words.
 fn what(inst: &Resolved) -> String {
-    let gateway = matches!(inst.kind, "openai-compatible" | "openrouter-api") || (inst.backend.is_some() && inst.api_key_env.is_empty());
-    if gateway { "gateway".into() } else { "API key".into() }
+    let gateway = matches!(inst.kind, "openai-compatible" | "openrouter-api")
+        || (inst.backend.is_some() && inst.api_key_env.is_empty());
+    if gateway {
+        "gateway".into()
+    } else {
+        "API key".into()
+    }
 }
 
 /// The accounts teammates' tasks use: those named with `--account`, else
 /// those already marked, else, at a terminal, the one shareable account or
 /// the one the person picks.
-fn accounts(ctx: &mut Ctx, registry: &Registry, sharing: &Sharing, machine: &str) -> Result<BTreeSet<String>, Error> {
+fn accounts(
+    ctx: &mut Ctx,
+    registry: &Registry,
+    sharing: &Sharing,
+    machine: &str,
+) -> Result<BTreeSet<String>, Error> {
     if !ctx.f.accounts.is_empty() {
-        return ctx.f.accounts.iter().map(|n| shareable(registry, n.trim()).map(|i| i.name.clone())).collect();
+        return ctx
+            .f
+            .accounts
+            .iter()
+            .map(|n| shareable(registry, n.trim()).map(|i| i.name.clone()))
+            .collect();
     }
-    let marked: BTreeSet<String> = sharing.shareable.iter().filter(|n| registry.get(n).is_ok_and(|i| sharing::shareable(i).is_ok())).cloned().collect();
+    let marked: BTreeSet<String> = sharing
+        .shareable
+        .iter()
+        .filter(|n| registry.get(n).is_ok_and(|i| sharing::shareable(i).is_ok()))
+        .cloned()
+        .collect();
     if !marked.is_empty() {
         return Ok(marked);
     }
-    let candidates: Vec<&Resolved> = registry.instances.values().filter(|i| sharing::shareable(i).is_ok()).collect();
+    let candidates: Vec<&Resolved> = registry
+        .instances
+        .values()
+        .filter(|i| sharing::shareable(i).is_ok())
+        .collect();
     match candidates.as_slice() {
-        [] => Err(fail("no_shareable_account", format!("{machine} has only a subscription login, which is never shared. Add an API key with gruntas connect"))),
+        [] => Err(fail(
+            "no_shareable_account",
+            format!(
+                "{machine} has only a subscription login, which is never shared. Add an API key with gruntas connect"
+            ),
+        )),
         // With --yes, or nobody at the terminal, nothing follows to confirm
         // the account: it is named, even when it is the only one.
-        _ if !super::chain::attended(ctx) || ctx.f.yes => Err(fail("missing_argument", "name the account teammates' tasks use: --account <name>, an API-key or gateway account (repeatable)")),
+        _ if !super::chain::attended(ctx) || ctx.f.yes => Err(fail(
+            "missing_argument",
+            "name the account teammates' tasks use: --account <name>, an API-key or gateway account (repeatable)",
+        )),
         [one] => Ok(BTreeSet::from([one.name.clone()])),
         many => {
-            let choices: Vec<String> = many.iter().map(|inst| format!("{}  {}", inst.name, what(inst))).collect();
-            let q = crate::output::problem::Question::select("account", "Which account do teammates' tasks use?", choices).flag("--account");
+            let choices: Vec<String> = many
+                .iter()
+                .map(|inst| format!("{}  {}", inst.name, what(inst)))
+                .collect();
+            let q = crate::output::problem::Question::select(
+                "account",
+                "Which account do teammates' tasks use?",
+                choices,
+            )
+            .flag("--account");
             let i = super::input::select(ctx, &q, None)?;
             Ok(BTreeSet::from([many[i].name.clone()]))
         }
@@ -367,10 +538,30 @@ fn accounts(ctx: &mut Ctx, registry: &Registry, sharing: &Sharing, machine: &str
 /// Writes this machine's next record for `c`, after `held`; on a conflict
 /// (another of the owner's devices wrote one meanwhile) once more after
 /// the registry's. The revision written.
-fn put(h: &Here, sharing: &Sharing, c: &str, joined: bool, slots: u32, instances: &BTreeSet<String>) -> Result<u64, Error> {
+fn put(
+    h: &Here,
+    sharing: &Sharing,
+    c: &str,
+    joined: bool,
+    slots: u32,
+    instances: &BTreeSet<String>,
+) -> Result<u64, Error> {
     let key = h.k.signing()?;
     let write = |after: u64| -> Result<u64, Error> {
-        let rec = sharing::record(after, &h.ws, c, joined, slots, instances, &h.k.chain, h.k.device, h.k.device, &key, super::chain::now()).map_err(|e| fail("record_refused", e))?;
+        let rec = sharing::record(
+            after,
+            &h.ws,
+            c,
+            joined,
+            slots,
+            instances,
+            &h.k.chain,
+            h.k.device,
+            h.k.device,
+            &key,
+            super::chain::now(),
+        )
+        .map_err(|e| fail("record_refused", e))?;
         h.api.put_cluster_record(&h.ws, &rec.bytes, &rec.signature)
     };
     let held = sharing.membership(&h.ws, c).map_or(0, |m| m.revision);
@@ -378,7 +569,13 @@ fn put(h: &Here, sharing: &Sharing, c: &str, joined: bool, slots: u32, instances
         Err(e) if e.code() == "record_conflict" => {
             // The registry's revision is the one a write chains onto,
             // behind this machine's or ahead of it.
-            let stored = h.records()?.into_iter().filter(|r| r.machine == h.k.device && r.cluster == c).map(|r| r.revision).max().unwrap_or(0);
+            let stored = h
+                .records()?
+                .into_iter()
+                .filter(|r| r.machine == h.k.device && r.cluster == c)
+                .map(|r| r.revision)
+                .max()
+                .unwrap_or(0);
             write(stored)
         }
         other => other,
@@ -403,19 +600,47 @@ pub(super) fn join(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let slots = match ctx.f.slots {
         _ if !given_slots => sharing.cap(agent_slots),
         n if n >= 1 && n <= i64::from(agent_slots) => n as u32,
-        n => return Err(fail("bad_flag", format!("--slots takes 1 to {agent_slots}, the agent slots {machine} has, not {n}"))),
+        n => {
+            return Err(fail(
+                "bad_flag",
+                format!("--slots takes 1 to {agent_slots}, the agent slots {machine} has, not {n}"),
+            ));
+        }
     };
     let label = h.label(&c);
     if super::chain::attended(ctx) && !ctx.f.yes {
-        let offered: Vec<view::Account> = instances.iter().filter_map(|n| registry.instances.get(n)).map(|i| view::Account { name: i.name.clone(), what: what(i) }).collect();
-        let never: Vec<view::Account> = registry.instances.values().filter(|i| sharing::shareable(i).is_err()).map(|i| view::Account { name: i.name.clone(), what: sharing::login_word(i.kind).into() }).collect();
-        let question = format!("{}Share it?", view::join_prompt(&machine, &label, &offered, &never, slots, agent_slots));
+        let offered: Vec<view::Account> = instances
+            .iter()
+            .filter_map(|n| registry.instances.get(n))
+            .map(|i| view::Account {
+                name: i.name.clone(),
+                what: what(i),
+            })
+            .collect();
+        let never: Vec<view::Account> = registry
+            .instances
+            .values()
+            .filter(|i| sharing::shareable(i).is_err())
+            .map(|i| view::Account {
+                name: i.name.clone(),
+                what: sharing::login_word(i.kind).into(),
+            })
+            .collect();
+        let question = format!(
+            "{}Share it?",
+            view::join_prompt(&machine, &label, &offered, &never, slots, agent_slots)
+        );
         if !super::input::person_yes(ctx, "share", &question)? {
             return Err(crate::output::errors::cancelled());
         }
     }
     for n in &instances {
-        sharing.mark(registry.get(n).map_err(|e| fail("no_such_instance", e))?, true).map_err(|e| fail("never_shared", e))?;
+        sharing
+            .mark(
+                registry.get(n).map_err(|e| fail("no_such_instance", e))?,
+                true,
+            )
+            .map_err(|e| fail("never_shared", e))?;
     }
     let revision = put(&h, &sharing, &c, true, slots, &instances)?;
     if given_slots {
@@ -439,9 +664,19 @@ pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let label = h.label(&c);
     // Out here already, but the registry still holds this machine in (a
     // leave whose write failed): the record is written again.
-    let listed = || h.records().map(|rs| rs.iter().filter(|r| r.machine == h.k.device && r.cluster == c).max_by_key(|r| r.revision).is_some_and(|r| r.state == RecordState::In));
+    let listed = || {
+        h.records().map(|rs| {
+            rs.iter()
+                .filter(|r| r.machine == h.k.device && r.cluster == c)
+                .max_by_key(|r| r.revision)
+                .is_some_and(|r| r.state == RecordState::In)
+        })
+    };
     if !sharing.membership(&h.ws, &c).is_some_and(|m| m.joined) && !listed()? {
-        return Err(fail("not_in_cluster", format!("{machine} isn't in {label}, so there is nothing to leave")));
+        return Err(fail(
+            "not_in_cluster",
+            format!("{machine} isn't in {label}, so there is nothing to leave"),
+        ));
     }
     // Here first: the machine stops offering itself whether or not the
     // registry takes the record.
@@ -452,7 +687,11 @@ pub(super) fn leave(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     sharing.set(&h.ws, &c, revision, false);
     save(&h.home, &sharing)?;
     if ctx.format == Format::Human {
-        let _ = writeln!(ctx.io.stdout, "{}", view::left(&machine, &label, sharing.private()));
+        let _ = writeln!(
+            ctx.io.stdout,
+            "{}",
+            view::left(&machine, &label, sharing.private())
+        );
         return Ok(());
     }
     ctx.emit(&json!({"machine": machine, "workspace": h.ws, "cluster": c, "revision": revision, "private": sharing.private()}).to_string())
@@ -475,45 +714,111 @@ pub(super) fn named(ctx: &mut Ctx, args: &[String], what: Named) -> Result<(), E
     };
     let (c, person) = match (&what, args) {
         (Named::Create, [c]) => (c.trim().to_string(), None),
-        (Named::AddPerson | Named::RemovePerson, [c, p]) => (c.trim().to_string(), Some(p.trim().to_string())),
-        (Named::Create, _) => return Err(Problem::new("missing_argument", "Name the cluster").fix("Like this", "gruntas cluster create <name>").into()),
-        _ => return Err(Problem::new("missing_argument", "Name the cluster and the person").fix("Like this", format!("gruntas {verb} <cluster> <person>")).into()),
+        (Named::AddPerson | Named::RemovePerson, [c, p]) => {
+            (c.trim().to_string(), Some(p.trim().to_string()))
+        }
+        (Named::Create, _) => {
+            return Err(Problem::new("missing_argument", "Name the cluster")
+                .fix("Like this", "gruntas cluster create <name>")
+                .into());
+        }
+        _ => {
+            return Err(
+                Problem::new("missing_argument", "Name the cluster and the person")
+                    .fix("Like this", format!("gruntas {verb} <cluster> <person>"))
+                    .into(),
+            );
+        }
     };
     // The plan is the key's: refused on Free and Pro before this machine's
     // keys are read.
-    let plan = super::sync::keyed_client(ctx, &format!("gruntas {verb}"))?.verify_key()?.plan;
+    let plan = super::sync::keyed_client(ctx, &format!("gruntas {verb}"))?
+        .verify_key()?
+        .plan;
     if plan != "business" {
-        return Err(fail("named_clusters_need_business", view::NAMED_ON_BUSINESS));
+        return Err(fail(
+            "named_clusters_need_business",
+            view::NAMED_ON_BUSINESS,
+        ));
     }
     let h = here(ctx, &format!("gruntas {verb}"))?;
     check_cluster(&c).map_err(|why| fail("bad_argument", format!("{c:?} {why}")))?;
-    let list = h.people().ok_or_else(|| Error::from(Problem::new("people_list_unverified", format!("This machine can't verify {}'s people list yet", h.ws_name))
-        .why("An admin's machine starts it, and a code from an admin pins it here")
-        .fix("Join with an admin's code", "gruntas workspace join")))?;
+    let list = h.people().ok_or_else(|| {
+        Error::from(
+            Problem::new(
+                "people_list_unverified",
+                format!("This machine can't verify {}'s people list yet", h.ws_name),
+            )
+            .why("An admin's machine starts it, and a code from an admin pins it here")
+            .fix("Join with an admin's code", "gruntas workspace join"),
+        )
+    })?;
     let me = h.me();
     if !list.is_admin(&me) {
-        return Err(Problem::new("not_admin", format!("Only an admin of {} changes its clusters", h.ws_name)).fix_elsewhere("Ask one to run", format!("gruntas {verb}")).into());
+        return Err(Problem::new(
+            "not_admin",
+            format!("Only an admin of {} changes its clusters", h.ws_name),
+        )
+        .fix_elsewhere("Ask one to run", format!("gruntas {verb}"))
+        .into());
     }
     let root_of = |p: &str| {
-        list.people().iter().find(|x| x.name.eq_ignore_ascii_case(p) || x.user == p).map(|x| (x.root, super::sync::printable(&x.name))).ok_or_else(|| Error::from(Problem::new("no_such_person", format!("{p} isn't on {}'s people list", h.ws_name)).fix("See who is", "gruntas workspace people")))
+        list.people()
+            .iter()
+            .find(|x| x.name.eq_ignore_ascii_case(p) || x.user == p)
+            .map(|x| (x.root, super::sync::printable(&x.name)))
+            .ok_or_else(|| {
+                Error::from(
+                    Problem::new(
+                        "no_such_person",
+                        format!("{p} isn't on {}'s people list", h.ws_name),
+                    )
+                    .fix("See who is", "gruntas workspace people"),
+                )
+            })
     };
     let (change, done) = match (&what, person) {
-        (Named::Create, _) => (Change::CreateCluster(c.clone()), format!("Created {c}. Add people: gruntas cluster add-person {c} <person>")),
+        (Named::Create, _) => (
+            Change::CreateCluster(c.clone()),
+            format!("Created {c}. Add people: gruntas cluster add-person {c} <person>"),
+        ),
         (Named::AddPerson, Some(p)) => {
             let (root, name) = root_of(&p)?;
-            (Change::ClusterAdd(c.clone(), root), format!("Added {name} to {c}."))
+            (
+                Change::ClusterAdd(c.clone(), root),
+                format!("Added {name} to {c}."),
+            )
         }
         (Named::RemovePerson, Some(p)) => {
             let (root, name) = root_of(&p)?;
-            (Change::ClusterRemove(c.clone(), root), format!("Removed {name} from {c}. Their sessions there start no new turn."))
+            (
+                Change::ClusterRemove(c.clone(), root),
+                format!("Removed {name} from {c}. Their sessions there start no new turn."),
+            )
         }
         _ => unreachable!("matched above"),
     };
-    let signer = Signer { root: me, device_seq: h.k.chain.head().seq, device: h.k.device };
-    let entry = list.next_entry(change, signer, super::chain::now()).sign(&h.k.signing()?).map_err(|e| fail("entry_refused", e.message))?;
-    list.extend(&entry, std::slice::from_ref(&h.k.chain)).map_err(|e| fail("entry_refused", e.message))?;
-    match h.api.append_people(&h.ws, &[(&entry.bytes[..], &entry.signature[..])]) {
-        Err(e) if e.code() == "named_clusters_need_business" => return Err(fail("named_clusters_need_business", view::NAMED_ON_BUSINESS)),
+    let signer = Signer {
+        root: me,
+        device_seq: h.k.chain.head().seq,
+        device: h.k.device,
+    };
+    let entry = list
+        .next_entry(change, signer, super::chain::now())
+        .sign(&h.k.signing()?)
+        .map_err(|e| fail("entry_refused", e.message))?;
+    list.extend(&entry, std::slice::from_ref(&h.k.chain))
+        .map_err(|e| fail("entry_refused", e.message))?;
+    match h
+        .api
+        .append_people(&h.ws, &[(&entry.bytes[..], &entry.signature[..])])
+    {
+        Err(e) if e.code() == "named_clusters_need_business" => {
+            return Err(fail(
+                "named_clusters_need_business",
+                view::NAMED_ON_BUSINESS,
+            ));
+        }
         other => other?,
     };
     // A project restricted to the cluster: its key made again for the
@@ -537,21 +842,37 @@ pub(super) fn instance_share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
     let (name, on) = match args {
         [n, s] if s == "on" => (n.trim(), true),
         [n, s] if s == "off" => (n.trim(), false),
-        _ => return Err(Problem::new("missing_argument", "Name the account and say on or off").fix("Like this", "gruntas instance share work-api on").into()),
+        _ => {
+            return Err(
+                Problem::new("missing_argument", "Name the account and say on or off")
+                    .fix("Like this", "gruntas instance share work-api on")
+                    .into(),
+            );
+        }
     };
     let registry = registry(ctx)?;
     let home = super::chain::home(ctx)?;
     let mut sharing = load(&home)?;
     if on {
-        let inst = registry.get(name).map_err(|e| fail("no_such_instance", e))?;
-        sharing.mark(inst, true).map_err(|e| fail("never_shared", e))?;
+        let inst = registry
+            .get(name)
+            .map_err(|e| fail("no_such_instance", e))?;
+        sharing
+            .mark(inst, true)
+            .map_err(|e| fail("never_shared", e))?;
     } else if !sharing.shareable.remove(name) {
-        registry.get(name).map_err(|e| fail("no_such_instance", e))?;
+        registry
+            .get(name)
+            .map_err(|e| fail("no_such_instance", e))?;
     }
     save(&home, &sharing)?;
     let said = match (on, sharing.private()) {
-        (true, true) => format!("{name} is shareable. This machine is private. Share it with gruntas cluster join default"),
-        (true, false) => format!("{name} is shareable: teammates' tasks on this machine may use it"),
+        (true, true) => format!(
+            "{name} is shareable. This machine is private. Share it with gruntas cluster join default"
+        ),
+        (true, false) => {
+            format!("{name} is shareable: teammates' tasks on this machine may use it")
+        }
         (false, _) => format!("{name} is no longer shareable, from the next task"),
     };
     if ctx.format == Format::Human {
@@ -564,7 +885,9 @@ pub(super) fn instance_share(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
 /// `gruntas connect … --shareable`: the instance just connected, marked.
 pub(super) fn mark_connected(inst: &Resolved, home: &Path) -> Result<(), Error> {
     let mut sharing = load(home)?;
-    sharing.mark(inst, true).map_err(|e| fail("never_shared", e))?;
+    sharing
+        .mark(inst, true)
+        .map_err(|e| fail("never_shared", e))?;
     save(home, &sharing)
 }
 
@@ -582,14 +905,23 @@ pub(super) fn teammate_slots(ctx: &mut Ctx, args: &[String]) -> Result<(), Error
             let n: u32 = n.parse().ok().filter(|n| (1..=agent_slots).contains(n)).ok_or_else(|| fail("bad_argument", format!("teammate slots take 1 to {agent_slots}, the agent slots this machine has, or default, not {n:?}")))?;
             sharing.teammate_slots = Some(n);
         }
-        _ => return Err(fail("unexpected_argument", "gruntas server teammates takes one number, or default")),
+        _ => {
+            return Err(fail(
+                "unexpected_argument",
+                "gruntas server teammates takes one number, or default",
+            ));
+        }
     }
     if !args.is_empty() {
         save(&home, &sharing)?;
     }
     let cap = sharing.cap(agent_slots);
     if ctx.format == Format::Human {
-        let why = if sharing.teammate_slots.is_none() { " (the default: half, rounded up)" } else { "" };
+        let why = if sharing.teammate_slots.is_none() {
+            " (the default: half, rounded up)"
+        } else {
+            ""
+        };
         let _ = writeln!(ctx.io.stdout, "Teammate slots: {cap} of {agent_slots}{why}");
         return Ok(());
     }
@@ -607,17 +939,33 @@ pub(super) fn note_workspace(ctx: &Ctx) {
 /// `note_workspace`, or with `within`, once only and quickly: the end
 /// screen's.
 fn note(ctx: &Ctx, within: Option<std::time::Duration>) {
-    let Ok(home) = super::chain::home(ctx) else { return };
-    let Ok(mut sharing) = Sharing::load(&home) else { return };
-    let noted = if within.is_some() { sharing.workspace.is_some() || sharing.nudged } else { sharing.workspace.as_ref().is_some_and(|w| w.shared) };
+    let Ok(home) = super::chain::home(ctx) else {
+        return;
+    };
+    let Ok(mut sharing) = Sharing::load(&home) else {
+        return;
+    };
+    let noted = if within.is_some() {
+        sharing.workspace.is_some() || sharing.nudged
+    } else {
+        sharing.workspace.as_ref().is_some_and(|w| w.shared)
+    };
     if noted || !sharing.private() {
         return;
     }
-    let Ok(h) = here_within(ctx, "gruntas server install", within) else { return };
+    let Ok(h) = here_within(ctx, "gruntas server install", within) else {
+        return;
+    };
     // A list that could not be read says nothing: it is asked again later.
-    let Ok(list) = h.api.people_list(&h.ws) else { return };
+    let Ok(list) = h.api.people_list(&h.ws) else {
+        return;
+    };
     let members = members(&list.entries);
-    sharing.workspace = Some(sharing::Workspace { id: h.ws.clone(), name: h.ws_name.clone(), shared: members > 1 });
+    sharing.workspace = Some(sharing::Workspace {
+        id: h.ws.clone(),
+        name: h.ws_name.clone(),
+        shared: members > 1,
+    });
     let _ = save(&home, &sharing);
 }
 
@@ -656,10 +1004,22 @@ pub(super) fn nudge(ctx: &Ctx) -> Option<String> {
     if sharing.nudged || !sharing.private() {
         return None;
     }
-    let machine = gruntas_client::keystore::Keystore::new(&home).device_list().ok().flatten().and_then(|chain| {
-        let me = gruntas_client::keystore::Keystore::new(&home).device().ok().flatten()?.id();
-        chain.devices().iter().find(|d| d.id() == me).map(|d| super::sync::printable(&d.name))
-    })?;
+    let machine = gruntas_client::keystore::Keystore::new(&home)
+        .device_list()
+        .ok()
+        .flatten()
+        .and_then(|chain| {
+            let me = gruntas_client::keystore::Keystore::new(&home)
+                .device()
+                .ok()
+                .flatten()?
+                .id();
+            chain
+                .devices()
+                .iter()
+                .find(|d| d.id() == me)
+                .map(|d| super::sync::printable(&d.name))
+        })?;
     sharing.nudged = true;
     sharing.save(&home).ok()?;
     Some(view::nudge(&machine, &ws.name))

@@ -6,17 +6,20 @@
 //! name the chain refuses and a confusable name each go as they must.
 
 // Under `make wasm-test` these run in WebAssembly, against the core as the browser links it.
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen_test::wasm_bindgen_test as test;
 use gruntas_core::device_chain::Kind;
-use gruntas_core::e2e::{hex, unhex, DeviceId, DeviceKey, SigningKey};
+use gruntas_core::e2e::{DeviceId, DeviceKey, SigningKey, hex, unhex};
 use gruntas_core::enrol::{self, Message};
 use gruntas_core::pairing::NewDevice;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 const USER: &str = "usr_0192f5a07e1c7cc39d1a5b6f";
 
 fn b_keys() -> (DeviceKey, SigningKey) {
-    (DeviceKey::from_secret(&[1; 32]).unwrap(), SigningKey::from_secret(&[2; 32]).unwrap())
+    (
+        DeviceKey::from_secret(&[1; 32]).unwrap(),
+        SigningKey::from_secret(&[2; 32]).unwrap(),
+    )
 }
 
 fn a_device() -> DeviceId {
@@ -25,7 +28,13 @@ fn a_device() -> DeviceId {
 
 fn b(name: &str) -> NewDevice {
     let (device, signing) = b_keys();
-    NewDevice { kind: Kind::Device, device: device.public(), signing: signing.public(), name: name.into(), os: "Linux".into() }
+    NewDevice {
+        kind: Kind::Device,
+        device: device.public(),
+        signing: signing.public(),
+        name: name.into(),
+        os: "Linux".into(),
+    }
 }
 
 const B_NONCE: [u8; 32] = [4; 32];
@@ -52,7 +61,9 @@ const SEALED_CHALLENGE: &str = "9f116dcc89b30311c8597e301ca1c2d2281ea55223603b09
 
 fn fill(line: &str) -> String {
     let (device, signing) = b_keys();
-    line.replace("X25519", &hex(&device.public().0)).replace("ED25519", &hex(&signing.public().0)).replace("A_DEVICE", &a_device().to_string())
+    line.replace("X25519", &hex(&device.public().0))
+        .replace("ED25519", &hex(&signing.public().0))
+        .replace("A_DEVICE", &a_device().to_string())
 }
 
 #[test]
@@ -69,9 +80,31 @@ fn enrol_vectors() {
     assert!(matches!(hello, Message::Hello { ref name, .. } if name == "studio"));
 
     let proof = enrol::proof_message(a_device(), &me, USER, &B_NONCE, &A_NONCE, &CHALLENGE);
-    let signature = enrol::proof_signature(&signing, a_device(), &me, USER, &B_NONCE, &A_NONCE, &CHALLENGE).unwrap();
-    let approval = enrol::approval_message("BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600).unwrap();
-    let approved = enrol::sign_approval(&SigningKey::from_secret(&[3; 32]).unwrap(), "BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600).unwrap();
+    let signature = enrol::proof_signature(
+        &signing,
+        a_device(),
+        &me,
+        USER,
+        &B_NONCE,
+        &A_NONCE,
+        &CHALLENGE,
+    )
+    .unwrap();
+    let approval = enrol::approval_message(
+        "BCDF-GHJK",
+        me.id(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_600,
+    )
+    .unwrap();
+    let approved = enrol::sign_approval(
+        &SigningKey::from_secret(&[3; 32]).unwrap(),
+        "BCDF-GHJK",
+        me.id(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_600,
+    )
+    .unwrap();
     assert!(proof.starts_with(b"gruntas/enrol/v1"));
     assert_eq!(hex(&proof), PROOF_MESSAGE);
     assert_eq!(hex(&signature), PROOF_SIGNATURE);
@@ -79,20 +112,79 @@ fn enrol_vectors() {
     assert_eq!(hex(&approval), APPROVAL_MESSAGE);
     assert_eq!(hex(&approved), APPROVAL_SIGNATURE);
     let a_signing = SigningKey::from_secret(&[3; 32]).unwrap().public();
-    assert!(enrol::verify_approval(&a_signing, &approved, "BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600));
+    assert!(enrol::verify_approval(
+        &a_signing,
+        &approved,
+        "BCDF-GHJK",
+        me.id(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_600
+    ));
     // Any other code, device, workspace, expiry or signer: refused.
-    assert!(!enrol::verify_approval(&a_signing, &approved, "BCDF-GHJM", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600));
-    assert!(!enrol::verify_approval(&a_signing, &approved, "BCDF-GHJK", a_device(), "ws_0123456789abcdef01234567", 1_790_000_600));
-    assert!(!enrol::verify_approval(&a_signing, &approved, "BCDF-GHJK", me.id(), "ws_other", 1_790_000_600));
-    assert!(!enrol::verify_approval(&a_signing, &approved, "BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_601));
-    assert!(!enrol::verify_approval(&signing.public(), &approved, "BCDF-GHJK", me.id(), "ws_0123456789abcdef01234567", 1_790_000_600));
+    assert!(!enrol::verify_approval(
+        &a_signing,
+        &approved,
+        "BCDF-GHJM",
+        me.id(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_600
+    ));
+    assert!(!enrol::verify_approval(
+        &a_signing,
+        &approved,
+        "BCDF-GHJK",
+        a_device(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_600
+    ));
+    assert!(!enrol::verify_approval(
+        &a_signing,
+        &approved,
+        "BCDF-GHJK",
+        me.id(),
+        "ws_other",
+        1_790_000_600
+    ));
+    assert!(!enrol::verify_approval(
+        &a_signing,
+        &approved,
+        "BCDF-GHJK",
+        me.id(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_601
+    ));
+    assert!(!enrol::verify_approval(
+        &signing.public(),
+        &approved,
+        "BCDF-GHJK",
+        me.id(),
+        "ws_0123456789abcdef01234567",
+        1_790_000_600
+    ));
 
     let sealed = unhex(SEALED_CHALLENGE).unwrap();
-    assert_eq!(enrol::open_challenge(&sealed, &device, a_device(), &A_NONCE), Some(CHALLENGE));
+    assert_eq!(
+        enrol::open_challenge(&sealed, &device, a_device(), &A_NONCE),
+        Some(CHALLENGE)
+    );
     // Only B's key, from A's device and nonce, opens it.
-    assert_eq!(enrol::open_challenge(&sealed, &DeviceKey::from_secret(&[9; 32]).unwrap(), a_device(), &A_NONCE), None);
-    assert_eq!(enrol::open_challenge(&sealed, &device, me.id(), &A_NONCE), None);
-    assert_eq!(enrol::open_challenge(&sealed, &device, a_device(), &B_NONCE), None);
+    assert_eq!(
+        enrol::open_challenge(
+            &sealed,
+            &DeviceKey::from_secret(&[9; 32]).unwrap(),
+            a_device(),
+            &A_NONCE
+        ),
+        None
+    );
+    assert_eq!(
+        enrol::open_challenge(&sealed, &device, me.id(), &A_NONCE),
+        None
+    );
+    assert_eq!(
+        enrol::open_challenge(&sealed, &device, a_device(), &B_NONCE),
+        None
+    );
 }
 
 /// The exchange end to end, and A refusing what it must.
@@ -112,19 +204,49 @@ fn enrol_exchange_and_refusals() {
 
     // A tampered proof aborts.
     let (await_proof, _, proof) = run("studio", &[]).unwrap();
-    let Message::Proof { signature } = proof else { unreachable!() };
+    let Message::Proof { signature } = proof else {
+        unreachable!()
+    };
     let mut bytes = unhex(&signature).unwrap();
     bytes[10] ^= 1;
-    assert!(await_proof.receive_proof(&Message::Proof { signature: hex(&bytes) }).is_err());
+    assert!(
+        await_proof
+            .receive_proof(&Message::Proof {
+                signature: hex(&bytes)
+            })
+            .is_err()
+    );
 
     // A proof over another challenge — one B did not open — aborts.
     let (joiner, hello) = enrol::hello(b("studio"), "0.60.0", "new");
     let (await_proof, accept) = enrol::accept(&hello, a_device(), USER, &[]).unwrap();
-    let Message::Hello { nonce, .. } = &hello else { unreachable!() };
-    let Message::Accept { nonce: a_nonce, .. } = &accept else { unreachable!() };
-    let (b_nonce, a_nonce): ([u8; 32], [u8; 32]) = (unhex(nonce).unwrap().try_into().unwrap(), unhex(a_nonce).unwrap().try_into().unwrap());
-    let wrong = enrol::proof_signature(&signing, a_device(), &b("studio"), USER, &b_nonce, &a_nonce, &[0; 32]).unwrap();
-    assert!(await_proof.receive_proof(&Message::Proof { signature: hex(&wrong) }).is_err());
+    let Message::Hello { nonce, .. } = &hello else {
+        unreachable!()
+    };
+    let Message::Accept { nonce: a_nonce, .. } = &accept else {
+        unreachable!()
+    };
+    let (b_nonce, a_nonce): ([u8; 32], [u8; 32]) = (
+        unhex(nonce).unwrap().try_into().unwrap(),
+        unhex(a_nonce).unwrap().try_into().unwrap(),
+    );
+    let wrong = enrol::proof_signature(
+        &signing,
+        a_device(),
+        &b("studio"),
+        USER,
+        &b_nonce,
+        &a_nonce,
+        &[0; 32],
+    )
+    .unwrap();
+    assert!(
+        await_proof
+            .receive_proof(&Message::Proof {
+                signature: hex(&wrong)
+            })
+            .is_err()
+    );
     drop(joiner);
 
     // A name that reads like a listed device's gets a suffix (Onboarding
@@ -132,7 +254,11 @@ fn enrol_exchange_and_refusals() {
     let other = DeviceKey::from_secret(&[8; 32]).unwrap().id();
     let (_, accepted, _) = run("Studio", &[(other, "studio".into())]).unwrap();
     assert_eq!(accepted.me.name, "Studio-2");
-    let (_, accepted, _) = run("studio", &[(other, "studio".into()), (other, "studio-2".into())]).unwrap();
+    let (_, accepted, _) = run(
+        "studio",
+        &[(other, "studio".into()), (other, "studio-2".into())],
+    )
+    .unwrap();
     assert_eq!(accepted.me.name, "studio-3");
     assert!(run("stu\u{202e}dio", &[]).is_err());
     assert!(run(&"s".repeat(65), &[]).is_err());
@@ -144,13 +270,34 @@ fn enrol_exchange_and_refusals() {
     // A browser's suffix is ` (2)`, ` (3)`… (D22), and each kind holds its
     // entry to its own.
     let me = DeviceKey::from_secret(&[9; 32]).unwrap().id();
-    let name = |listed: &[&str]| enrol::final_name(Kind::Browser, "Chrome on macOS", me, &listed.iter().map(|n| (other, n.to_string())).collect::<Vec<_>>()).unwrap();
+    let name = |listed: &[&str]| {
+        enrol::final_name(
+            Kind::Browser,
+            "Chrome on macOS",
+            me,
+            &listed
+                .iter()
+                .map(|n| (other, n.to_string()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
     assert_eq!(name(&["Brave on macOS"]), "Chrome on macOS");
     assert_eq!(name(&["chrome on macos"]), "Chrome on macOS (2)");
-    assert_eq!(name(&["Chrome on macOS", "Chrome on macOS (2)"]), "Chrome on macOS (3)");
-    assert!(enrol::final_of(Kind::Browser, "Chrome on macOS", "Chrome on macOS (3)"));
+    assert_eq!(
+        name(&["Chrome on macOS", "Chrome on macOS (2)"]),
+        "Chrome on macOS (3)"
+    );
+    assert!(enrol::final_of(
+        Kind::Browser,
+        "Chrome on macOS",
+        "Chrome on macOS (3)"
+    ));
     for another in ["Chrome on macOS-2", "Brave on macOS", "Chrome on macOS (1)"] {
-        assert!(!enrol::final_of(Kind::Browser, "Chrome on macOS", another), "{another}");
+        assert!(
+            !enrol::final_of(Kind::Browser, "Chrome on macOS", another),
+            "{another}"
+        );
     }
     assert!(!enrol::final_of(Kind::Device, "studio", "studio (2)"));
 
@@ -158,5 +305,13 @@ fn enrol_exchange_and_refusals() {
     let (_, hello) = enrol::hello(b("studio"), "0.60.0", "new");
     let (_, accept) = enrol::accept(&hello, a_device(), USER, &[]).unwrap();
     let (joiner, _) = enrol::hello(b("studio"), "0.60.0", "new");
-    assert!(joiner.receive_accept(&accept, &DeviceKey::from_secret(&[9; 32]).unwrap(), &signing).is_err());
+    assert!(
+        joiner
+            .receive_accept(
+                &accept,
+                &DeviceKey::from_secret(&[9; 32]).unwrap(),
+                &signing
+            )
+            .is_err()
+    );
 }

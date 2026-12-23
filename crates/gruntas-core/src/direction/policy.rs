@@ -69,13 +69,27 @@ pub const NESTED_START: &str = "nested_start";
 /// This machine has no OS sandbox, so it runs no session from a chat: the
 /// one fix is to start it at a terminal, which no chat limit holds.
 pub fn no_sandbox() -> Refusal {
-    Refusal { code: NO_SANDBOX.into(), line: "This machine has no sandbox for sessions from a chat".into(), fix: Fix { label: "Start it at a terminal".into(), command: "gruntas sessions new".into() } }
+    Refusal {
+        code: NO_SANDBOX.into(),
+        line: "This machine has no sandbox for sessions from a chat".into(),
+        fix: Fix {
+            label: "Start it at a terminal".into(),
+            command: "gruntas sessions new".into(),
+        },
+    }
 }
 
 /// A session started from a chat, or in a turn a chat sent, starts no
 /// further work (D13).
 pub fn nested_start() -> Refusal {
-    Refusal { code: NESTED_START.into(), line: "A session started from a chat can't start another".into(), fix: Fix { label: "Start it at a terminal".into(), command: "gruntas sessions new".into() } }
+    Refusal {
+        code: NESTED_START.into(),
+        line: "A session started from a chat can't start another".into(),
+        fix: Fix {
+            label: "Start it at a terminal".into(),
+            command: "gruntas sessions new".into(),
+        },
+    }
 }
 
 /// The code of the refusal for a chat start this machine could not count
@@ -84,14 +98,23 @@ pub const UNCOUNTED: &str = "uncounted";
 
 /// The day's count of chat starts could not be read or kept here.
 pub fn uncounted() -> Refusal {
-    Refusal { code: UNCOUNTED.into(), line: "This machine can't count sessions from a chat today".into(), fix: Fix { label: "Start it at a terminal".into(), command: "gruntas sessions new".into() } }
+    Refusal {
+        code: UNCOUNTED.into(),
+        line: "This machine can't count sessions from a chat today".into(),
+        fix: Fix {
+            label: "Start it at a terminal".into(),
+            command: "gruntas sessions new".into(),
+        },
+    }
 }
 
 /// Whether a held session is chat-started for the policy's purposes: by
 /// who started it, by the profile it runs under (a start held to a chat's
 /// limits is one, whoever asked for it), or while it is in a chat turn.
 pub fn chat_started(held: &HeldSession) -> bool {
-    held.started_by.or_narrowest() == StartedBy::Chat || held.profile.or_narrowest() == Profile::Chat || held.chat_turn
+    held.started_by.or_narrowest() == StartedBy::Chat
+        || held.profile.or_narrowest() == Profile::Chat
+        || held.chat_turn
 }
 
 /// The day's count of chat starts on this machine (D13's cap), kept by the
@@ -125,9 +148,18 @@ impl Policy<'_> {
     /// Whether the ask is held to a chat's limits, or refused as a nested
     /// start.
     fn chat(&self, ask: &PolicyAsk) -> Result<bool, Refusal> {
-        let derived = Request { origin: ask.origin.clone(), ..Request::new("", ask.entrance.or_narrowest()) }.started_by();
+        let derived = Request {
+            origin: ask.origin.clone(),
+            ..Request::new("", ask.entrance.or_narrowest())
+        }
+        .started_by();
         // A chat origin is a chat's, whatever entrance it came with.
-        let mut chat = derived == StartedBy::Chat || matches!(ask.entrance.or_narrowest(), Entrance::Chat | Entrance::Assistant) || matches!(ask.origin, Some(Origin::Chat { .. } | Origin::Unknown));
+        let mut chat = derived == StartedBy::Chat
+            || matches!(
+                ask.entrance.or_narrowest(),
+                Entrance::Chat | Entrance::Assistant
+            )
+            || matches!(ask.origin, Some(Origin::Chat { .. } | Origin::Unknown));
         // For a start, `started_by` is the asker's; for a turn, the
         // session's, which says nothing of who sent the message.
         if ask.turn == Turn::Start {
@@ -158,7 +190,10 @@ impl StartPolicy for Policy<'_> {
         match ask.turn {
             Turn::Turn => {
                 let held = ask.session.as_deref().and_then(|s| (self.held)(s));
-                if chat || held.as_ref().is_some_and(chat_started) || (held.is_none() && ask.started_by.or_narrowest() == StartedBy::Chat) {
+                if chat
+                    || held.as_ref().is_some_and(chat_started)
+                    || (held.is_none() && ask.started_by.or_narrowest() == StartedBy::Chat)
+                {
                     if !self.sandboxed {
                         return PolicyAnswer::Refuse(no_sandbox());
                     }
@@ -205,12 +240,17 @@ impl ChatStarts for Counted {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::direction::Harness;
     use crate::direction::fake::{self, FakeHeld, OTHER, SESSION};
     use crate::direction::hooks::HeldSessions;
-    use crate::direction::Harness;
 
     fn policy<'a>(opted_in: bool, sandboxed: bool, today: usize, held: &'a FakeHeld) -> Policy<'a> {
-        Policy { held: Box::new(|s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed, starts: Box::new(Counted(std::sync::Mutex::new(today))) }
+        Policy {
+            held: Box::new(|s| held.get(s)),
+            opted_in: Box::new(move |_| opted_in),
+            sandboxed,
+            starts: Box::new(Counted(std::sync::Mutex::new(today))),
+        }
     }
 
     struct Shared<'a>(&'a Counted);
@@ -221,8 +261,23 @@ mod tests {
         }
     }
 
-    fn ask(turn: Turn, entrance: Entrance, started_by: StartedBy, origin: Option<Origin>, session: Option<&str>) -> PolicyAsk {
-        PolicyAsk { turn, project: "gruntas".into(), entrance, started_by, harness: Harness::Claude, session: session.map(String::from), origin, from_here: true }
+    fn ask(
+        turn: Turn,
+        entrance: Entrance,
+        started_by: StartedBy,
+        origin: Option<Origin>,
+        session: Option<&str>,
+    ) -> PolicyAsk {
+        PolicyAsk {
+            turn,
+            project: "gruntas".into(),
+            entrance,
+            started_by,
+            harness: Harness::Claude,
+            session: session.map(String::from),
+            origin,
+            from_here: true,
+        }
     }
 
     /// D13: a chat start on a machine with no OS sandbox (a Mac) is
@@ -231,14 +286,29 @@ mod tests {
     fn d13_a_chat_start_with_no_sandbox_is_refused_with_the_line() {
         let none = FakeHeld::default();
         let count = Counted::default();
-        let p = Policy { starts: Box::new(Shared(&count)), ..policy(true, false, 0, &none) };
+        let p = Policy {
+            starts: Box::new(Shared(&count)),
+            ..policy(true, false, 0, &none)
+        };
         let a = ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None);
         assert_eq!(p.may(&a), PolicyAnswer::Refuse(no_sandbox()));
         assert_eq!(*count.0.lock().unwrap(), 0, "not counted");
         // Not opted in either: the sandbox is said first, since opting in can't fix it.
-        assert_eq!(policy(false, false, 0, &none).may(&a), PolicyAnswer::Refuse(no_sandbox()));
+        assert_eq!(
+            policy(false, false, 0, &none).may(&a),
+            PolicyAnswer::Refuse(no_sandbox())
+        );
         // A terminal start there is not a chat's, and runs.
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Terminal,
+                StartedBy::Terminal,
+                None,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::SafeAllow)
+        );
     }
 
     /// D13: the 21st chat start of the day is refused; the first 20 run.
@@ -246,15 +316,37 @@ mod tests {
     fn d13_the_21st_chat_start_of_the_day_is_refused() {
         let none = FakeHeld::default();
         let p = policy(true, true, 0, &none);
-        let a = ask(Turn::Start, Entrance::Assistant, StartedBy::Chat, None, None);
+        let a = ask(
+            Turn::Start,
+            Entrance::Assistant,
+            StartedBy::Chat,
+            None,
+            None,
+        );
         for i in 0..failure::CHAT_STARTS_A_DAY {
-            assert_eq!(p.may(&a), PolicyAnswer::Allow(Profile::Chat), "start {}", i + 1);
+            assert_eq!(
+                p.may(&a),
+                PolicyAnswer::Allow(Profile::Chat),
+                "start {}",
+                i + 1
+            );
         }
-        let PolicyAnswer::Refuse(r) = p.may(&a) else { panic!("the 21st runs") };
+        let PolicyAnswer::Refuse(r) = p.may(&a) else {
+            panic!("the 21st runs")
+        };
         assert_eq!(r.failure(), Some(failure::Failure::AtCap));
         assert_eq!(r.fix.command, "gruntas sessions new", "no sentence to echo");
         // A start at a terminal is never counted, nor refused by the cap.
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Terminal,
+                StartedBy::Terminal,
+                None,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::SafeAllow)
+        );
     }
 
     /// D13: a chat's message to a session started at a terminal (Go ahead
@@ -262,24 +354,100 @@ mod tests {
     /// keeps the session's profile.
     #[test]
     fn d13_a_chat_turn_on_a_terminal_started_session_runs_under_the_limits() {
-        let store = FakeHeld::with(vec![HeldSession { session: OTHER.into(), started_by: StartedBy::Terminal, profile: Profile::SafeAllow, entrance: Entrance::Terminal, origin: None, ..fake::held_session() }]);
+        let store = FakeHeld::with(vec![HeldSession {
+            session: OTHER.into(),
+            started_by: StartedBy::Terminal,
+            profile: Profile::SafeAllow,
+            entrance: Entrance::Terminal,
+            origin: None,
+            ..fake::held_session()
+        }]);
         let p = policy(false, true, failure::CHAT_STARTS_A_DAY, &store);
-        let chat = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
+        let chat = Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: 7,
+        });
         for e in [Entrance::Chat, Entrance::Assistant, Entrance::Unknown] {
-            assert_eq!(p.may(&ask(Turn::Turn, e, StartedBy::Terminal, chat.clone(), Some(OTHER))), PolicyAnswer::Allow(Profile::Chat), "{e:?}: no opt-in and no cap for a turn, but the chat profile");
+            assert_eq!(
+                p.may(&ask(
+                    Turn::Turn,
+                    e,
+                    StartedBy::Terminal,
+                    chat.clone(),
+                    Some(OTHER)
+                )),
+                PolicyAnswer::Allow(Profile::Chat),
+                "{e:?}: no opt-in and no cap for a turn, but the chat profile"
+            );
         }
-        assert_eq!(p.may(&ask(Turn::Turn, Entrance::Terminal, StartedBy::Terminal, None, Some(OTHER))), PolicyAnswer::Allow(Profile::SafeAllow), "the person's own turn keeps its profile");
+        assert_eq!(
+            p.may(&ask(
+                Turn::Turn,
+                Entrance::Terminal,
+                StartedBy::Terminal,
+                None,
+                Some(OTHER)
+            )),
+            PolicyAnswer::Allow(Profile::SafeAllow),
+            "the person's own turn keeps its profile"
+        );
         // An MCP message with no origin is a chat's.
-        assert_eq!(p.may(&ask(Turn::Turn, Entrance::Mcp, StartedBy::Terminal, None, Some(OTHER))), PolicyAnswer::Allow(Profile::Chat));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Turn,
+                Entrance::Mcp,
+                StartedBy::Terminal,
+                None,
+                Some(OTHER)
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
         // On a machine with no sandbox, a chat turn is refused.
         let mac = policy(true, false, 0, &store);
-        assert_eq!(mac.may(&ask(Turn::Turn, Entrance::Chat, StartedBy::Terminal, chat, Some(OTHER))), PolicyAnswer::Refuse(no_sandbox()));
+        assert_eq!(
+            mac.may(&ask(
+                Turn::Turn,
+                Entrance::Chat,
+                StartedBy::Terminal,
+                chat,
+                Some(OTHER)
+            )),
+            PolicyAnswer::Refuse(no_sandbox())
+        );
         // A message from inside a chat-started session is a chat's turn.
-        let both = FakeHeld::with(vec![fake::held_session(), HeldSession { session: OTHER.into(), started_by: StartedBy::Terminal, profile: Profile::SafeAllow, ..fake::held_session() }]);
+        let both = FakeHeld::with(vec![
+            fake::held_session(),
+            HeldSession {
+                session: OTHER.into(),
+                started_by: StartedBy::Terminal,
+                profile: Profile::SafeAllow,
+                ..fake::held_session()
+            },
+        ]);
         let p = policy(true, true, 0, &both);
-        assert_eq!(p.may(&ask(Turn::Turn, Entrance::Mcp, StartedBy::Terminal, Some(Origin::Session { session: SESSION.into() }), Some(OTHER))), PolicyAnswer::Allow(Profile::Chat));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Turn,
+                Entrance::Mcp,
+                StartedBy::Terminal,
+                Some(Origin::Session {
+                    session: SESSION.into()
+                }),
+                Some(OTHER)
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
         // A turn of a chat-started session is always under a chat's limits.
-        assert_eq!(p.may(&ask(Turn::Turn, Entrance::Terminal, StartedBy::Chat, None, Some(SESSION))), PolicyAnswer::Allow(Profile::Chat));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Turn,
+                Entrance::Terminal,
+                StartedBy::Chat,
+                None,
+                Some(SESSION)
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
     }
 
     /// D4, D13: a chat start gets the safe profile without the repo's
@@ -288,15 +456,62 @@ mod tests {
     fn d13_a_chat_start_gets_the_safe_profile_without_the_allow_rules() {
         let none = FakeHeld::default();
         let p = policy(true, true, 0, &none);
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None)), PolicyAnswer::Allow(Profile::Chat));
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Chat,
+                StartedBy::Chat,
+                None,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Terminal,
+                StartedBy::Terminal,
+                None,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::SafeAllow)
+        );
         // A start path that says a chat's start is the terminal's is not
         // believed over its entrance.
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Chat, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::Chat));
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Unknown, StartedBy::Unknown, None, None)), PolicyAnswer::Allow(Profile::Chat));
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Chat,
+                StartedBy::Terminal,
+                None,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Unknown,
+                StartedBy::Unknown,
+                None,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
         // A chat origin behind the terminal's entrance is still a chat's.
-        let chat = Some(Origin::Chat { chat: "telegram".into(), message: 7 });
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, chat, None)), PolicyAnswer::Allow(Profile::Chat));
+        let chat = Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: 7,
+        });
+        assert_eq!(
+            p.may(&ask(
+                Turn::Start,
+                Entrance::Terminal,
+                StartedBy::Terminal,
+                chat,
+                None
+            )),
+            PolicyAnswer::Allow(Profile::Chat)
+        );
     }
-
 }

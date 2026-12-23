@@ -14,7 +14,9 @@
 //! step names this machine. The machine's `assistant` setting `off`
 //! refuses everything.
 
-use super::{step_hash, AssistantRecord, Rule, Step, CLOCK_SKEW_SECONDS, LEASE_SECONDS, PLAN_SECONDS};
+use super::{
+    AssistantRecord, CLOCK_SKEW_SECONDS, LEASE_SECONDS, PLAN_SECONDS, Rule, Step, step_hash,
+};
 use crate::e2e::DeviceId;
 use crate::lists::{Choice, Decision};
 use crate::protocol::{Origin, OriginKind, OriginRole};
@@ -34,7 +36,11 @@ pub struct Basis {
 
 /// The rule, the approved plan step or the chat message a basis cites.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Cites {
     /// A rule of the assistant record, by its id.
     Rule { rule: String },
@@ -197,15 +203,33 @@ fn sender(t: &Target<'_>, s: &Sent<'_>) -> Result<(), BasisRefusal> {
     // A lease that does not read has lapsed; one that starts later than
     // this clock allows (the clock difference aside) is refused, so no
     // lease runs past 30 days from now.
-    let start = d.lease_start.parse::<jiff::Timestamp>().map_err(|_| BasisRefusal::LeaseLapsed { lapsed: d.lease_start.clone() })?;
+    let start =
+        d.lease_start
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| BasisRefusal::LeaseLapsed {
+                lapsed: d.lease_start.clone(),
+            })?;
     let skew = jiff::SignedDuration::from_secs(CLOCK_SKEW_SECONDS);
-    if start.checked_sub(skew).is_ok_and(|earliest| t.now < earliest) {
-        return Err(BasisRefusal::LeaseNotStarted { start: d.lease_start.clone() });
+    if start
+        .checked_sub(skew)
+        .is_ok_and(|earliest| t.now < earliest)
+    {
+        return Err(BasisRefusal::LeaseNotStarted {
+            start: d.lease_start.clone(),
+        });
     }
     match start.checked_add(jiff::SignedDuration::from_secs(LEASE_SECONDS)) {
         Ok(at) if t.now < at => {}
-        Ok(at) => return Err(BasisRefusal::LeaseLapsed { lapsed: at.to_string() }),
-        Err(_) => return Err(BasisRefusal::LeaseLapsed { lapsed: d.lease_start.clone() }),
+        Ok(at) => {
+            return Err(BasisRefusal::LeaseLapsed {
+                lapsed: at.to_string(),
+            });
+        }
+        Err(_) => {
+            return Err(BasisRefusal::LeaseLapsed {
+                lapsed: d.lease_start.clone(),
+            });
+        }
     }
     in_reach(t, d)
 }
@@ -221,10 +245,15 @@ fn designated<'r>(t: &Target<'r>, s: &Sent<'_>) -> Result<&'r super::Designation
     }
     let d = t.record.current().ok_or(BasisRefusal::Off)?;
     if d.device != s.from.to_string() {
-        return Err(BasisRefusal::NotDesignated { designated: d.device.clone() });
+        return Err(BasisRefusal::NotDesignated {
+            designated: d.device.clone(),
+        });
     }
     if s.basis.epoch != t.record.epoch {
-        return Err(BasisRefusal::OldEpoch { sent: s.basis.epoch, current: t.record.epoch });
+        return Err(BasisRefusal::OldEpoch {
+            sent: s.basis.epoch,
+            current: t.record.epoch,
+        });
     }
     Ok(d)
 }
@@ -255,15 +284,27 @@ pub fn chat_act(t: &Target<'_>, s: &Sent<'_>) -> Result<i64, BasisRefusal> {
 /// An answer under a rule (D9), judged on the machine that owns
 /// `decision`: `choice` must be the option labelled as the rule answers.
 /// The rule it passed under is returned, for the answer to cite.
-pub fn rule_answer<'r>(t: &Target<'r>, s: &Sent<'_>, decision: &Decision, choice: &Choice) -> Result<&'r Rule, BasisRefusal> {
+pub fn rule_answer<'r>(
+    t: &Target<'r>,
+    s: &Sent<'_>,
+    decision: &Decision,
+    choice: &Choice,
+) -> Result<&'r Rule, BasisRefusal> {
     sender(t, s)?;
-    let Cites::Rule { rule } = &s.basis.cites else { return Err(BasisRefusal::WrongBasis) };
-    let r = t.record.rule(rule).ok_or_else(|| BasisRefusal::NoRule { rule: rule.clone() })?;
+    let Cites::Rule { rule } = &s.basis.cites else {
+        return Err(BasisRefusal::WrongBasis);
+    };
+    let r = t
+        .record
+        .rule(rule)
+        .ok_or_else(|| BasisRefusal::NoRule { rule: rule.clone() })?;
     if r.project != decision.project {
         return Err(BasisRefusal::Project);
     }
     if decision.kind.as_deref() != Some(r.kind.as_str()) {
-        return Err(BasisRefusal::Kind { decision: decision.kind.clone() });
+        return Err(BasisRefusal::Kind {
+            decision: decision.kind.clone(),
+        });
     }
     if r.list.as_ref().is_some_and(|l| *l != decision.list) {
         return Err(BasisRefusal::List);
@@ -275,7 +316,11 @@ pub fn rule_answer<'r>(t: &Target<'r>, s: &Sent<'_>, decision: &Decision, choice
         return Err(BasisRefusal::NotReversible);
     }
     let answered = match choice {
-        Choice::Option(o) => decision.options.iter().find(|x| x.id == *o).map(|x| x.label.as_str()),
+        Choice::Option(o) => decision
+            .options
+            .iter()
+            .find(|x| x.id == *o)
+            .map(|x| x.label.as_str()),
         Choice::Text(_) => None,
     };
     if answered != Some(r.answer.as_str()) {
@@ -290,18 +335,38 @@ pub fn rule_answer<'r>(t: &Target<'r>, s: &Sent<'_>, decision: &Decision, choice
 /// before is refused as used. Claim, then run: two deliveries of one step
 /// never both pass, and a step cut off mid-run is not run again. The
 /// step's hash is returned.
-pub fn plan_step(t: &Target<'_>, s: &Sent<'_>, step: &Step, claim: &mut dyn FnMut(&str) -> bool) -> Result<String, BasisRefusal> {
+pub fn plan_step(
+    t: &Target<'_>,
+    s: &Sent<'_>,
+    step: &Step,
+    claim: &mut dyn FnMut(&str) -> bool,
+) -> Result<String, BasisRefusal> {
     sender(t, s)?;
-    let Cites::Step { plan, index } = &s.basis.cites else { return Err(BasisRefusal::WrongBasis) };
+    let Cites::Step { plan, index } = &s.basis.cites else {
+        return Err(BasisRefusal::WrongBasis);
+    };
     let hash = step_hash(plan, *index as usize, step);
-    let approved = t.record.plans.iter().find(|p| p.plan == *plan && p.steps.get(*index as usize) == Some(&hash)).ok_or(BasisRefusal::NotApproved)?;
+    let approved = t
+        .record
+        .plans
+        .iter()
+        .find(|p| p.plan == *plan && p.steps.get(*index as usize) == Some(&hash))
+        .ok_or(BasisRefusal::NotApproved)?;
     if approved.epoch != t.record.epoch {
-        return Err(BasisRefusal::ApprovedUnderOldEpoch { approved: approved.epoch, current: t.record.epoch });
+        return Err(BasisRefusal::ApprovedUnderOldEpoch {
+            approved: approved.epoch,
+            current: t.record.epoch,
+        });
     }
-    let at: jiff::Timestamp = approved.approved_at.parse().map_err(|_| BasisRefusal::Expired)?;
+    let at: jiff::Timestamp = approved
+        .approved_at
+        .parse()
+        .map_err(|_| BasisRefusal::Expired)?;
     let skew = jiff::SignedDuration::from_secs(CLOCK_SKEW_SECONDS);
     let from = at.checked_sub(skew).map_err(|_| BasisRefusal::Expired)?;
-    let until = at.checked_add(jiff::SignedDuration::from_secs(PLAN_SECONDS) + skew).map_err(|_| BasisRefusal::Expired)?;
+    let until = at
+        .checked_add(jiff::SignedDuration::from_secs(PLAN_SECONDS) + skew)
+        .map_err(|_| BasisRefusal::Expired)?;
     if t.now < from || t.now > until {
         return Err(BasisRefusal::Expired);
     }

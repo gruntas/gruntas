@@ -93,7 +93,14 @@ pub fn dimensions(b: &[u8]) -> Option<(u32, u32)> {
                 Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
             }
             b"VP8X" => {
-                let three = |i: usize| Some((u32::from(*b.get(i)?) | u32::from(*b.get(i + 1)?) << 8 | u32::from(*b.get(i + 2)?) << 16) + 1);
+                let three = |i: usize| {
+                    Some(
+                        (u32::from(*b.get(i)?)
+                            | u32::from(*b.get(i + 1)?) << 8
+                            | u32::from(*b.get(i + 2)?) << 16)
+                            + 1,
+                    )
+                };
                 Some((three(24)?, three(27)?))
             }
             _ => None,
@@ -110,7 +117,9 @@ pub fn dimensions(b: &[u8]) -> Option<(u32, u32)> {
                 match marker {
                     0xff => i += 1,
                     0x01 | 0xd0..=0xd8 => i += 2,
-                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => return Some((be16(i + 7)?, be16(i + 5)?)),
+                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                        return Some((be16(i + 7)?, be16(i + 5)?));
+                    }
                     _ => i += 2 + be16(i + 2)? as usize,
                 }
             }
@@ -135,9 +144,18 @@ fn refused(message: String) -> EngineError {
 /// it names, within the limits. Refused whole, before any turn starts.
 pub fn decode(inputs: &[ImageInput]) -> Result<Vec<Decoded>, EngineError> {
     if inputs.len() > MAX_IMAGES {
-        return Err(refused(format!("{} images were attached, and a prompt takes at most {MAX_IMAGES}", inputs.len())));
+        return Err(refused(format!(
+            "{} images were attached, and a prompt takes at most {MAX_IMAGES}",
+            inputs.len()
+        )));
     }
-    let too_big = |n: u32, bytes: usize| refused(format!("image #{n} is {:.1} MB; the most one image may be is {} MB", bytes as f64 / (1024.0 * 1024.0), max_mb()));
+    let too_big = |n: u32, bytes: usize| {
+        refused(format!(
+            "image #{n} is {:.1} MB; the most one image may be is {} MB",
+            bytes as f64 / (1024.0 * 1024.0),
+            max_mb()
+        ))
+    };
     // Measured before it is decoded, base64 being four bytes for three, and
     // before the total, so one image too big is named as that.
     if let Some(i) = inputs.iter().find(|i| i.data.len() / 4 * 3 > MAX_BYTES + 3) {
@@ -146,25 +164,48 @@ pub fn decode(inputs: &[ImageInput]) -> Result<Vec<Decoded>, EngineError> {
     // What one model call sends of them all: a prompt always fits whole.
     let total: usize = inputs.iter().map(|i| i.data.len()).sum();
     if total > SENT_BYTES {
-        return Err(refused(format!("the images come to {} MB, and a prompt's may come to at most {} MB", total / (1024 * 1024), SENT_BYTES / (1024 * 1024))));
+        return Err(refused(format!(
+            "the images come to {} MB, and a prompt's may come to at most {} MB",
+            total / (1024 * 1024),
+            SENT_BYTES / (1024 * 1024)
+        )));
     }
     inputs
         .iter()
         .map(|i| {
             let n = i.number;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(i.data.as_bytes()).map_err(|_| refused(format!("[Image #{n}] is not base64")))?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(i.data.as_bytes())
+                .map_err(|_| refused(format!("[Image #{n}] is not base64")))?;
             if bytes.len() > MAX_BYTES {
                 return Err(too_big(n, bytes.len()));
             }
             let t = match sniff(&bytes) {
                 Some(t) if t == i.media_type => t,
-                Some(t) => return Err(refused(format!("[Image #{n}] says it is {} but is {t}", i.media_type))),
-                None => return Err(refused(format!("[Image #{n}] is not a PNG, JPEG, GIF or WebP image"))),
+                Some(t) => {
+                    return Err(refused(format!(
+                        "[Image #{n}] says it is {} but is {t}",
+                        i.media_type
+                    )));
+                }
+                None => {
+                    return Err(refused(format!(
+                        "[Image #{n}] is not a PNG, JPEG, GIF or WebP image"
+                    )));
+                }
             };
             match dimensions(&bytes) {
-                Some((w, h)) if w.max(h) <= MAX_SIDE && w > 0 && h > 0 => Ok(Decoded { number: n, media_type: t, bytes: bytes.into() }),
-                Some((w, h)) => Err(refused(format!("[Image #{n}] is {w}x{h}, and an image may be at most {MAX_SIDE} pixels a side"))),
-                None => Err(refused(format!("[Image #{n}] has a header that could not be read"))),
+                Some((w, h)) if w.max(h) <= MAX_SIDE && w > 0 && h > 0 => Ok(Decoded {
+                    number: n,
+                    media_type: t,
+                    bytes: bytes.into(),
+                }),
+                Some((w, h)) => Err(refused(format!(
+                    "[Image #{n}] is {w}x{h}, and an image may be at most {MAX_SIDE} pixels a side"
+                ))),
+                None => Err(refused(format!(
+                    "[Image #{n}] has a header that could not be read"
+                ))),
             }
         })
         .collect()
@@ -175,16 +216,32 @@ pub fn decode(inputs: &[ImageInput]) -> Result<Vec<Decoded>, EngineError> {
 /// reason a person reads in its place (R-MCP-15).
 pub fn from_base64(number: u32, data: &str) -> Result<Decoded, String> {
     if data.len() / 4 * 3 > MAX_BYTES + 3 {
-        return Err(format!("it is {:.1} MB; the most one image may be is {} MB", data.len() as f64 / 4.0 * 3.0 / (1024.0 * 1024.0), max_mb()));
+        return Err(format!(
+            "it is {:.1} MB; the most one image may be is {} MB",
+            data.len() as f64 / 4.0 * 3.0 / (1024.0 * 1024.0),
+            max_mb()
+        ));
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim().as_bytes()).map_err(|_| "it is not base64".to_string())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.trim().as_bytes())
+        .map_err(|_| "it is not base64".to_string())?;
     if bytes.len() > MAX_BYTES {
-        return Err(format!("it is {:.1} MB; the most one image may be is {} MB", bytes.len() as f64 / (1024.0 * 1024.0), max_mb()));
+        return Err(format!(
+            "it is {:.1} MB; the most one image may be is {} MB",
+            bytes.len() as f64 / (1024.0 * 1024.0),
+            max_mb()
+        ));
     }
     let t = sniff(&bytes).ok_or("it is not a PNG, JPEG, GIF or WebP image")?;
     match dimensions(&bytes) {
-        Some((w, h)) if w.max(h) <= MAX_SIDE && w > 0 && h > 0 => Ok(Decoded { number, media_type: t, bytes: bytes.into() }),
-        Some((w, h)) => Err(format!("it is {w}x{h}, and an image may be at most {MAX_SIDE} pixels a side")),
+        Some((w, h)) if w.max(h) <= MAX_SIDE && w > 0 && h > 0 => Ok(Decoded {
+            number,
+            media_type: t,
+            bytes: bytes.into(),
+        }),
+        Some((w, h)) => Err(format!(
+            "it is {w}x{h}, and an image may be at most {MAX_SIDE} pixels a side"
+        )),
         None => Err("its header could not be read".to_string()),
     }
 }
@@ -194,7 +251,10 @@ pub fn from_base64(number: u32, data: &str) -> Result<Decoded, String> {
 /// sent again) is one file.
 pub fn sha256(b: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
 }
 
 /// Keeps the images in `session_dir`'s `images/`, private to the person,
@@ -206,7 +266,12 @@ pub fn save(session_dir: &Path, images: &[Decoded]) -> Result<Vec<ImageRef>, Eng
         return Ok(Vec::new());
     }
     let dir = session_dir.join(DIR);
-    let failed = |e: std::io::Error| EngineError::new("log_failed", format!("could not keep an image in {}: {e}", dir.display()));
+    let failed = |e: std::io::Error| {
+        EngineError::new(
+            "log_failed",
+            format!("could not keep an image in {}: {e}", dir.display()),
+        )
+    };
     crate::log::private_dir(&dir).map_err(failed)?;
     images
         .iter()
@@ -214,19 +279,32 @@ pub fn save(session_dir: &Path, images: &[Decoded]) -> Result<Vec<ImageRef>, Eng
             let sha256 = sha256(&i.bytes);
             let file = format!("{sha256}.{}", extension(i.media_type));
             if dir.join(&file).is_file() {
-                return Ok(ImageRef { number: i.number, media_type: i.media_type.to_string(), file, sha256: Some(sha256) });
+                return Ok(ImageRef {
+                    number: i.number,
+                    media_type: i.media_type.to_string(),
+                    file,
+                    sha256: Some(sha256),
+                });
             }
             let part = dir.join(format!(".{file}.{}", gruntas_store::new_id()));
             let mut o = std::fs::OpenOptions::new();
             o.write(true).create_new(true);
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-            let written = o.open(&part).and_then(|mut f| std::io::Write::write_all(&mut f, &i.bytes)).and_then(|()| std::fs::rename(&part, dir.join(&file)));
+            let written = o
+                .open(&part)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, &i.bytes))
+                .and_then(|()| std::fs::rename(&part, dir.join(&file)));
             if let Err(e) = written {
                 let _ = std::fs::remove_file(&part);
                 return Err(failed(e));
             }
-            Ok(ImageRef { number: i.number, media_type: i.media_type.to_string(), file, sha256: Some(sha256) })
+            Ok(ImageRef {
+                number: i.number,
+                media_type: i.media_type.to_string(),
+                file,
+                sha256: Some(sha256),
+            })
         })
         .collect()
 }
@@ -244,9 +322,17 @@ fn home(sessions_dir: &Path, session: Option<&str>) -> Result<PathBuf, EngineErr
     match session {
         Some(id) if crate::log::valid_id(id) => {
             let dir = sessions_dir.join(id);
-            dir.is_dir().then_some(dir).ok_or_else(|| EngineError::new("no_session", format!("session {id} is not on this host, so it can hold no image")))
+            dir.is_dir().then_some(dir).ok_or_else(|| {
+                EngineError::new(
+                    "no_session",
+                    format!("session {id} is not on this host, so it can hold no image"),
+                )
+            })
         }
-        Some(id) => Err(EngineError::new("no_session", format!("{id} is not a session id"))),
+        Some(id) => Err(EngineError::new(
+            "no_session",
+            format!("{id} is not a session id"),
+        )),
         None => Ok(sessions_dir.join(STAGED)),
     }
 }
@@ -259,19 +345,43 @@ fn is_sha256(s: &str) -> bool {
 /// sha256. Refused unless the hash is the bytes', the format is one of the
 /// four and the image is within `MAX_BYTES`; bytes already held succeed
 /// without being written again.
-pub fn put(sessions_dir: &Path, session: Option<&str>, sha256: &str, media_type: &str, data: &str) -> Result<(), EngineError> {
+pub fn put(
+    sessions_dir: &Path,
+    session: Option<&str>,
+    sha256: &str,
+    media_type: &str,
+    data: &str,
+) -> Result<(), EngineError> {
     if data.len() / 4 * 3 > MAX_BYTES + 3 {
-        return Err(refused(format!("an image is {:.1} MB; the most one image may be is {} MB", (data.len() / 4 * 3) as f64 / (1024.0 * 1024.0), max_mb())));
+        return Err(refused(format!(
+            "an image is {:.1} MB; the most one image may be is {} MB",
+            (data.len() / 4 * 3) as f64 / (1024.0 * 1024.0),
+            max_mb()
+        )));
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|_| refused("the image is not base64".into()))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| refused("the image is not base64".into()))?;
     if bytes.len() > MAX_BYTES {
-        return Err(refused(format!("an image is {:.1} MB; the most one image may be is {} MB", bytes.len() as f64 / (1024.0 * 1024.0), max_mb())));
+        return Err(refused(format!(
+            "an image is {:.1} MB; the most one image may be is {} MB",
+            bytes.len() as f64 / (1024.0 * 1024.0),
+            max_mb()
+        )));
     }
     if !is_sha256(sha256) || self::sha256(&bytes) != sha256 {
-        return Err(refused("the image's sha256 is not that of its bytes".into()));
+        return Err(refused(
+            "the image's sha256 is not that of its bytes".into(),
+        ));
     }
     // The same checks a prompt's inline image meets.
-    let decoded = decode(&[ImageInput { number: 1, media_type: media_type.into(), data: data.into(), sha256: None }]).map_err(|e| EngineError::new("bad_image", e.message.replace("[Image #1]", "the image")))?;
+    let decoded = decode(&[ImageInput {
+        number: 1,
+        media_type: media_type.into(),
+        data: data.into(),
+        sha256: None,
+    }])
+    .map_err(|e| EngineError::new("bad_image", e.message.replace("[Image #1]", "the image")))?;
     let home = home(sessions_dir, session)?;
     if session.is_none() {
         sweep_staged(&home.join(DIR));
@@ -285,9 +395,16 @@ pub fn put(sessions_dir: &Path, session: Option<&str>, sha256: &str, media_type:
 const STAGED_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 fn sweep_staged(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.filter_map(Result::ok) {
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STAGED_FOR);
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STAGED_FOR);
         if old {
             let _ = std::fs::remove_file(e.path());
         }
@@ -305,7 +422,11 @@ pub fn needs_disk(inputs: &[ImageInput]) -> bool {
 /// are the inline ones'. A hash the host holds nothing for refuses the whole
 /// prompt. `take`: those staged for a session-to-be are used up, for the
 /// session now holds them.
-pub fn resolve(sessions_dir: &Path, session: Option<&str>, inputs: Vec<ImageInput>) -> Result<Vec<ImageInput>, EngineError> {
+pub fn resolve(
+    sessions_dir: &Path,
+    session: Option<&str>,
+    inputs: Vec<ImageInput>,
+) -> Result<Vec<ImageInput>, EngineError> {
     if !needs_disk(&inputs) {
         return Ok(inputs);
     }
@@ -316,9 +437,24 @@ pub fn resolve(sessions_dir: &Path, session: Option<&str>, inputs: Vec<ImageInpu
             if !i.data.is_empty() {
                 return Ok(i);
             }
-            let missing = || EngineError::new("image_missing", format!("the host has no copy of image #{}; send the prompt again", i.number));
-            let sha = i.sha256.as_deref().filter(|s| is_sha256(s)).ok_or_else(missing)?;
-            let file = dir.as_ref().map(|d| d.join(format!("{sha}.{}", extension(&i.media_type)))).ok_or_else(missing)?;
+            let missing = || {
+                EngineError::new(
+                    "image_missing",
+                    format!(
+                        "the host has no copy of image #{}; send the prompt again",
+                        i.number
+                    ),
+                )
+            };
+            let sha = i
+                .sha256
+                .as_deref()
+                .filter(|s| is_sha256(s))
+                .ok_or_else(missing)?;
+            let file = dir
+                .as_ref()
+                .map(|d| d.join(format!("{sha}.{}", extension(&i.media_type))))
+                .ok_or_else(missing)?;
             let bytes = std::fs::read(&file).map_err(|_| missing())?;
             i.data = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Ok(i)
@@ -330,7 +466,8 @@ pub fn resolve(sessions_dir: &Path, session: Option<&str>, inputs: Vec<ImageInpu
 /// Where a logged image's file is, or none for a name that is not a plain
 /// file name: a log is read, never trusted to point elsewhere.
 pub fn path(session_dir: &Path, r: &ImageRef) -> Option<PathBuf> {
-    let plain = !r.file.is_empty() && !r.file.starts_with('.') && !r.file.contains(['/', '\\', ':', '\0']);
+    let plain =
+        !r.file.is_empty() && !r.file.starts_with('.') && !r.file.contains(['/', '\\', ':', '\0']);
     plain.then(|| session_dir.join(DIR).join(&r.file))
 }
 
@@ -356,7 +493,11 @@ impl Loaded {
 
 fn read(session_dir: &Path, r: &ImageRef) -> Option<Arc<str>> {
     let bytes = std::fs::read(path(session_dir, r)?).ok()?;
-    (sniff(&bytes) == Some(r.media_type.as_str())).then(|| base64::engine::general_purpose::STANDARD.encode(bytes).into())
+    (sniff(&bytes) == Some(r.media_type.as_str())).then(|| {
+        base64::engine::general_purpose::STANDARD
+            .encode(bytes)
+            .into()
+    })
 }
 
 /// Chooses what of `refs` (the history's images, oldest first) a call
@@ -385,7 +526,12 @@ pub fn load(session_dir: &Path, refs: &[&ImageRef], reads: bool, loaded: &mut Lo
             next.held.insert(r.file.clone(), EARLIER);
             continue;
         }
-        if let Some(data) = loaded.data.get(&r.file).cloned().or_else(|| read(session_dir, r)) {
+        if let Some(data) = loaded
+            .data
+            .get(&r.file)
+            .cloned()
+            .or_else(|| read(session_dir, r))
+        {
             count += 1;
             bytes += data.len();
             next.data.insert(r.file.clone(), data);
@@ -412,12 +558,20 @@ pub fn gone(r: &ImageRef) -> String {
 /// label, and the base64 when the image is sent. `shown` is what the
 /// request has sent so far: an image two items name (steering sent twice)
 /// is sent once, and named after that.
-pub fn sent<'a>(refs: &'a [ImageRef], loaded: &'a Loaded, shown: &mut std::collections::HashSet<&'a str>) -> Vec<(&'a ImageRef, String, Option<&'a str>)> {
+pub fn sent<'a>(
+    refs: &'a [ImageRef],
+    loaded: &'a Loaded,
+    shown: &mut std::collections::HashSet<&'a str>,
+) -> Vec<(&'a ImageRef, String, Option<&'a str>)> {
     refs.iter()
         .map(|r| match loaded.get(&r.file) {
             Some(_) if !shown.insert(&r.file) => (r, label(r, Some(EARLIER)), None),
             Some(data) => (r, label(r, None), Some(data)),
-            None => (r, label(r, Some(loaded.held.get(&r.file).copied().unwrap_or(GONE))), None),
+            None => (
+                r,
+                label(r, Some(loaded.held.get(&r.file).copied().unwrap_or(GONE))),
+                None,
+            ),
         })
         .collect()
 }
@@ -429,42 +583,105 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
 
     fn input(n: u32, t: &str, b: &[u8]) -> ImageInput {
-        ImageInput { number: n, media_type: t.into(), data: base64::engine::general_purpose::STANDARD.encode(b), sha256: None }
+        ImageInput {
+            number: n,
+            media_type: t.into(),
+            data: base64::engine::general_purpose::STANDARD.encode(b),
+            sha256: None,
+        }
     }
 
     #[test]
     fn an_image_is_held_to_the_format_it_names_and_the_limits() {
-        assert_eq!(decode(&[input(1, "image/png", PNG)]).unwrap()[0].media_type, "image/png");
-        assert_eq!(decode(&[input(1, "image/jpeg", PNG)]).unwrap_err().code, "bad_image");
-        assert_eq!(decode(&[input(1, "image/png", b"hello")]).unwrap_err().code, "bad_image");
-        assert_eq!(decode(&[ImageInput { number: 1, media_type: "image/png".into(), data: "!!".into(), sha256: None }]).unwrap_err().code, "bad_image");
+        assert_eq!(
+            decode(&[input(1, "image/png", PNG)]).unwrap()[0].media_type,
+            "image/png"
+        );
+        assert_eq!(
+            decode(&[input(1, "image/jpeg", PNG)]).unwrap_err().code,
+            "bad_image"
+        );
+        assert_eq!(
+            decode(&[input(1, "image/png", b"hello")]).unwrap_err().code,
+            "bad_image"
+        );
+        assert_eq!(
+            decode(&[ImageInput {
+                number: 1,
+                media_type: "image/png".into(),
+                data: "!!".into(),
+                sha256: None
+            }])
+            .unwrap_err()
+            .code,
+            "bad_image"
+        );
         let big = [PNG, &vec![0; MAX_BYTES]].concat();
         let e = decode(&[input(3, "image/png", &big)]).unwrap_err();
-        assert_eq!((e.code.as_str(), e.message.as_str()), ("bad_image", "image #3 is 2.8 MB; the most one image may be is 2.75 MB"));
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            (
+                "bad_image",
+                "image #3 is 2.8 MB; the most one image may be is 2.75 MB"
+            )
+        );
         let edge = [PNG, &vec![0; MAX_BYTES - PNG.len()]].concat();
-        assert!(decode(&[input(1, "image/png", &edge)]).is_ok(), "exactly the cap is taken");
+        assert!(
+            decode(&[input(1, "image/png", &edge)]).is_ok(),
+            "exactly the cap is taken"
+        );
         let huge = [PNG, &vec![0; SENT_BYTES]].concat();
-        assert!(decode(&[input(2, "image/png", &huge)]).unwrap_err().message.starts_with("image #2 is 20.0 MB;"), "one image over both caps is named as too big itself");
-        let many: Vec<ImageInput> = (0..=MAX_IMAGES as u32).map(|n| input(n, "image/png", PNG)).collect();
+        assert!(
+            decode(&[input(2, "image/png", &huge)])
+                .unwrap_err()
+                .message
+                .starts_with("image #2 is 20.0 MB;"),
+            "one image over both caps is named as too big itself"
+        );
+        let many: Vec<ImageInput> = (0..=MAX_IMAGES as u32)
+            .map(|n| input(n, "image/png", PNG))
+            .collect();
         assert_eq!(decode(&many).unwrap_err().code, "bad_image");
         let heavy = [PNG, &vec![0; MAX_BYTES - PNG.len()]].concat();
         let six: Vec<ImageInput> = (0..6).map(|n| input(n, "image/png", &heavy)).collect();
-        assert!(decode(&six).unwrap_err().message.contains("at most 20 MB"), "a prompt always fits one call whole");
+        assert!(
+            decode(&six).unwrap_err().message.contains("at most 20 MB"),
+            "a prompt always fits one call whole"
+        );
     }
 
     #[test]
     fn a_size_is_read_from_the_header_and_held_to_the_providers_limit() {
         assert_eq!(dimensions(PNG), Some((1, 1)));
         assert_eq!(dimensions(b"GIF89a\x20\x03\x58\x02"), Some((800, 600)));
-        let jpeg = [&b"\xff\xd8\xff\xe0\0\x04ab"[..], b"\xff\xdb\0\x03x", b"\xff\xc0\0\x11\x08\x02\x58\x03\x20"].concat();
-        assert_eq!(dimensions(&jpeg), Some((800, 600)), "past the tables to the frame");
+        let jpeg = [
+            &b"\xff\xd8\xff\xe0\0\x04ab"[..],
+            b"\xff\xdb\0\x03x",
+            b"\xff\xc0\0\x11\x08\x02\x58\x03\x20",
+        ]
+        .concat();
+        assert_eq!(
+            dimensions(&jpeg),
+            Some((800, 600)),
+            "past the tables to the frame"
+        );
         let mut webp = b"RIFF\0\0\0\0WEBPVP8X".to_vec();
         webp.extend([0; 8]);
         webp.extend([0x1f, 0x03, 0, 0x57, 0x02, 0]);
         assert_eq!(dimensions(&webp), Some((800, 600)));
         let wide = [&PNG[..16], &9000u32.to_be_bytes(), &1u32.to_be_bytes()].concat();
-        assert!(decode(&[input(1, "image/png", &wide)]).unwrap_err().message.contains("9000x1"));
-        let colon = ImageRef { number: 1, media_type: "image/png".into(), file: "C:x.png".into(), sha256: None };
+        assert!(
+            decode(&[input(1, "image/png", &wide)])
+                .unwrap_err()
+                .message
+                .contains("9000x1")
+        );
+        let colon = ImageRef {
+            number: 1,
+            media_type: "image/png".into(),
+            file: "C:x.png".into(),
+            sha256: None,
+        };
         assert!(path(Path::new("/s"), &colon).is_none());
     }
 
@@ -474,26 +691,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.as_path();
         let other = [PNG, b"x"].concat();
-        let refs = save(dir, &decode(&[input(1, "image/png", PNG), input(1, "image/png", &other)]).unwrap()).unwrap();
-        assert_ne!(refs[0].file, refs[1].file, "two images numbered alike are two files");
+        let refs = save(
+            dir,
+            &decode(&[input(1, "image/png", PNG), input(1, "image/png", &other)]).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(
+            refs[0].file, refs[1].file,
+            "two images numbered alike are two files"
+        );
         assert_eq!(refs[0].file, format!("{}.png", sha256(PNG)));
         assert_eq!(refs[0].sha256.as_deref(), Some(sha256(PNG).as_str()));
-        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let again = save(dir, &decode(&[input(1, "image/png", PNG)]).unwrap()).unwrap();
-        assert_eq!(again[0].file, refs[0].file, "the same image kept again is the same file");
-        assert_eq!(std::fs::read_dir(dir.join(DIR)).unwrap().count(), 2, "and nothing half-written is left");
+        assert_eq!(
+            again[0].file, refs[0].file,
+            "the same image kept again is the same file"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.join(DIR)).unwrap().count(),
+            2,
+            "and nothing half-written is left"
+        );
         let all: Vec<&ImageRef> = refs.iter().collect();
         let mut loaded = Loaded::default();
         load(dir, &all, true, &mut loaded);
-        assert!(sent(&refs, &loaded, &mut Default::default()).into_iter().all(|(_, label, data)| data.is_some() && !label.contains(':')));
+        assert!(
+            sent(&refs, &loaded, &mut Default::default())
+                .into_iter()
+                .all(|(_, label, data)| data.is_some() && !label.contains(':'))
+        );
         load(dir, &all, false, &mut loaded);
-        assert!(sent(&refs, &loaded, &mut Default::default()).into_iter().all(|(_, label, data)| data.is_none() && label.contains("reads no images")), "a model that reads none is sent their names");
+        assert!(
+            sent(&refs, &loaded, &mut Default::default())
+                .into_iter()
+                .all(|(_, label, data)| data.is_none() && label.contains("reads no images")),
+            "a model that reads none is sent their names"
+        );
         for file in ["../events.jsonl", "/etc/passwd", ".hidden", ""] {
-            assert!(path(dir, &ImageRef { number: 1, media_type: "image/png".into(), file: file.into(), sha256: None }).is_none(), "{file}");
+            assert!(
+                path(
+                    dir,
+                    &ImageRef {
+                        number: 1,
+                        media_type: "image/png".into(),
+                        file: file.into(),
+                        sha256: None
+                    }
+                )
+                .is_none(),
+                "{file}"
+            );
         }
-        let gone = ImageRef { number: 2, media_type: "image/png".into(), file: "2-x.png".into(), sha256: None };
+        let gone = ImageRef {
+            number: 2,
+            media_type: "image/png".into(),
+            file: "2-x.png".into(),
+            sha256: None,
+        };
         load(dir, &[&gone], true, &mut loaded);
-        assert_eq!(sent(std::slice::from_ref(&gone), &loaded, &mut Default::default()).remove(0).1, "[Image #2: the file is gone]");
+        assert_eq!(
+            sent(
+                std::slice::from_ref(&gone),
+                &loaded,
+                &mut Default::default()
+            )
+            .remove(0)
+            .1,
+            "[Image #2: the file is gone]"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -502,19 +771,56 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gruntas-put-{}", gruntas_store::new_id()));
         let session = gruntas_store::new_id();
         std::fs::create_dir_all(dir.join(&session)).unwrap();
-        let (sha, data) = (sha256(PNG), base64::engine::general_purpose::STANDARD.encode(PNG));
+        let (sha, data) = (
+            sha256(PNG),
+            base64::engine::general_purpose::STANDARD.encode(PNG),
+        );
         put(&dir, Some(&session), &sha, "image/png", &data).unwrap();
         put(&dir, Some(&session), &sha, "image/png", &data).unwrap();
-        assert_eq!(std::fs::read_dir(dir.join(&session).join(DIR)).unwrap().count(), 1);
-        let by_name = |sha: &str| vec![ImageInput { number: 2, media_type: "image/png".into(), data: String::new(), sha256: Some(sha.into()) }];
+        assert_eq!(
+            std::fs::read_dir(dir.join(&session).join(DIR))
+                .unwrap()
+                .count(),
+            1
+        );
+        let by_name = |sha: &str| {
+            vec![ImageInput {
+                number: 2,
+                media_type: "image/png".into(),
+                data: String::new(),
+                sha256: Some(sha.into()),
+            }]
+        };
         // Only a prompt naming an image by hash goes to the disk (and so
         // the blocking pool); none, or all inline, starts no thread.
-        assert!(needs_disk(&by_name(&sha)) && !needs_disk(&[]) && !needs_disk(&[input(1, "image/png", PNG)]));
-        assert_eq!(resolve(&dir, Some(&session), by_name(&sha)).unwrap()[0].data, data);
-        assert_eq!(resolve(&dir, Some(&session), by_name(&"0".repeat(64))).unwrap_err().message, "the host has no copy of image #2; send the prompt again");
+        assert!(
+            needs_disk(&by_name(&sha))
+                && !needs_disk(&[])
+                && !needs_disk(&[input(1, "image/png", PNG)])
+        );
+        assert_eq!(
+            resolve(&dir, Some(&session), by_name(&sha)).unwrap()[0].data,
+            data
+        );
+        assert_eq!(
+            resolve(&dir, Some(&session), by_name(&"0".repeat(64)))
+                .unwrap_err()
+                .message,
+            "the host has no copy of image #2; send the prompt again"
+        );
         // Not the bytes' hash, not an image, not a session's.
-        assert_eq!(put(&dir, Some(&session), &"0".repeat(64), "image/png", &data).unwrap_err().code, "bad_image");
-        assert_eq!(put(&dir, Some("../x"), &sha, "image/png", &data).unwrap_err().code, "no_session");
+        assert_eq!(
+            put(&dir, Some(&session), &"0".repeat(64), "image/png", &data)
+                .unwrap_err()
+                .code,
+            "bad_image"
+        );
+        assert_eq!(
+            put(&dir, Some("../x"), &sha, "image/png", &data)
+                .unwrap_err()
+                .code,
+            "no_session"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -523,19 +829,39 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gruntas-images-sent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.as_path();
-        let inputs: Vec<ImageInput> = (1..=SENT_IMAGES as u32 + 2).map(|n| input(n, "image/png", &[PNG, &n.to_be_bytes()].concat())).collect();
-        let refs = save(dir, &decode(&inputs[..MAX_IMAGES]).unwrap()).unwrap().into_iter().chain(save(dir, &decode(&inputs[MAX_IMAGES..]).unwrap()).unwrap()).collect::<Vec<_>>();
+        let inputs: Vec<ImageInput> = (1..=SENT_IMAGES as u32 + 2)
+            .map(|n| input(n, "image/png", &[PNG, &n.to_be_bytes()].concat()))
+            .collect();
+        let refs = save(dir, &decode(&inputs[..MAX_IMAGES]).unwrap())
+            .unwrap()
+            .into_iter()
+            .chain(save(dir, &decode(&inputs[MAX_IMAGES..]).unwrap()).unwrap())
+            .collect::<Vec<_>>();
         let mut loaded = Loaded::default();
         load(dir, &refs.iter().collect::<Vec<_>>(), true, &mut loaded);
-        let shown: Vec<bool> = sent(&refs, &loaded, &mut Default::default()).into_iter().map(|(_, _, d)| d.is_some()).collect();
+        let shown: Vec<bool> = sent(&refs, &loaded, &mut Default::default())
+            .into_iter()
+            .map(|(_, _, d)| d.is_some())
+            .collect();
         assert_eq!(shown.iter().filter(|s| **s).count(), SENT_IMAGES);
-        assert!(!shown[0] && !shown[1] && shown[2], "the oldest two are named, not sent");
-        assert!(sent(&refs[..1], &loaded, &mut Default::default()).remove(0).1.contains("shown earlier"));
+        assert!(
+            !shown[0] && !shown[1] && shown[2],
+            "the oldest two are named, not sent"
+        );
+        assert!(
+            sent(&refs[..1], &loaded, &mut Default::default())
+                .remove(0)
+                .1
+                .contains("shown earlier")
+        );
         let twice = [refs[5].clone(), refs[5].clone()];
         let mut shown = Default::default();
         let first = sent(&twice[..1], &loaded, &mut shown);
         let second = sent(&twice[1..], &loaded, &mut shown);
-        assert!(first[0].2.is_some() && second[0].2.is_none(), "an image two items name is sent once");
+        assert!(
+            first[0].2.is_some() && second[0].2.is_none(),
+            "an image two items name is sent once"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

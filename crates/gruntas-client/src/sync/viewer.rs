@@ -12,7 +12,7 @@
 use super::commands::CommandBook;
 use super::join::read_control;
 use super::store::{Attached, Head, ReadError};
-use super::{Answer, Candidate, ViewerFrame, Welcome, DEAD, FRAME, PING};
+use super::{Answer, Candidate, DEAD, FRAME, PING, ViewerFrame, Welcome};
 use crate::e2e::{self, DeviceId, SessionKeys};
 use crate::protocol::frame::{HEADER, KIND_ACK, KIND_BATCH, KIND_RELAY};
 use crate::protocol::{Command, LiveEvent, StreamLine};
@@ -30,15 +30,24 @@ pub const EXPIRED: &str = "Older history expired (Free keeps 7 days).";
 #[derive(Debug, Clone)]
 pub enum Update {
     /// The session as the chunks hold it, once, as the viewer attaches.
-    Attached { events: Vec<serde_json::Value>, head: Option<Head> },
+    Attached {
+        events: Vec<serde_json::Value>,
+        head: Option<Head>,
+    },
     Line(StreamLine),
     /// A host is on the channel (and welcomed this viewer), or none is: the
     /// viewer is read-only until one is.
     Host(bool),
     /// A command, shown at once; `queued` when no host is there to take it.
-    Sent { id: String, queued: bool },
+    Sent {
+        id: String,
+        queued: bool,
+    },
     /// The host took it, or refused it.
-    Acked { id: String, error: Option<String> },
+    Acked {
+        id: String,
+        error: Option<String>,
+    },
     /// Events the chunks or the host held that the live stream did not
     /// bring, as each page of a catch-up brings them. The last page of a
     /// catch-up this viewer asked for, with none owed after it, says one
@@ -47,7 +56,10 @@ pub enum Update {
     CaughtUp(Vec<serde_json::Value>),
     /// The path the session now comes by: `relay`, `direct over Tailscale`
     /// or `direct over LAN`, and the address when direct (R-NET-2).
-    Path { path: String, via: Option<String> },
+    Path {
+        path: String,
+        via: Option<String>,
+    },
     /// The relay dropped a batch: the host is asked for what it held, and
     /// `CaughtUp` follows.
     Gap,
@@ -126,11 +138,17 @@ pub fn later(now: Instant, backoff: Duration) -> (Instant, Duration) {
 pub const PROBE: Duration = Duration::from_secs(3);
 
 /// The events not seen before, each once, the newest id kept.
-pub fn fresh_only(events: Vec<serde_json::Value>, seen: &mut HashSet<String>, last: &mut Option<String>) -> Vec<serde_json::Value> {
+pub fn fresh_only(
+    events: Vec<serde_json::Value>,
+    seen: &mut HashSet<String>,
+    last: &mut Option<String>,
+) -> Vec<serde_json::Value> {
     events
         .into_iter()
         .filter(|e| {
-            let Some(i) = e["id"].as_str() else { return false };
+            let Some(i) = e["id"].as_str() else {
+                return false;
+            };
             if !seen.insert(i.to_string()) {
                 return false;
             }
@@ -166,7 +184,9 @@ impl CatchUps {
     /// welcome: it arrived before the welcome, so the catch-up asked after
     /// that welcome was answered from a log that holds its events.
     pub fn gap(&mut self, after: Option<String>, covered_by_order: bool) -> Option<Option<String>> {
-        let Some(flying) = &self.in_flight else { return Some(after) };
+        let Some(flying) = &self.in_flight else {
+            return Some(after);
+        };
         if covered_by_order && no_newer(flying, &after) {
             return None;
         }
@@ -230,7 +250,12 @@ impl CatchUps {
 
 /// A gap from `after`, found as a batch applied: shown, once, and the
 /// `after` of the catch-up to ask now, if any.
-pub fn gap_found(c: &mut CatchUps, after: Option<String>, covered_by_order: bool, frame: &mut Vec<Update>) -> Option<Option<String>> {
+pub fn gap_found(
+    c: &mut CatchUps,
+    after: Option<String>,
+    covered_by_order: bool,
+    frame: &mut Vec<Update>,
+) -> Option<Option<String>> {
     frame.push(Update::Gap);
     c.gap(after, covered_by_order)
 }
@@ -239,7 +264,16 @@ pub fn gap_found(c: &mut CatchUps, after: Option<String>, covered_by_order: bool
 /// shown once. Answers the first gap's `after`: the oldest, which covers
 /// the later ones.
 #[allow(clippy::too_many_arguments)]
-pub fn replay(l: &mut ViewerLink, held: Vec<Vec<u8>>, seen: &mut HashSet<String>, last: &mut Option<String>, left_out: &mut Option<Option<String>>, asked: &mut HashSet<String>, frame: &mut Vec<Update>, applied: &mut u64) -> Option<Option<String>> {
+pub fn replay(
+    l: &mut ViewerLink,
+    held: Vec<Vec<u8>>,
+    seen: &mut HashSet<String>,
+    last: &mut Option<String>,
+    left_out: &mut Option<Option<String>>,
+    asked: &mut HashSet<String>,
+    frame: &mut Vec<Update>,
+    applied: &mut u64,
+) -> Option<Option<String>> {
     let mut first = None;
     for b in held {
         if let Some(after) = apply(l, &b, seen, last, left_out, asked, frame, applied) {
@@ -262,9 +296,20 @@ pub fn replay(l: &mut ViewerLink, held: Vec<Vec<u8>>, seen: &mut HashSet<String>
 /// a place kept across launches reaches back to it, so a build that reads
 /// it gets it again.
 #[allow(clippy::too_many_arguments)]
-pub fn apply(l: &mut ViewerLink, b: &[u8], seen: &mut HashSet<String>, last: &mut Option<String>, left_out: &mut Option<Option<String>>, asked: &mut HashSet<String>, frame: &mut Vec<Update>, applied: &mut u64) -> Option<Option<String>> {
+pub fn apply(
+    l: &mut ViewerLink,
+    b: &[u8],
+    seen: &mut HashSet<String>,
+    last: &mut Option<String>,
+    left_out: &mut Option<Option<String>>,
+    asked: &mut HashSet<String>,
+    frame: &mut Vec<Update>,
+    applied: &mut u64,
+) -> Option<Option<String>> {
     let before = last.clone();
-    let Ok((body, end, skipped)) = l.open_batch_gap(b) else { return None };
+    let Ok((body, end, skipped)) = l.open_batch_gap(b) else {
+        return None;
+    };
     let seq = u64::from_be_bytes(b[20..28].try_into().expect("eight bytes"));
     // Against the last batch opened, or — the first since joining — the
     // relay's count at the join: either way the batch must be the next.
@@ -294,7 +339,11 @@ pub fn apply(l: &mut ViewerLink, b: &[u8], seen: &mut HashSet<String>, last: &mu
                 }
                 newest(last, &e.id);
             }
-            StreamLine::Live(LiveEvent::ApprovalRequested(r)) if !asked.insert(r.request_id.clone()) => continue,
+            StreamLine::Live(LiveEvent::ApprovalRequested(r))
+                if !asked.insert(r.request_id.clone()) =>
+            {
+                continue;
+            }
             StreamLine::Live(LiveEvent::ApprovalResolved { request_id, .. }) => {
                 asked.remove(request_id);
             }
@@ -323,13 +372,19 @@ struct Lines {
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum RawAnswer {
-    CatchUp { events: Vec<serde_json::Value>, more: bool },
+    CatchUp {
+        events: Vec<serde_json::Value>,
+        more: bool,
+    },
 }
 
 /// A logged event's id: a logged event has an id and a time, a live frame
 /// neither.
 fn logged_id(v: &serde_json::Value) -> Option<String> {
-    v["id"].as_str().filter(|_| v["timeMs"].is_number()).map(String::from)
+    v["id"]
+        .as_str()
+        .filter(|_| v["timeMs"].is_number())
+        .map(String::from)
 }
 
 /// What the caller of a `ViewerCore` does next, in the order given.
@@ -356,7 +411,10 @@ pub enum Effect {
     /// (`sync::join::Joining`), then call `joined`, or `join_failed` with
     /// why the ticket or the join failed. A later `Join` replaces one not
     /// yet run.
-    Join { extra: serde_json::Value, at_ms: u64 },
+    Join {
+        extra: serde_json::Value,
+        at_ms: u64,
+    },
     /// Race `candidates()` for a direct path, each joined with
     /// `cursor_extra()` and given `PROBE` to answer; then `move_to` with
     /// the first that joined, or `probe_lost` when none did.
@@ -493,7 +551,14 @@ impl ViewerCore {
     /// A viewer of `session`, attached at rest (`store::attach`): shows
     /// what the chunks hold, as a display frame shown at `now_ms`, and
     /// joins the relay now.
-    pub fn new(key: SessionKeys, session: &str, device: DeviceId, relay: &str, at_rest: Attached, now_ms: u64) -> (ViewerCore, Vec<Effect>) {
+    pub fn new(
+        key: SessionKeys,
+        session: &str,
+        device: DeviceId,
+        relay: &str,
+        at_rest: Attached,
+        now_ms: u64,
+    ) -> (ViewerCore, Vec<Effect>) {
         ViewerCore::resumed(key, session, device, relay, at_rest, None, now_ms)
     }
 
@@ -502,13 +567,28 @@ impl ViewerCore {
     /// ticket 131): `at_rest` is only what came after the place the caller
     /// read to (`store::resume`), so the welcome's catch-up asks the host
     /// only for events after the newer of `held` and what `at_rest` holds.
-    pub fn resumed(key: SessionKeys, session: &str, device: DeviceId, relay: &str, at_rest: Attached, held: Option<String>, now_ms: u64) -> (ViewerCore, Vec<Effect>) {
-        let seen: HashSet<String> = at_rest.events.iter().filter_map(|e| e["id"].as_str().map(String::from)).collect();
+    pub fn resumed(
+        key: SessionKeys,
+        session: &str,
+        device: DeviceId,
+        relay: &str,
+        at_rest: Attached,
+        held: Option<String>,
+        now_ms: u64,
+    ) -> (ViewerCore, Vec<Effect>) {
+        let seen: HashSet<String> = at_rest
+            .events
+            .iter()
+            .filter_map(|e| e["id"].as_str().map(String::from))
+            .collect();
         let mut last_id = held;
         for id in &seen {
             newest(&mut last_id, id);
         }
-        let mut shown = vec![Update::Attached { events: at_rest.events.clone(), head: at_rest.head }];
+        let mut shown = vec![Update::Attached {
+            events: at_rest.events.clone(),
+            head: at_rest.head,
+        }];
         // Said once, as the viewer attaches: what it shows starts later
         // than the session did.
         if at_rest.expired {
@@ -577,7 +657,13 @@ impl ViewerCore {
     /// Whether a race for a direct path may start: welcomed on the relay,
     /// with candidates, no race out, no read out.
     pub fn may_probe(&self) -> bool {
-        self.on.is_none() && self.moving.is_none() && !self.probing && !self.candidates.is_empty() && self.connected && self.reading.is_none() && self.welcomed()
+        self.on.is_none()
+            && self.moving.is_none()
+            && !self.probing
+            && !self.candidates.is_empty()
+            && self.connected
+            && self.reading.is_none()
+            && self.welcomed()
     }
 
     /// What a join carries to resume where this viewer stopped: the stream
@@ -596,7 +682,10 @@ impl ViewerCore {
             return None;
         }
         let mut at = self.last_ping_ms.saturating_add(ms(PING));
-        if !self.frame.is_empty() || (self.applied > self.acked && self.connected) || self.place() != self.saved {
+        if !self.frame.is_empty()
+            || (self.applied > self.acked && self.connected)
+            || self.place() != self.saved
+        {
             at = at.min(self.shown_ms.saturating_add(ms(FRAME)));
         }
         if self.moving.is_some() && self.reading.is_none() {
@@ -624,9 +713,14 @@ impl ViewerCore {
         // The cursor this join resumed from, kept while the reconnected
         // link names no stream — but only on the stream the relay carries:
         // another one's would make every join until a welcome a resync.
-        let cursor = self.cursor().filter(|(s, _)| joined["stream"].as_str() == Some(e2e::hex(s).as_str()));
+        let cursor = self
+            .cursor()
+            .filter(|(s, _)| joined["stream"].as_str() == Some(e2e::hex(s).as_str()));
         self.resume = cursor;
-        self.joined_on = joined["stream"].as_str().and_then(e2e::unhex).and_then(|b| b.try_into().ok());
+        self.joined_on = joined["stream"]
+            .as_str()
+            .and_then(e2e::unhex)
+            .and_then(|b| b.try_into().ok());
         let mut l = match self.link.take() {
             Some(l) => l.reconnect(n),
             None => ViewerLink::new(self.key.current(), self.raw, n),
@@ -636,7 +730,9 @@ impl ViewerCore {
         self.catch_ups.reset();
         self.connected = true;
         self.heard_ms = now_ms;
-        if self.host && let Ok(h) = l.hello(b"{}") {
+        if self.host
+            && let Ok(h) = l.hello(b"{}")
+        {
             self.out.push(Effect::Send(h));
         }
         // Where the stream stands for this viewer: its own cursor on a
@@ -663,7 +759,10 @@ impl ViewerCore {
         }
         self.now_ms = now_ms;
         if self.unjoined.as_deref() != Some(error.as_str()) {
-            self.frame.push(Update::Note(format!("not on the relay {}: {error}{EVERY_SECOND}", self.relay)));
+            self.frame.push(Update::Note(format!(
+                "not on the relay {}: {error}{EVERY_SECOND}",
+                self.relay
+            )));
             self.unjoined = Some(error);
         }
         self.join(now_ms.saturating_add(RETRY_MS));
@@ -722,7 +821,11 @@ impl ViewerCore {
     /// transient one during a welcome joins the relay again, from the
     /// cursor, after a wait that doubles each time in a row up to
     /// `REREAD_MAX`; during a resync with no host it is let go.
-    pub fn chunks_read(&mut self, read: Result<(Vec<serde_json::Value>, Attached), ReadError>, now_ms: u64) -> Vec<Effect> {
+    pub fn chunks_read(
+        &mut self,
+        read: Result<(Vec<serde_json::Value>, Attached), ReadError>,
+        now_ms: u64,
+    ) -> Vec<Effect> {
         if self.ended {
             return Vec::new();
         }
@@ -746,7 +849,9 @@ impl ViewerCore {
             },
         }
         while self.reading.is_none() && !self.ended {
-            let Some(w) = self.waiting.pop_front() else { break };
+            let Some(w) = self.waiting.pop_front() else {
+                break;
+            };
             self.run(w);
         }
         self.take()
@@ -757,7 +862,12 @@ impl ViewerCore {
     /// hello) the candidate's connection is the current one from here and
     /// the relay's the leaving one, read by `leaving` until the welcome;
     /// with none the caller drops the candidate's connection.
-    pub fn move_to(&mut self, c: Candidate, joined: &serde_json::Value, now_ms: u64) -> Vec<Effect> {
+    pub fn move_to(
+        &mut self,
+        c: Candidate,
+        joined: &serde_json::Value,
+        now_ms: u64,
+    ) -> Vec<Effect> {
         if self.ended {
             return Vec::new();
         }
@@ -770,12 +880,18 @@ impl ViewerCore {
         }
         // A candidate joined with no host there (its uplink to the listener
         // not up yet), or the session moved meanwhile: later.
-        if self.on.is_some() || self.moving.is_some() || !self.connected || joined["host"].as_bool() != Some(true) {
+        if self.on.is_some()
+            || self.moving.is_some()
+            || !self.connected
+            || joined["host"].as_bool() != Some(true)
+        {
             self.later();
             return self.take();
         }
         self.resume = self.cursor();
-        let Some(old) = self.link.take() else { return self.take() };
+        let Some(old) = self.link.take() else {
+            return self.take();
+        };
         let mut l = old.reconnect(joined["link"].as_u64().unwrap_or(0));
         let hello = l.hello(b"{}");
         self.link = Some(l);
@@ -901,7 +1017,14 @@ impl ViewerCore {
                 // A stream batch waits with those held for the welcome: it
                 // came before the catch-up the welcome asks for once the
                 // read is in, so that catch-up covers a gap among them.
-                Input::Received(b) if self.connected && b.len() >= HEADER && b[1] == KIND_BATCH && b[20..28] != [0; 8] => self.held.push(b),
+                Input::Received(b)
+                    if self.connected
+                        && b.len() >= HEADER
+                        && b[1] == KIND_BATCH
+                        && b[20..28] != [0; 8] =>
+                {
+                    self.held.push(b)
+                }
                 // The person's: shown at once (R-LAG-8), and with the host's
                 // welcome not acted on yet, queued for it.
                 w @ (Input::Command(_) | Input::Handoff) => self.run(w),
@@ -919,7 +1042,9 @@ impl ViewerCore {
             Input::Leaving(b) if self.leaving => self.leaving_in(&b),
             // A direct path gone falls back to the relay at once, from the
             // cursor, which the relay's buffer fills (R-NET-2).
-            Input::Closed if self.connected && (self.on.is_some() || self.moving.is_some()) => self.relay_again(),
+            Input::Closed if self.connected && (self.on.is_some() || self.moving.is_some()) => {
+                self.relay_again()
+            }
             Input::Closed if self.connected => self.join(self.now_ms.saturating_add(RETRY_MS)),
             Input::BackToRelay if self.on.is_some() || self.moving.is_some() => self.relay_again(),
             Input::Command(c) => {
@@ -941,7 +1066,10 @@ impl ViewerCore {
     /// Drops the connections and joins the relay at `at_ms`, from the cursor.
     fn join(&mut self, at_ms: u64) {
         (self.connected, self.leaving, self.on, self.moving) = (false, false, None, None);
-        self.out.push(Effect::Join { extra: self.cursor_extra(), at_ms });
+        self.out.push(Effect::Join {
+            extra: self.cursor_extra(),
+            at_ms,
+        });
     }
 
     /// Off a direct path, or one being moved onto: the relay joined again
@@ -979,13 +1107,20 @@ impl ViewerCore {
     /// the one before a logged event this build could not read.
     fn place(&self) -> Option<Cursor> {
         let (stream, after_seq) = self.cursor()?;
-        Some(Cursor { stream: e2e::hex(&stream), after_seq, newest: self.place_newest().clone() })
+        Some(Cursor {
+            stream: e2e::hex(&stream),
+            after_seq,
+            newest: self.place_newest().clone(),
+        })
     }
 
     /// The oldest of the newest event held, a catch-up still out and the
     /// event before one this build could not read.
     fn place_newest(&self) -> &Option<String> {
-        [self.catch_ups.outstanding(), self.left_out.as_ref()].into_iter().flatten().fold(&self.last_id, |n, a| if no_newer(a, n) { a } else { n })
+        [self.catch_ups.outstanding(), self.left_out.as_ref()]
+            .into_iter()
+            .flatten()
+            .fold(&self.last_id, |n, a| if no_newer(a, n) { a } else { n })
     }
 
     fn welcomed(&self) -> bool {
@@ -1023,7 +1158,9 @@ impl ViewerCore {
     /// asked in a loop; a welcome whose read goes through starts it over.
     fn read_failed(&mut self, e: String) {
         if self.unread.as_deref() != Some(e.as_str()) {
-            self.frame.push(Update::Note(format!("could not read the session's log: {e}; joining the relay again")));
+            self.frame.push(Update::Note(format!(
+                "could not read the session's log: {e}; joining the relay again"
+            )));
             self.unread = Some(e);
         }
         (self.held, self.waiting) = (Vec::new(), VecDeque::new());
@@ -1129,7 +1266,9 @@ impl ViewerCore {
             if self.moving.is_some() && self.held.len() > HELD_MAX {
                 self.relay_again();
             }
-        } else if let Some((_, have)) = l.cursor() && seq_of(b) <= have {
+        } else if let Some((_, have)) = l.cursor()
+            && seq_of(b) <= have
+        {
             // A batch this viewer opened already, by the other uplink: acked
             // all the same, as a direct listener counts its window in what
             // it sent — up to the last shown, and the rest once it is.
@@ -1138,11 +1277,22 @@ impl ViewerCore {
                 self.out.push(Effect::Send(ack(&self.raw, self.shown)));
             }
         } else {
-            let gap = apply(l, b, &mut self.seen, &mut self.last_id, &mut self.left_out, &mut self.asked, &mut self.frame, &mut self.applied);
+            let gap = apply(
+                l,
+                b,
+                &mut self.seen,
+                &mut self.last_id,
+                &mut self.left_out,
+                &mut self.asked,
+                &mut self.frame,
+                &mut self.applied,
+            );
             // A batch the relay dropped: the host fills the gap, from the
             // newest event held before this batch, now or once the
             // catch-up in flight ends.
-            if let Some(after) = gap.and_then(|after| gap_found(&mut self.catch_ups, after, false, &mut self.frame)) {
+            if let Some(after) =
+                gap.and_then(|after| gap_found(&mut self.catch_ups, after, false, &mut self.frame))
+            {
                 self.ask_catch_up(after);
             }
             // Acked at the frame that shows it (`tick`), not before.
@@ -1173,8 +1323,14 @@ impl ViewerCore {
             self.candidates = w.candidates.clone();
         }
         self.frame.push(match &self.on {
-            Some(c) => Update::Path { path: c.path().into(), via: Some(c.url.clone()) },
-            None => Update::Path { path: "relay".into(), via: None },
+            Some(c) => Update::Path {
+                path: c.path().into(),
+                via: Some(c.url.clone()),
+            },
+            None => Update::Path {
+                path: "relay".into(),
+                via: None,
+            },
         });
         self.out.push(Effect::ReadChunks { want: w.head });
         self.reading = Some(Reading::Welcome(w));
@@ -1188,7 +1344,12 @@ impl ViewerCore {
         self.host = true;
         self.frame.push(Update::Host(true));
         let waiting: HashSet<&str> = w.approvals.iter().map(|r| r.request_id.as_str()).collect();
-        let mut gone: Vec<String> = self.asked.iter().filter(|id| !waiting.contains(id.as_str())).cloned().collect();
+        let mut gone: Vec<String> = self
+            .asked
+            .iter()
+            .filter(|id| !waiting.contains(id.as_str()))
+            .cloned()
+            .collect();
         gone.sort();
         for id in gone {
             self.asked.remove(&id);
@@ -1196,7 +1357,9 @@ impl ViewerCore {
         }
         for r in w.approvals {
             if self.asked.insert(r.request_id.clone()) {
-                self.frame.push(Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))));
+                self.frame.push(Update::Line(StreamLine::Live(
+                    LiveEvent::ApprovalRequested(r),
+                )));
             }
         }
         if self.link.is_none() {
@@ -1206,7 +1369,9 @@ impl ViewerCore {
         // host sends. What was sent before and never acked goes again, in
         // the order first sent; then what waited for a host, in order; then
         // a handoff asked.
-        let mut sends = vec![ViewerFrame::CatchUp { after: self.catch_ups.welcomed(self.last_id.clone()) }];
+        let mut sends = vec![ViewerFrame::CatchUp {
+            after: self.catch_ups.welcomed(self.last_id.clone()),
+        }];
         sends.extend(self.book.welcomed().into_iter().map(ViewerFrame::Command));
         sends.extend(self.book.handoff_frame());
         for f in &sends {
@@ -1216,7 +1381,18 @@ impl ViewerCore {
         // asked covers a gap among them (by order).
         let Some(l) = self.link.as_mut() else { return };
         let held = std::mem::take(&mut self.held);
-        if let Some(after) = replay(l, held, &mut self.seen, &mut self.last_id, &mut self.left_out, &mut self.asked, &mut self.frame, &mut self.applied).and_then(|after| self.catch_ups.gap(after, true)) {
+        if let Some(after) = replay(
+            l,
+            held,
+            &mut self.seen,
+            &mut self.last_id,
+            &mut self.left_out,
+            &mut self.asked,
+            &mut self.frame,
+            &mut self.applied,
+        )
+        .and_then(|after| self.catch_ups.gap(after, true))
+        {
             self.ask_catch_up(after);
         }
         // What was held may all have been batches opened already: acked all
@@ -1233,8 +1409,18 @@ impl ViewerCore {
     /// One that cannot be sealed is owed, so the place still reaches back
     /// to it.
     fn ask_catch_up(&mut self, after: Option<String>) {
-        let sealed = self.link.as_mut().map(|l| l.frame(&serde_json::to_vec(&ViewerFrame::CatchUp { after: after.clone() }).expect("json"), false));
-        let Some(Ok(f)) = sealed else { return self.catch_ups.owe(after) };
+        let sealed = self.link.as_mut().map(|l| {
+            l.frame(
+                &serde_json::to_vec(&ViewerFrame::CatchUp {
+                    after: after.clone(),
+                })
+                .expect("json"),
+                false,
+            )
+        });
+        let Some(Ok(f)) = sealed else {
+            return self.catch_ups.owe(after);
+        };
         self.catch_ups.asked(after);
         self.send(f);
     }
@@ -1244,9 +1430,14 @@ impl ViewerCore {
     fn answer(&mut self, body: &[u8]) {
         match serde_json::from_slice(body) {
             Ok(Answer::Ack { id, error }) => self.frame.push(self.book.acked(id, error)),
-            Ok(Answer::Handoff { id, handed, error }) => self.frame.extend(self.book.handoff_answered(&id, handed, error)),
+            Ok(Answer::Handoff { id, handed, error }) => self
+                .frame
+                .extend(self.book.handoff_answered(&id, handed, error)),
             Ok(Answer::CatchUp { events, more }) => {
-                let events: Vec<serde_json::Value> = events.iter().filter_map(|e| serde_json::to_value(e).ok()).collect();
+                let events: Vec<serde_json::Value> = events
+                    .iter()
+                    .filter_map(|e| serde_json::to_value(e).ok())
+                    .collect();
                 self.caught_up_page(events, more);
             }
             // A page holding an event this build cannot read (a newer
@@ -1254,11 +1445,20 @@ impl ViewerCore {
             // where the catch-up asked, before it.
             Err(_) => {
                 if let Ok(RawAnswer::CatchUp { events, more }) = serde_json::from_slice(body) {
-                    let unread = events.iter().any(|e| serde_json::from_value::<crate::protocol::LogEvent>(e.clone()).is_err() && logged_id(e).is_some_and(|id| !self.seen.contains(&id)));
+                    let unread = events.iter().any(|e| {
+                        serde_json::from_value::<crate::protocol::LogEvent>(e.clone()).is_err()
+                            && logged_id(e).is_some_and(|id| !self.seen.contains(&id))
+                    });
                     if unread && self.left_out.is_none() {
                         self.left_out = Some(self.place_newest().clone());
                     }
-                    self.caught_up_page(events.into_iter().filter(|e| logged_id(e).is_some()).collect(), more);
+                    self.caught_up_page(
+                        events
+                            .into_iter()
+                            .filter(|e| logged_id(e).is_some())
+                            .collect(),
+                        more,
+                    );
                 }
             }
         }
@@ -1290,8 +1490,19 @@ impl ViewerCore {
             // Kept as the harness has it, though the direct welcome lets
             // the relay's connection go as it welcomes the link.
             Some(l) if l.welcomed() => {
-                let gap = apply(l, b, &mut self.seen, &mut self.last_id, &mut self.left_out, &mut self.asked, &mut self.frame, &mut self.applied);
-                if let Some(after) = gap.and_then(|after| gap_found(&mut self.catch_ups, after, false, &mut self.frame)) {
+                let gap = apply(
+                    l,
+                    b,
+                    &mut self.seen,
+                    &mut self.last_id,
+                    &mut self.left_out,
+                    &mut self.asked,
+                    &mut self.frame,
+                    &mut self.applied,
+                );
+                if let Some(after) = gap
+                    .and_then(|after| gap_found(&mut self.catch_ups, after, false, &mut self.frame))
+                {
                     self.ask_catch_up(after);
                 }
             }
@@ -1322,19 +1533,47 @@ mod tests {
     #[test]
     fn r_sub_9_a_line_the_viewer_does_not_know_is_skipped_and_the_rest_of_its_batch_applies() {
         let key = SessionKey::generate();
-        let (mut host, mut link) = (HostLink::new(&key, [7; 16]), ViewerLink::new(&key, [7; 16], 1));
+        let (mut host, mut link) = (
+            HostLink::new(&key, [7; 16]),
+            ViewerLink::new(&key, [7; 16], 1),
+        );
         host.open(1, &link.hello(b"{}").unwrap()).unwrap();
         let w = host.welcome(1, b"{}").unwrap();
         link.open_routed(&w[HEADER..]).unwrap();
-        let notice = |text: &str| json!({"type": "notice", "sessionId": "s", "turnId": "t", "text": text});
+        let notice =
+            |text: &str| json!({"type": "notice", "sessionId": "s", "turnId": "t", "text": text});
         let body = json!({"lines": [notice("before"), {"type": "subagent.someday", "sessionId": "kid", "what": 1}, {"type": "notice", "sessionId": "s"}, notice("after")], "head": null});
-        let b = host.batch(&serde_json::to_vec(&body).unwrap(), false).unwrap();
-        let (mut seen, mut last, mut asked, mut frame, mut applied) = (HashSet::new(), None, HashSet::new(), Vec::new(), 0);
-        let gap = apply(&mut link, &b, &mut seen, &mut last, &mut None, &mut asked, &mut frame, &mut applied);
+        let b = host
+            .batch(&serde_json::to_vec(&body).unwrap(), false)
+            .unwrap();
+        let (mut seen, mut last, mut asked, mut frame, mut applied) =
+            (HashSet::new(), None, HashSet::new(), Vec::new(), 0);
+        let gap = apply(
+            &mut link,
+            &b,
+            &mut seen,
+            &mut last,
+            &mut None,
+            &mut asked,
+            &mut frame,
+            &mut applied,
+        );
         assert_eq!(gap, None, "opened, in order: no resync asked for");
-        let texts: Vec<&str> = frame.iter().filter_map(|u| match u { Update::Line(StreamLine::Live(LiveEvent::Notice { text, .. })) => Some(text.as_str()), _ => None }).collect();
+        let texts: Vec<&str> = frame
+            .iter()
+            .filter_map(|u| match u {
+                Update::Line(StreamLine::Live(LiveEvent::Notice { text, .. })) => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
         assert_eq!(texts, ["before", "after"]);
-        assert_eq!(frame.len(), 2, "the unknown line, and the one missing its fields, are skipped");
+        assert_eq!(
+            frame.len(),
+            2,
+            "the unknown line, and the one missing its fields, are skipped"
+        );
     }
 
     /// A logged event, its id the UUIDv7-shaped `01900000-…-n`.
@@ -1350,11 +1589,20 @@ mod tests {
     /// 1, 2 and 3, each one logged event (ids 1, 2, 3).
     fn three_batches() -> (ViewerLink, [Vec<u8>; 3]) {
         let key = SessionKey::generate();
-        let (mut host, mut link) = (HostLink::new(&key, [7; 16]), ViewerLink::new(&key, [7; 16], 1));
+        let (mut host, mut link) = (
+            HostLink::new(&key, [7; 16]),
+            ViewerLink::new(&key, [7; 16], 1),
+        );
         host.open(1, &link.hello(b"{}").unwrap()).unwrap();
         let w = host.welcome(1, b"{}").unwrap();
         link.open_routed(&w[HEADER..]).unwrap();
-        let mut batch = |n: u8| host.batch(&serde_json::to_vec(&json!({"lines": [logged(n)], "head": null})).unwrap(), false).unwrap();
+        let mut batch = |n: u8| {
+            host.batch(
+                &serde_json::to_vec(&json!({"lines": [logged(n)], "head": null})).unwrap(),
+                false,
+            )
+            .unwrap()
+        };
         let b = [batch(1), batch(2), batch(3)];
         (link, b)
     }
@@ -1371,7 +1619,11 @@ mod tests {
         let session: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
         let b = ack(&session, 0x0102_0304_0506_0708);
         assert_eq!(b.len(), HEADER, "the header and nothing after it");
-        assert_eq!(&b[..4], &[crate::protocol::frame::V, 3, 0, 0], "v, kind 3, flags, enc");
+        assert_eq!(
+            &b[..4],
+            &[crate::protocol::frame::V, 3, 0, 0],
+            "v, kind 3, flags, enc"
+        );
         assert_eq!(b[1], KIND_ACK);
         assert_eq!(&b[4..20], &session);
         assert_eq!(&b[20..28], &[1, 2, 3, 4, 5, 6, 7, 8]);
@@ -1383,12 +1635,25 @@ mod tests {
     fn fresh_only_drops_events_without_an_id_and_repeats() {
         let mut seen = HashSet::from([id(1)]);
         let mut last = Some(id(1));
-        let fresh = fresh_only(vec![logged(1), json!({"type": "notice"}), logged(3), logged(2), logged(3)], &mut seen, &mut last);
+        let fresh = fresh_only(
+            vec![
+                logged(1),
+                json!({"type": "notice"}),
+                logged(3),
+                logged(2),
+                logged(3),
+            ],
+            &mut seen,
+            &mut last,
+        );
         let ids: Vec<&str> = fresh.iter().map(|e| e["id"].as_str().unwrap()).collect();
         assert_eq!(ids, [id(3), id(2)]);
         assert_eq!(last, Some(id(3)));
         assert_eq!(seen.len(), 3);
-        assert!(fresh_only(vec![logged(2)], &mut seen, &mut last).is_empty(), "seen in an earlier call");
+        assert!(
+            fresh_only(vec![logged(2)], &mut seen, &mut last).is_empty(),
+            "seen in an earlier call"
+        );
     }
 
     /// The next race is `backoff` after the clock the caller passes, and
@@ -1397,7 +1662,10 @@ mod tests {
     fn later_counts_from_the_callers_clock_and_doubles_up_to_reprobe_max() {
         let now = Instant::now();
         assert_eq!(later(now, REPROBE), (now + REPROBE, REPROBE * 2));
-        assert_eq!(later(now, Duration::from_secs(200)), (now + Duration::from_secs(200), REPROBE_MAX));
+        assert_eq!(
+            later(now, Duration::from_secs(200)),
+            (now + Duration::from_secs(200), REPROBE_MAX)
+        );
         assert_eq!(later(now, REPROBE_MAX).1, REPROBE_MAX);
     }
 
@@ -1408,34 +1676,73 @@ mod tests {
     #[test]
     fn r_client_1_apply_shows_an_approval_once_until_its_turn_ends() {
         let key = SessionKey::generate();
-        let (mut host, mut link) = (HostLink::new(&key, [7; 16]), ViewerLink::new(&key, [7; 16], 1));
+        let (mut host, mut link) = (
+            HostLink::new(&key, [7; 16]),
+            ViewerLink::new(&key, [7; 16], 1),
+        );
         host.open(1, &link.hello(b"{}").unwrap()).unwrap();
         let w = host.welcome(1, b"{}").unwrap();
         link.open_routed(&w[HEADER..]).unwrap();
         let requested = |r: &str| json!({"type": "approval.requested", "sessionId": "s", "turnId": "t", "requestId": r, "tool": "Bash", "input": {}, "summary": "ls", "reason": "asked"});
         let resolved = |r: &str| json!({"type": "approval.resolved", "sessionId": "s", "turnId": "t", "requestId": r, "decision": "allow"});
         let result = json!({"type": "result", "sessionId": "s", "turnId": "t", "status": "completed", "isError": false, "result": "", "model": {"instance": "i", "model": "m"}, "usage": {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "reasoningTokens": 0}, "costUsd": null, "durationMs": 0, "numModelCalls": 0});
-        let (mut seen, mut last, mut asked, mut applied) = (HashSet::new(), None, HashSet::new(), 0);
+        let (mut seen, mut last, mut asked, mut applied) =
+            (HashSet::new(), None, HashSet::new(), 0);
         let mut shown = |lines: Vec<serde_json::Value>| {
-            let b = host.batch(&serde_json::to_vec(&json!({"lines": lines, "head": null})).unwrap(), false).unwrap();
+            let b = host
+                .batch(
+                    &serde_json::to_vec(&json!({"lines": lines, "head": null})).unwrap(),
+                    false,
+                )
+                .unwrap();
             let mut frame = Vec::new();
-            assert_eq!(apply(&mut link, &b, &mut seen, &mut last, &mut None, &mut asked, &mut frame, &mut applied), None, "in order");
+            assert_eq!(
+                apply(
+                    &mut link,
+                    &b,
+                    &mut seen,
+                    &mut last,
+                    &mut None,
+                    &mut asked,
+                    &mut frame,
+                    &mut applied
+                ),
+                None,
+                "in order"
+            );
             frame
                 .iter()
                 .map(|u| match u {
-                    Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) => format!("asked {}", r.request_id),
-                    Update::Line(StreamLine::Live(LiveEvent::ApprovalResolved { request_id, .. })) => format!("resolved {request_id}"),
+                    Update::Line(StreamLine::Live(LiveEvent::ApprovalRequested(r))) => {
+                        format!("asked {}", r.request_id)
+                    }
+                    Update::Line(StreamLine::Live(LiveEvent::ApprovalResolved {
+                        request_id,
+                        ..
+                    })) => format!("resolved {request_id}"),
                     Update::Line(StreamLine::Live(LiveEvent::Result(_))) => "result".into(),
                     u => format!("{u:?}"),
                 })
                 .collect::<Vec<_>>()
         };
         assert_eq!(shown(vec![requested("r1")]), ["asked r1"]);
-        assert_eq!(shown(vec![requested("r1"), requested("r2")]), ["asked r2"], "r1 shown once, across batches");
-        assert_eq!(shown(vec![resolved("r2"), requested("r2")]), ["resolved r2", "asked r2"], "resolved: asked again, shown again");
+        assert_eq!(
+            shown(vec![requested("r1"), requested("r2")]),
+            ["asked r2"],
+            "r1 shown once, across batches"
+        );
+        assert_eq!(
+            shown(vec![resolved("r2"), requested("r2")]),
+            ["resolved r2", "asked r2"],
+            "resolved: asked again, shown again"
+        );
         assert_eq!(shown(vec![requested("r1")]), Vec::<String>::new());
         assert_eq!(shown(vec![result.clone()]), ["result"]);
-        assert_eq!(shown(vec![requested("r1"), requested("r1")]), ["asked r1"], "the turn ended: shown again, once");
+        assert_eq!(
+            shown(vec![requested("r1"), requested("r1")]),
+            ["asked r1"],
+            "the turn ended: shown again, once"
+        );
     }
 
     /// An event seen before does not move the newest event held,
@@ -1443,11 +1750,39 @@ mod tests {
     #[test]
     fn a_duplicate_event_does_not_move_newest() {
         let (mut link, [b1, b2, _]) = three_batches();
-        let (mut seen, mut last, mut asked, mut frame, mut applied) = (HashSet::from([id(2)]), Some(id(0)), HashSet::new(), Vec::new(), 0);
-        apply(&mut link, &b1, &mut seen, &mut last, &mut None, &mut asked, &mut frame, &mut applied);
+        let (mut seen, mut last, mut asked, mut frame, mut applied) = (
+            HashSet::from([id(2)]),
+            Some(id(0)),
+            HashSet::new(),
+            Vec::new(),
+            0,
+        );
+        apply(
+            &mut link,
+            &b1,
+            &mut seen,
+            &mut last,
+            &mut None,
+            &mut asked,
+            &mut frame,
+            &mut applied,
+        );
         assert_eq!(last, Some(id(1)));
-        apply(&mut link, &b2, &mut seen, &mut last, &mut None, &mut asked, &mut frame, &mut applied);
-        assert_eq!((last, applied, frame.len()), (Some(id(1)), 2, 1), "batch 2 applied, its seen event neither shown nor newest");
+        apply(
+            &mut link,
+            &b2,
+            &mut seen,
+            &mut last,
+            &mut None,
+            &mut asked,
+            &mut frame,
+            &mut applied,
+        );
+        assert_eq!(
+            (last, applied, frame.len()),
+            (Some(id(1)), 2, 1),
+            "batch 2 applied, its seen event neither shown nor newest"
+        );
         let mut last = Some(id(0));
         assert!(fresh_only(vec![logged(2)], &mut seen, &mut last).is_empty());
         assert_eq!(last, Some(id(0)), "nor in a catch-up");
@@ -1462,11 +1797,25 @@ mod tests {
         let mut c = CatchUps::default();
         // The harness's `send_welcomed`: the catch-up from the newest event the chunks held.
         assert_eq!(c.welcomed(Some(id(0))), Some(id(0)));
-        let (mut seen, mut last, mut asked, mut frame, mut applied) = (HashSet::new(), Some(id(0)), HashSet::new(), Vec::new(), 0);
-        let first = replay(&mut link, vec![b1, b3], &mut seen, &mut last, &mut None, &mut asked, &mut frame, &mut applied);
+        let (mut seen, mut last, mut asked, mut frame, mut applied) =
+            (HashSet::new(), Some(id(0)), HashSet::new(), Vec::new(), 0);
+        let first = replay(
+            &mut link,
+            vec![b1, b3],
+            &mut seen,
+            &mut last,
+            &mut None,
+            &mut asked,
+            &mut frame,
+            &mut applied,
+        );
         assert_eq!(first, Some(Some(id(1))), "the gap is after batch 1's event");
         assert_eq!(gaps(&frame), 1, "the gap shows once");
-        assert_eq!(c.gap(first.unwrap(), true), None, "the welcome's catch-up covers it: none asked now");
+        assert_eq!(
+            c.gap(first.unwrap(), true),
+            None,
+            "the welcome's catch-up covers it: none asked now"
+        );
         assert_eq!(c.done(), None, "nor once it ends");
         assert_eq!(applied, 3);
     }
@@ -1478,11 +1827,23 @@ mod tests {
     #[test]
     fn r_off_2_a_live_gap_while_a_catch_up_is_in_flight_is_asked_once_it_ends() {
         let mut c = CatchUps::default();
-        assert_eq!(c.gap(Some(id(5)), false), Some(Some(id(5))), "nothing in flight: asked now");
+        assert_eq!(
+            c.gap(Some(id(5)), false),
+            Some(Some(id(5))),
+            "nothing in flight: asked now"
+        );
         c.asked(Some(id(5)));
         assert!(c.in_flight());
-        assert_eq!(c.gap(Some(id(7)), false), None, "in flight: nothing asked now");
-        assert_eq!(c.done(), Some(Some(id(7))), "asked once the one in flight ends");
+        assert_eq!(
+            c.gap(Some(id(7)), false),
+            None,
+            "in flight: nothing asked now"
+        );
+        assert_eq!(
+            c.done(),
+            Some(Some(id(7))),
+            "asked once the one in flight ends"
+        );
         assert!(!c.in_flight());
         assert_eq!(c.done(), None, "and only once");
 
@@ -1499,14 +1860,22 @@ mod tests {
         c.gap(Some(id(2)), false);
         c.reset();
         assert!(!c.in_flight());
-        assert_eq!(c.welcomed(Some(id(9))), Some(id(1)), "the unanswered one reaches back furthest");
+        assert_eq!(
+            c.welcomed(Some(id(9))),
+            Some(id(1)),
+            "the unanswered one reaches back furthest"
+        );
         assert!(c.in_flight());
         assert_eq!(c.done(), None, "nothing owed after it");
         // Moved to a direct path (no rejoin): the same.
         c.asked(Some(id(3)));
         assert_eq!(c.welcomed(Some(id(9))), Some(id(3)));
         c.done();
-        assert_eq!(c.welcomed(Some(id(9))), Some(id(9)), "with nothing unanswered, from the newest");
+        assert_eq!(
+            c.welcomed(Some(id(9))),
+            Some(id(9)),
+            "with nothing unanswered, from the newest"
+        );
     }
 
     /// The in-flight catch-up covers a held batch's gap only when it reaches
@@ -1527,8 +1896,14 @@ mod tests {
             }
         };
         assert!(covers(None, None), "from the start covers from the start");
-        assert!(covers(None, Some(id(3))), "from the start covers everything");
-        assert!(!covers(Some(id(3)), None), "a gap from the start is covered only from the start");
+        assert!(
+            covers(None, Some(id(3))),
+            "from the start covers everything"
+        );
+        assert!(
+            !covers(Some(id(3)), None),
+            "a gap from the start is covered only from the start"
+        );
         assert!(covers(Some(id(3)), Some(id(3))), "the same event");
         assert!(covers(Some(id(3)), Some(id(4))), "an older event");
         assert!(!covers(Some(id(4)), Some(id(3))), "a newer event does not");
@@ -1548,13 +1923,48 @@ mod tests {
     fn r_net_2_a_gap_in_the_relays_batches_while_moving_to_a_direct_path_is_caught_up() {
         let (mut link, [b1, _, b3]) = three_batches();
         let mut c = CatchUps::default();
-        let (mut seen, mut last, mut asked, mut frame, mut applied) = (HashSet::new(), None, HashSet::new(), Vec::new(), 0);
-        let ask = |link: &mut ViewerLink, b: &[u8], c: &mut CatchUps, seen: &mut _, last: &mut _, asked: &mut _, frame: &mut Vec<Update>, applied: &mut _| {
-            apply(link, b, seen, last, &mut None, asked, frame, applied).and_then(|after| gap_found(c, after, false, frame))
+        let (mut seen, mut last, mut asked, mut frame, mut applied) =
+            (HashSet::new(), None, HashSet::new(), Vec::new(), 0);
+        let ask = |link: &mut ViewerLink,
+                   b: &[u8],
+                   c: &mut CatchUps,
+                   seen: &mut _,
+                   last: &mut _,
+                   asked: &mut _,
+                   frame: &mut Vec<Update>,
+                   applied: &mut _| {
+            apply(link, b, seen, last, &mut None, asked, frame, applied)
+                .and_then(|after| gap_found(c, after, false, frame))
         };
-        assert_eq!(ask(&mut link, &b1, &mut c, &mut seen, &mut last, &mut asked, &mut frame, &mut applied), None, "in order");
+        assert_eq!(
+            ask(
+                &mut link,
+                &b1,
+                &mut c,
+                &mut seen,
+                &mut last,
+                &mut asked,
+                &mut frame,
+                &mut applied
+            ),
+            None,
+            "in order"
+        );
         assert_eq!(gaps(&frame), 0);
-        assert_eq!(ask(&mut link, &b3, &mut c, &mut seen, &mut last, &mut asked, &mut frame, &mut applied), Some(Some(id(1))), "a catch-up from batch 1's event");
+        assert_eq!(
+            ask(
+                &mut link,
+                &b3,
+                &mut c,
+                &mut seen,
+                &mut last,
+                &mut asked,
+                &mut frame,
+                &mut applied
+            ),
+            Some(Some(id(1))),
+            "a catch-up from batch 1's event"
+        );
         assert_eq!(gaps(&frame), 1);
 
         // With one in flight already, the gap is still shown, and owed.
@@ -1562,18 +1972,53 @@ mod tests {
         let (mut seen, mut last, mut frame, mut applied) = (HashSet::new(), None, Vec::new(), 0);
         c.reset();
         c.asked(None);
-        ask(&mut link, &b1, &mut c, &mut seen, &mut last, &mut asked, &mut frame, &mut applied);
-        assert_eq!(ask(&mut link, &b3, &mut c, &mut seen, &mut last, &mut asked, &mut frame, &mut applied), None);
+        ask(
+            &mut link,
+            &b1,
+            &mut c,
+            &mut seen,
+            &mut last,
+            &mut asked,
+            &mut frame,
+            &mut applied,
+        );
+        assert_eq!(
+            ask(
+                &mut link,
+                &b3,
+                &mut c,
+                &mut seen,
+                &mut last,
+                &mut asked,
+                &mut frame,
+                &mut applied
+            ),
+            None
+        );
         assert_eq!(gaps(&frame), 1);
         assert_eq!(c.done(), Some(Some(id(1))));
         // Batches held until the direct welcome, a catch-up asked on the
         // relay still unanswered: the welcome's catch-up reaches back to
         // it, and covers the gap among them.
         let (mut link, [b1, _, b3]) = three_batches();
-        let (mut seen, mut last, mut frame, mut applied) = (HashSet::new(), Some(id(0)), Vec::new(), 0);
+        let (mut seen, mut last, mut frame, mut applied) =
+            (HashSet::new(), Some(id(0)), Vec::new(), 0);
         c.asked(None);
-        assert_eq!(c.welcomed(Some(id(0))), None, "from the start, as the relay's was");
-        let first = replay(&mut link, vec![b1, b3], &mut seen, &mut last, &mut None, &mut asked, &mut frame, &mut applied);
+        assert_eq!(
+            c.welcomed(Some(id(0))),
+            None,
+            "from the start, as the relay's was"
+        );
+        let first = replay(
+            &mut link,
+            vec![b1, b3],
+            &mut seen,
+            &mut last,
+            &mut None,
+            &mut asked,
+            &mut frame,
+            &mut applied,
+        );
         assert_eq!(gaps(&frame), 1);
         assert_eq!(c.gap(first.unwrap(), true), None);
         assert_eq!(c.done(), None);

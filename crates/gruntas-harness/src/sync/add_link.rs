@@ -49,12 +49,17 @@
 //! while the registry has no add to push, so one it serves later with the
 //! pre-lock record finds this machine locked.
 
-use super::introduce::{a_step, now, post_add, sign_on, Introductions, Introducer, Stopped};
+use super::introduce::{Introducer, Introductions, Stopped, a_step, now, post_add, sign_on};
 use super::records::Registry;
 use gruntas_api::sync::{DeliveredCommand, PairingStep};
-use gruntas_client::add_machine::{AddMachine, AtTerminal, Claim, LockMode, Locks, Machine, Order, Pins, Recheck, Record, Refusal, Seen};
+use gruntas_client::add_machine::{
+    AddMachine, AtTerminal, Claim, LockMode, Locks, Machine, Order, Pins, Recheck, Record, Refusal,
+    Seen,
+};
 use gruntas_client::approval::ApprovalKeys;
-use gruntas_client::assistant::{open_record, seal_record, Fetched, OpenRecord, PutError, RecordKind, RecordStore};
+use gruntas_client::assistant::{
+    Fetched, OpenRecord, PutError, RecordKind, RecordStore, open_record, seal_record,
+};
 use gruntas_client::device_chain::{Chain, Kind};
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::pairing::PairA;
@@ -130,8 +135,14 @@ impl Kept {
     pub fn read(home: &Path) -> Result<Kept, String> {
         let held = "It holds the approvals already used here and whether lock mode is on, so this machine takes no add by link without it; restore it from a backup of this machine, and add a machine with a code meanwhile: gruntas machines add. (A machine that holds a lock from an account it never joined, after a join that failed, is cleared by removing add-machine.json and add-machine.written from it before it joins again.)";
         match std::fs::read(home.join(FILE)) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{FILE} does not read ({e}). {held}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && home.join(WRITTEN).exists() => Err(format!("{FILE} is gone from {}, though this machine kept it. {held}", home.display())),
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|e| format!("{FILE} does not read ({e}). {held}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && home.join(WRITTEN).exists() => {
+                Err(format!(
+                    "{FILE} is gone from {}, though this machine kept it. {held}",
+                    home.display()
+                ))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
             Err(e) => Err(format!("{FILE} could not be read: {e}")),
         }
@@ -146,18 +157,23 @@ impl Kept {
         open.create(true).truncate(false).write(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-        let f = open.open(&path).map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
-        f.lock().map_err(|e| format!("{} could not be locked: {e}", path.display()))?;
+        let f = open
+            .open(&path)
+            .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+        f.lock()
+            .map_err(|e| format!("{} could not be locked: {e}", path.display()))?;
         Ok(Held(f))
     }
 
     /// Written and synced to disk; `WRITTEN` first, the first time.
     pub fn write(&self, home: &Path) -> Result<(), String> {
         if !home.join(WRITTEN).exists() {
-            crate::daemon::registry::write_private_synced(home, WRITTEN, b"").map_err(|e| format!("{WRITTEN} could not be written: {e}"))?;
+            crate::daemon::registry::write_private_synced(home, WRITTEN, b"")
+                .map_err(|e| format!("{WRITTEN} could not be written: {e}"))?;
         }
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
-        crate::daemon::registry::write_private_synced(home, FILE, &bytes).map_err(|e| format!("{FILE} could not be written: {e}"))
+        crate::daemon::registry::write_private_synced(home, FILE, &bytes)
+            .map_err(|e| format!("{FILE} could not be written: {e}"))
     }
 }
 
@@ -214,7 +230,10 @@ impl Outcome {
     fn ended(&self) -> bool {
         match self {
             Outcome::Added(_) | Outcome::Elsewhere | Outcome::Failed(_) => true,
-            Outcome::Refused(r) => matches!(r, Refusal::Seen | Refusal::Expired | Refusal::Invalid { .. } | Refusal::NotAMachine),
+            Outcome::Refused(r) => matches!(
+                r,
+                Refusal::Seen | Refusal::Expired | Refusal::Invalid { .. } | Refusal::NotAMachine
+            ),
             Outcome::Retry(_) => false,
         }
     }
@@ -224,8 +243,23 @@ impl Outcome {
 /// `chain`, and opening as one to `me`. Only these go to
 /// `Introductions::deliver_orders`.
 pub fn is_order(d: &DeliveredCommand, me: &DeviceId, keys: &UserKeys, chain: &Chain) -> bool {
-    let Some(from) = DeviceId::parse(&d.from) else { return false };
-    d.workspace.is_empty() && chain.devices().iter().any(|x| x.id() == from && x.kind == Kind::Browser) && Order::open(&d.sealed, &d.id.to_ascii_lowercase(), &from, me, keys, chain).is_ok()
+    let Some(from) = DeviceId::parse(&d.from) else {
+        return false;
+    };
+    d.workspace.is_empty()
+        && chain
+            .devices()
+            .iter()
+            .any(|x| x.id() == from && x.kind == Kind::Browser)
+        && Order::open(
+            &d.sealed,
+            &d.id.to_ascii_lowercase(),
+            &from,
+            me,
+            keys,
+            chain,
+        )
+        .is_ok()
 }
 
 /// The commands a presence refresh carried, split as the refresh hands
@@ -234,12 +268,23 @@ pub fn is_order(d: &DeliveredCommand, me: &DeviceId, keys: &UserKeys, chain: &Ch
 /// commands (`Commands::take`). An order never reaches the host's
 /// commands; a host that does not add machines (no introductions or no
 /// home) says it dropped one.
-pub fn route(commands: Vec<DeliveredCommand>, me: &DeviceId, keys: &UserKeys, chain: &Chain, introductions: Option<&Arc<Introductions>>, at: Option<Adding>) -> Vec<DeliveredCommand> {
-    let (orders, rest): (Vec<_>, Vec<_>) = commands.into_iter().partition(|d| is_order(d, me, keys, chain));
+pub fn route(
+    commands: Vec<DeliveredCommand>,
+    me: &DeviceId,
+    keys: &UserKeys,
+    chain: &Chain,
+    introductions: Option<&Arc<Introductions>>,
+    at: Option<Adding>,
+) -> Vec<DeliveredCommand> {
+    let (orders, rest): (Vec<_>, Vec<_>) = commands
+        .into_iter()
+        .partition(|d| is_order(d, me, keys, chain));
     match (introductions, at) {
         _ if orders.is_empty() => {}
         (Some(i), Some(at)) => i.deliver_orders(orders, at),
-        _ => eprintln!("gruntas: an add by link you approved reached this machine, which does not add machines; another of yours will"),
+        _ => eprintln!(
+            "gruntas: an add by link you approved reached this machine, which does not add machines; another of yours will"
+        ),
     }
     rest
 }
@@ -253,7 +298,10 @@ impl Introductions {
             if a.busy {
                 return;
             }
-            let fresh: Vec<DeliveredCommand> = orders.into_iter().filter(|d| !a.handled.contains(&d.id.to_ascii_lowercase())).collect();
+            let fresh: Vec<DeliveredCommand> = orders
+                .into_iter()
+                .filter(|d| !a.handled.contains(&d.id.to_ascii_lowercase()))
+                .collect();
             if fresh.is_empty() {
                 return;
             }
@@ -261,35 +309,45 @@ impl Introductions {
             fresh
         };
         let this = self.clone();
-        let spawned = std::thread::Builder::new().name("gruntas-add-link".into()).spawn(move || {
-            for d in &fresh {
-                let id = d.id.to_ascii_lowercase();
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.add(d, &at))).unwrap_or_else(|_| Outcome::Failed("the add panicked".into()));
-                match &outcome {
-                    Outcome::Added(name) => eprintln!("gruntas: added {name} by a link you approved"),
-                    Outcome::Refused(r) => eprintln!("gruntas: an add by link was not taken here: {r}"),
-                    Outcome::Elsewhere => {}
-                    Outcome::Failed(why) | Outcome::Retry(why) => eprintln!("gruntas: an add by link did not complete here: {why}"),
-                }
-                // Ended here for good: answered, so the registry stops
-                // delivering it (its slot is this machine's), and said how.
-                if outcome.ended() {
-                    this.answer_order(d, &outcome);
-                }
-                let mut a = this.adds_lock();
-                if outcome.ended() {
-                    a.handled.push_back(id.clone());
-                    while a.handled.len() > KEEP {
-                        a.handled.pop_front();
+        let spawned = std::thread::Builder::new()
+            .name("gruntas-add-link".into())
+            .spawn(move || {
+                for d in &fresh {
+                    let id = d.id.to_ascii_lowercase();
+                    let outcome =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.add(d, &at)))
+                            .unwrap_or_else(|_| Outcome::Failed("the add panicked".into()));
+                    match &outcome {
+                        Outcome::Added(name) => {
+                            eprintln!("gruntas: added {name} by a link you approved")
+                        }
+                        Outcome::Refused(r) => {
+                            eprintln!("gruntas: an add by link was not taken here: {r}")
+                        }
+                        Outcome::Elsewhere => {}
+                        Outcome::Failed(why) | Outcome::Retry(why) => {
+                            eprintln!("gruntas: an add by link did not complete here: {why}")
+                        }
+                    }
+                    // Ended here for good: answered, so the registry stops
+                    // delivering it (its slot is this machine's), and said how.
+                    if outcome.ended() {
+                        this.answer_order(d, &outcome);
+                    }
+                    let mut a = this.adds_lock();
+                    if outcome.ended() {
+                        a.handled.push_back(id.clone());
+                        while a.handled.len() > KEEP {
+                            a.handled.pop_front();
+                        }
+                    }
+                    a.outcomes.push_back((id, outcome.code()));
+                    while a.outcomes.len() > KEEP {
+                        a.outcomes.pop_front();
                     }
                 }
-                a.outcomes.push_back((id, outcome.code()));
-                while a.outcomes.len() > KEEP {
-                    a.outcomes.pop_front();
-                }
-            }
-            this.adds_lock().busy = false;
-        });
+                this.adds_lock().busy = false;
+            });
         if spawned.is_err() {
             self.adds_lock().busy = false;
         }
@@ -309,9 +367,20 @@ impl Introductions {
             let i = (self.build)().map_err(|(code, message)| format!("{message} ({code})"))?;
             let from = DeviceId::parse(&d.from).ok_or("the order names no sender")?;
             let id = d.id.to_ascii_lowercase();
-            let answer = gruntas_client::host_command::HostAnswer::AddEnded { outcome: outcome.code() };
-            let sealed = gruntas_client::host_command::seal_answer(&answer, &id, &i.device, &from, &i.keys, i.chain.generation())?;
-            i.api.answer_host_command(&id, &sealed).map_err(|e| super::announce::words(&e))
+            let answer = gruntas_client::host_command::HostAnswer::AddEnded {
+                outcome: outcome.code(),
+            };
+            let sealed = gruntas_client::host_command::seal_answer(
+                &answer,
+                &id,
+                &i.device,
+                &from,
+                &i.keys,
+                i.chain.generation(),
+            )?;
+            i.api
+                .answer_host_command(&id, &sealed)
+                .map_err(|e| super::announce::words(&e))
         })();
         if let Err(e) = sent {
             eprintln!("gruntas: an add by link's order could not be answered: {e}");
@@ -330,14 +399,16 @@ impl Introductions {
             }
         }
         let this = self.clone();
-        let _ = std::thread::Builder::new().name("gruntas-add-learn".into()).spawn(move || {
-            let said = this.learn_now(&at).err();
-            let mut a = this.adds_lock();
-            if said.is_some() && said != a.learn_said {
-                eprintln!("gruntas: {}", said.as_deref().unwrap_or_default());
-            }
-            a.learn_said = said;
-        });
+        let _ = std::thread::Builder::new()
+            .name("gruntas-add-learn".into())
+            .spawn(move || {
+                let said = this.learn_now(&at).err();
+                let mut a = this.adds_lock();
+                if said.is_some() && said != a.learn_said {
+                    eprintln!("gruntas: {}", said.as_deref().unwrap_or_default());
+                }
+                a.learn_said = said;
+            });
     }
 
     /// The approval keys and the approver pins read now, with no order:
@@ -373,7 +444,9 @@ impl Introductions {
             Err((code, message)) => return Outcome::Retry(format!("{message} ({code})")),
         };
         let id = d.id.to_ascii_lowercase();
-        let Some(from) = DeviceId::parse(&d.from) else { return Outcome::Failed("the order names no sender".into()) };
+        let Some(from) = DeviceId::parse(&d.from) else {
+            return Outcome::Failed("the order names no sender".into());
+        };
         // Opened against the list as it is now: a browser removed since, or
         // a user key rotated since, opens nothing.
         let opened = match Order::open(&d.sealed, &id, &from, &i.device, &i.keys, &i.chain) {
@@ -391,7 +464,9 @@ impl Introductions {
             Ok(j) => j,
             // Lock mode this machine holds refuses whatever the registry
             // served or withheld.
-            Err(_) if Kept::read(&at.home).is_ok_and(|k| k.locks.on()) => return Outcome::Refused(Refusal::Locked),
+            Err(_) if Kept::read(&at.home).is_ok_and(|k| k.locks.on()) => {
+                return Outcome::Refused(Refusal::Locked);
+            }
             Err(e) => return Outcome::Retry(e),
         };
         let taken = match judged {
@@ -413,7 +488,12 @@ impl Introductions {
         }
         let link = match i.api.pairing_link(&act.request) {
             Ok(l) => l,
-            Err(e) => return Outcome::Failed(format!("the request could not be read: {}", super::announce::words(&e))),
+            Err(e) => {
+                return Outcome::Failed(format!(
+                    "the request could not be read: {}",
+                    super::announce::words(&e)
+                ));
+            }
         };
         let pairing = match self.open_pairing(&i, &act.request) {
             Ok(p) => p,
@@ -423,7 +503,12 @@ impl Introductions {
             Ok(a) => a,
             Err(e) => return Outcome::Failed(e.0),
         };
-        let paired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pair(&i, &pairing.id, a, |i: &Introducer| recheck(i, &person, at, &taken.recheck)))).unwrap_or_else(|_| Err(Stopped::Quiet("the pairing panicked".into())));
+        let paired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.pair(&i, &pairing.id, a, |i: &Introducer| {
+                recheck(i, &person, at, &taken.recheck)
+            })
+        }))
+        .unwrap_or_else(|_| Err(Stopped::Quiet("the pairing panicked".into())));
         let (sealed, i) = match paired {
             Ok(s) => s,
             Err(Stopped::Quiet(why) | Stopped::Said(why)) => {
@@ -434,12 +519,23 @@ impl Introductions {
         // The reply went out with the user key in it: from here the entry
         // is posted whatever B does, so a machine that may hold the key is
         // listed, as a code's add does.
-        let acked = self.wait_for(&i.api, &pairing.id, Field::JoinerAck).and_then(|ack| sealed.await_ack.receive_ack(&ack).map_err(|_| "the new machine's acknowledgement did not check".to_string()));
+        let acked = self
+            .wait_for(&i.api, &pairing.id, Field::JoinerAck)
+            .and_then(|ack| {
+                sealed
+                    .await_ack
+                    .receive_ack(&ack)
+                    .map_err(|_| "the new machine's acknowledgement did not check".to_string())
+            });
         if acked.is_err() {
             let _ = i.api.end_pairing();
         }
         if let Err(e) = post_add(&i.api, &sealed.batch) {
-            return Outcome::Failed(format!("'{}' was sent your key, but could not be listed ({}): check gruntas machines", sealed.name, e.code()));
+            return Outcome::Failed(format!(
+                "'{}' was sent your key, but could not be listed ({}): check gruntas machines",
+                sealed.name,
+                e.code()
+            ));
         }
         if let Some(Err(e)) = i.keep.as_ref().map(|k| k(&sealed.entries)) {
             eprintln!("gruntas: the list could not be kept after adding a machine: {e}");
@@ -453,15 +549,31 @@ impl Introductions {
             Ok(_) => approve_sign_in(&i, &link.sign_in, b).map_err(|e| format!("'{0}' is listed, and its sign-in could not be approved ({e}). To remove it: gruntas machines remove '{0}'", sealed.name)),
             Err(_) => Ok(()),
         };
-        if let Err(e) = super::joins::announce(&i.api, &i.keys, &i.chain, i.device, &i.signing, sealed.added, How::Link, By::Browser { device: taken.approver.device.to_string() }) {
-            eprintln!("gruntas: the new machine's announcement could not be written; your machines say it joined, how unknown: {e}");
+        if let Err(e) = super::joins::announce(
+            &i.api,
+            &i.keys,
+            &i.chain,
+            i.device,
+            &i.signing,
+            sealed.added,
+            How::Link,
+            By::Browser {
+                device: taken.approver.device.to_string(),
+            },
+        ) {
+            eprintln!(
+                "gruntas: the new machine's announcement could not be written; your machines say it joined, how unknown: {e}"
+            );
         }
         match acked {
             Ok(_) => match signed_in {
                 Ok(()) => Outcome::Added(sealed.name),
                 Err(why) => Outcome::Failed(why),
             },
-            Err(why) => Outcome::Failed(format!("'{}' was sent your key but never confirmed it: {why}", sealed.name)),
+            Err(why) => Outcome::Failed(format!(
+                "'{}' was sent your key but never confirmed it: {why}",
+                sealed.name
+            )),
         }
     }
 
@@ -469,25 +581,49 @@ impl Introductions {
     /// once this machine's is sent; an error when that could not be told,
     /// so it is not taken for another machine's add.
     fn claimed(&self, i: &Introducer, act: &AddMachine) -> Result<bool, String> {
-        let claim = Claim::new(act, &i.device, &i.signing).map_err(|e| format!("the claim could not be signed: {e:?}"))?;
+        let claim = Claim::new(act, &i.device, &i.signing)
+            .map_err(|e| format!("the claim could not be signed: {e:?}"))?;
         let json = serde_json::to_value(&claim).map_err(|e| e.to_string())?;
-        let kept = i.api.claim_add_link(&act.request, &json).map_err(|e| format!("the add could not be claimed: {}", super::announce::words(&e)))?.machine_claim;
+        let kept = i
+            .api
+            .claim_add_link(&act.request, &json)
+            .map_err(|e| {
+                format!(
+                    "the add could not be claimed: {}",
+                    super::announce::words(&e)
+                )
+            })?
+            .machine_claim;
         // A 200 with no claim kept, or one that does not read, is the
         // registry withholding it: an error, never another machine's add.
-        let kept = kept.filter(|v| !v.is_null()).ok_or("the registry kept no claim for the add")?;
-        let kept: Claim = serde_json::from_value(kept).map_err(|_| "the claim the registry kept does not read".to_string())?;
+        let kept = kept
+            .filter(|v| !v.is_null())
+            .ok_or("the registry kept no claim for the add")?;
+        let kept: Claim = serde_json::from_value(kept)
+            .map_err(|_| "the claim the registry kept does not read".to_string())?;
         Ok(kept.is_mine(act, &i.device, &i.chain))
     }
 
     /// The pairing for the request opened, waiting while another pairing
     /// of the person's is open, within the window.
-    fn open_pairing(&self, i: &Introducer, route: &str) -> Result<gruntas_api::sync::Pairing, String> {
+    fn open_pairing(
+        &self,
+        i: &Introducer,
+        route: &str,
+    ) -> Result<gruntas_api::sync::Pairing, String> {
         let deadline = Instant::now() + self.timing.wait;
         loop {
             match i.api.open_link_pairing(route) {
                 Ok(p) => return Ok(p),
-                Err(e) if e.code() == "pairing_open" && Instant::now() < deadline => std::thread::sleep(self.timing.poll),
-                Err(e) => return Err(format!("the pairing could not be opened: {}", super::announce::words(&e))),
+                Err(e) if e.code() == "pairing_open" && Instant::now() < deadline => {
+                    std::thread::sleep(self.timing.poll)
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "the pairing could not be opened: {}",
+                        super::announce::words(&e)
+                    ));
+                }
             }
         }
     }
@@ -495,19 +631,49 @@ impl Introductions {
     /// From B's hello to the reply: B's confirmation checked against the
     /// act (`PairA::with_code`), the add judged again on the list as it is
     /// then (`recheck`), and B signed on to that list, which is returned.
-    fn pair(&self, i: &Introducer, id: &str, a: PairA, recheck: impl Fn(&Introducer) -> Result<(), String>) -> Result<(super::introduce::Sealed, Introducer), Stopped> {
+    fn pair(
+        &self,
+        i: &Introducer,
+        id: &str,
+        a: PairA,
+        recheck: impl Fn(&Introducer) -> Result<(), String>,
+    ) -> Result<(super::introduce::Sealed, Introducer), Stopped> {
         let quiet = |why: String| Stopped::Quiet(why);
-        let hello = self.wait_for(&i.api, id, Field::JoinerMessage).map_err(quiet)?;
-        let (await_confirm, spake) = a.receive_hello(&hello).map_err(|_| quiet("the new machine's hello did not read; nothing was added".into()))?;
-        a_step(&i.api, id, PairingStep::Answer, Field::InitiatorMessage, &spake).map_err(|e| quiet(format!("the pairing ended ({}); nothing was added", e.code())))?;
-        let confirmation = self.wait_for(&i.api, id, Field::JoinerConfirmation).map_err(quiet)?;
+        let hello = self
+            .wait_for(&i.api, id, Field::JoinerMessage)
+            .map_err(quiet)?;
+        let (await_confirm, spake) = a
+            .receive_hello(&hello)
+            .map_err(|_| quiet("the new machine's hello did not read; nothing was added".into()))?;
+        a_step(
+            &i.api,
+            id,
+            PairingStep::Answer,
+            Field::InitiatorMessage,
+            &spake,
+        )
+        .map_err(|e| {
+            quiet(format!(
+                "the pairing ended ({}); nothing was added",
+                e.code()
+            ))
+        })?;
+        let confirmation = self
+            .wait_for(&i.api, id, Field::JoinerConfirmation)
+            .map_err(quiet)?;
         // A wrong code, or keys, a name or an OS other than the approved
         // ones, fail here: nothing is added.
-        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| quiet("the machine that answered is not the one approved; nothing was added".into()))?;
+        let confirmed = await_confirm.receive_confirm(&confirmation).map_err(|_| {
+            quiet("the machine that answered is not the one approved; nothing was added".into())
+        })?;
         // The waits can outlast the act, the browser's place on the list,
         // or the person's settings: judged again, on the list as it is now,
         // before the user key goes out.
-        let now = (self.build)().map_err(|(code, message)| quiet(format!("the add could not be judged again ({message}, {code}); nothing was added")))?;
+        let now = (self.build)().map_err(|(code, message)| {
+            quiet(format!(
+                "the add could not be judged again ({message}, {code}); nothing was added"
+            ))
+        })?;
         recheck(&now).map_err(|why| quiet(format!("{why}; nothing was added")))?;
         sign_on(&now, id, confirmed).map(|s| (s, now))
     }
@@ -518,7 +684,12 @@ impl Introductions {
 /// revision read, lock records taken into lock mode. What changed is
 /// written whatever `f` decided, and how that went is returned with it.
 /// An error is an add that cannot be judged yet.
-fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'_>, &mut Seen) -> R) -> Result<(R, Result<(), String>), String> {
+fn judge<R>(
+    i: &Introducer,
+    person: &str,
+    at: &Adding,
+    f: impl FnOnce(&Machine<'_>, &mut Seen) -> R,
+) -> Result<(R, Result<(), String>), String> {
     let _held = Kept::hold(&at.home)?;
     let mut kept = Kept::read(&at.home)?;
     let keys = match take(i, person, &mut kept) {
@@ -534,9 +705,23 @@ fn judge<R>(i: &Introducer, person: &str, at: &Adding, f: impl FnOnce(&Machine<'
     let mut record = kept.record.verified(person, &i.chain);
     // This machine's own pins from a browser's pairing count here as soon
     // as they are kept, published or not (they approve adds only).
-    record.merge(&Record { pins: own_pins(&at.home, person, &i.device, &i.chain), locks: Vec::new() });
+    record.merge(&Record {
+        pins: own_pins(&at.home, person, &i.device, &i.chain),
+        locks: Vec::new(),
+    });
     let terminal = super::remote::pins(&at.sessions);
-    let m = Machine { person, chain: &i.chain, keys: &keys, pins: Pins { signed: &record.pins, terminal: &terminal }, remote: super::remote::level(&at.sessions), locked: kept.locks.on(), now: jiff::Timestamp::now() };
+    let m = Machine {
+        person,
+        chain: &i.chain,
+        keys: &keys,
+        pins: Pins {
+            signed: &record.pins,
+            terminal: &terminal,
+        },
+        remote: super::remote::level(&at.sessions),
+        locked: kept.locks.on(),
+        now: jiff::Timestamp::now(),
+    };
     let decided = f(&m, &mut kept.seen);
     Ok((decided, kept.write(&at.home)))
 }
@@ -554,12 +739,25 @@ pub fn learn(i: &Introducer, person: &str, at: &Adding) -> Result<(), String> {
     // a read that failed is never taken as a record without them.
     let published = match &read {
         Ok(_) => {
-            let own: Vec<_> = own_pins(&at.home, person, &i.device, &i.chain).into_iter().filter(|p| !kept.record.pins.contains(p)).collect();
+            let own: Vec<_> = own_pins(&at.home, person, &i.device, &i.chain)
+                .into_iter()
+                .filter(|p| !kept.record.pins.contains(p))
+                .collect();
             if own.is_empty() {
                 Ok(())
             } else {
-                let w = Writer { api: &i.api, person, keys: &i.keys, chain: &i.chain, device: i.device, signing: &i.signing };
-                let add = Record { pins: own, locks: Vec::new() };
+                let w = Writer {
+                    api: &i.api,
+                    person,
+                    keys: &i.keys,
+                    chain: &i.chain,
+                    device: i.device,
+                    signing: &i.signing,
+                };
+                let add = Record {
+                    pins: own,
+                    locks: Vec::new(),
+                };
                 publish(&w, &add).map(|()| {
                     kept.record.merge(&add);
                 })
@@ -576,10 +774,19 @@ pub fn learn(i: &Introducer, person: &str, at: &Adding) -> Result<(), String> {
 /// config in gruntas's `home` (`add_machine::SIGNED_PINS_KEY`, written by
 /// `gruntas machines add`): only its own (`me`'s), and only those that
 /// verify on `chain` for `person`. None when the config does not read.
-pub fn own_pins(home: &Path, person: &str, me: &DeviceId, chain: &Chain) -> Vec<gruntas_client::add_machine::Pin> {
-    let raw = crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).unwrap_or_default();
+pub fn own_pins(
+    home: &Path,
+    person: &str,
+    me: &DeviceId,
+    chain: &Chain,
+) -> Vec<gruntas_client::add_machine::Pin> {
+    let raw =
+        crate::connect::read_config(&home.join(gruntas_api::home::CONFIG)).unwrap_or_default();
     let me = me.to_string();
-    gruntas_client::add_machine::Pin::read(raw.get(gruntas_client::add_machine::SIGNED_PINS_KEY)).into_iter().filter(|p| p.machine == me && p.verifies(person, chain)).collect()
+    gruntas_client::add_machine::Pin::read(raw.get(gruntas_client::add_machine::SIGNED_PINS_KEY))
+        .into_iter()
+        .filter(|p| p.machine == me && p.verifies(person, chain))
+        .collect()
 }
 
 /// This machine's own pins from a browser's pairing (`own_pins`, read from
@@ -591,7 +798,13 @@ pub fn publish_own(w: &Writer<'_>, home: &Path) -> Result<(), String> {
     if pins.is_empty() {
         return Ok(());
     }
-    publish(w, &Record { pins, locks: Vec::new() })
+    publish(
+        w,
+        &Record {
+            pins,
+            locks: Vec::new(),
+        },
+    )
 }
 
 /// The approval keys and the approver pins read into `kept`: the floors
@@ -629,10 +842,19 @@ fn recheck(i: &Introducer, person: &str, at: &Adding, r: &Recheck) -> Result<(),
 
 /// B's keyless sign-in approved for B's device, by this machine.
 fn approve_sign_in(i: &Introducer, sign_in: &str, b: DeviceId) -> Result<(), String> {
-    let workspace = i.api.verify_key().map_err(|e| super::announce::words(&e))?.workspace;
+    let workspace = i
+        .api
+        .verify_key()
+        .map_err(|e| super::announce::words(&e))?
+        .workspace;
     let expires_at = now() + gruntas_client::enrol::APPROVAL_LIFETIME;
-    let signature = gruntas_client::enrol::sign_approval(&i.signing, sign_in, b, &workspace, expires_at).map_err(|e| e.0)?;
-    i.api.approve_cli_authorization(sign_in, &b.to_string(), expires_at, &signature).map(|_| ()).map_err(|e| super::announce::words(&e))
+    let signature =
+        gruntas_client::enrol::sign_approval(&i.signing, sign_in, b, &workspace, expires_at)
+            .map_err(|e| e.0)?;
+    i.api
+        .approve_cli_authorization(sign_in, &b.to_string(), expires_at, &signature)
+        .map(|_| ())
+        .map_err(|e| super::announce::words(&e))
 }
 
 /// The person's published approval keys, held to the highest revision this
@@ -642,10 +864,25 @@ fn approval_keys(i: &Introducer, person: &str, kept: &mut Kept) -> Result<Approv
         Ok(Fetched::Record(row)) => row,
         Ok(_) if kept.approval_keys == 0 => return Ok(ApprovalKeys::default()),
         Ok(_) => return Err("your published approval keys are withheld".into()),
-        Err(e) => return Err(format!("your published approval keys could not be read: {}", e.message)),
+        Err(e) => {
+            return Err(format!(
+                "your published approval keys could not be read: {}",
+                e.message
+            ));
+        }
     };
-    let at = OpenRecord { person, keys: &i.keys, chain: &i.chain, seen: Some(kept.approval_keys), pins: &[], epoch: 0, attributed: false, floors: gruntas_client::assistant::attributed::Floors::NONE };
-    let opened = open_record::<ApprovalKeys>(&row.sealed, &at).map_err(|e| format!("your published approval keys are refused: {e}"))?;
+    let at = OpenRecord {
+        person,
+        keys: &i.keys,
+        chain: &i.chain,
+        seen: Some(kept.approval_keys),
+        pins: &[],
+        epoch: 0,
+        attributed: false,
+        floors: gruntas_client::assistant::attributed::Floors::NONE,
+    };
+    let opened = open_record::<ApprovalKeys>(&row.sealed, &at)
+        .map_err(|e| format!("your published approval keys are refused: {e}"))?;
     kept.approval_keys = kept.approval_keys.max(opened.revision);
     Ok(opened.record)
 }
@@ -663,14 +900,31 @@ fn approval_keys(i: &Introducer, person: &str, kept: &mut Kept) -> Result<Approv
 fn read_stored(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<Stored, String> {
     match Registry(api).get(RecordKind::ApproverPins, 0) {
         Ok(Fetched::Record(row)) => match Record::open(&row.sealed, person, row.revision, keys) {
-            Ok(record) => Ok(Stored { record, row: row.revision, opened: Some(row.revision) }),
+            Ok(record) => Ok(Stored {
+                record,
+                row: row.revision,
+                opened: Some(row.revision),
+            }),
             Err(e) => {
-                eprintln!("gruntas: the approver pins the registry serves do not open here ({e}); the ones read before still count");
-                Ok(Stored { record: Record::default(), row: row.revision, opened: None })
+                eprintln!(
+                    "gruntas: the approver pins the registry serves do not open here ({e}); the ones read before still count"
+                );
+                Ok(Stored {
+                    record: Record::default(),
+                    row: row.revision,
+                    opened: None,
+                })
             }
         },
-        Ok(_) => Ok(Stored { record: Record::default(), row: 0, opened: Some(0) }),
-        Err(e) => Err(format!("the approver pins could not be read: {}", e.message)),
+        Ok(_) => Ok(Stored {
+            record: Record::default(),
+            row: 0,
+            opened: Some(0),
+        }),
+        Err(e) => Err(format!(
+            "the approver pins could not be read: {}",
+            e.message
+        )),
     }
 }
 
@@ -682,7 +936,11 @@ struct Stored {
 }
 
 /// The `approver_pins` record as the registry serves it.
-pub fn read_record(api: &gruntas_api::Client, person: &str, keys: &UserKeys) -> Result<Record, String> {
+pub fn read_record(
+    api: &gruntas_api::Client,
+    person: &str,
+    keys: &UserKeys,
+) -> Result<Record, String> {
     read_stored(api, person, keys).map(|s| s.record)
 }
 
@@ -712,7 +970,12 @@ fn held_locks(w: &Writer<'_>, home: &Path) -> Result<Kept, String> {
 /// `add`, lock records this machine just signed, taken into what it keeps
 /// under `home` and written there, then published: this machine holds its
 /// own word before any other can read it (B03).
-fn keep_and_publish(w: &Writer<'_>, home: &Path, mut kept: Kept, add: Record) -> Result<Kept, String> {
+fn keep_and_publish(
+    w: &Writer<'_>,
+    home: &Path,
+    mut kept: Kept,
+    add: Record,
+) -> Result<Kept, String> {
     kept.record.merge(&add);
     let record = kept.record.verified(w.person, w.chain);
     kept.locks.take(w.person, w.chain, &record.locks);
@@ -726,12 +989,33 @@ fn keep_and_publish(w: &Writer<'_>, home: &Path, mut kept: Kept, add: Record) ->
 /// numbers past every record this machine signed and an unlock lifts every
 /// lock held open, then signed, kept and published. Whether lock mode is on
 /// here after.
-pub fn set_lock_mode(w: &Writer<'_>, home: &Path, on: bool, person_at: AtTerminal) -> Result<bool, String> {
+pub fn set_lock_mode(
+    w: &Writer<'_>,
+    home: &Path,
+    on: bool,
+    person_at: AtTerminal,
+) -> Result<bool, String> {
     let _held = Kept::hold(home)?;
     let kept = held_locks(w, home)?;
     let now = jiff::Timestamp::now();
-    let signed = if on { vec![kept.locks.lock(w.person, now, &w.device, w.signing, person_at)?] } else { kept.locks.unlock(w.person, now, &w.device, w.signing, person_at)? };
-    let kept = keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: signed })?;
+    let signed = if on {
+        vec![
+            kept.locks
+                .lock(w.person, now, &w.device, w.signing, person_at)?,
+        ]
+    } else {
+        kept.locks
+            .unlock(w.person, now, &w.device, w.signing, person_at)?
+    };
+    let kept = keep_and_publish(
+        w,
+        home,
+        kept,
+        Record {
+            pins: Vec::new(),
+            locks: signed,
+        },
+    )?;
     Ok(kept.locks.on())
 }
 
@@ -742,8 +1026,26 @@ pub fn set_lock_mode(w: &Writer<'_>, home: &Path, on: bool, person_at: AtTermina
 pub fn carry_locks(w: &Writer<'_>, home: &Path, removed: &DeviceId) -> Result<(), String> {
     let _held = Kept::hold(home)?;
     let kept = held_locks(w, home)?;
-    let Some(carried) = kept.locks.carry(w.person, removed, jiff::Timestamp::now(), &w.device, w.signing)? else { return Ok(()) };
-    keep_and_publish(w, home, kept, Record { pins: Vec::new(), locks: vec![carried] }).map(|_| ())
+    let Some(carried) = kept.locks.carry(
+        w.person,
+        removed,
+        jiff::Timestamp::now(),
+        &w.device,
+        w.signing,
+    )?
+    else {
+        return Ok(());
+    };
+    keep_and_publish(
+        w,
+        home,
+        kept,
+        Record {
+            pins: Vec::new(),
+            locks: vec![carried],
+        },
+    )
+    .map(|_| ())
 }
 
 /// The lock records this machine keeps under `home`, for the pairing
@@ -782,32 +1084,60 @@ pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
         let record = kept.record.verified(person, chain);
         kept.locks.take(person, chain, &record.locks);
     }
-    let compacted = |kept: &Kept| kept.record.verified(person, chain).published(person, chain).locks;
+    let compacted = |kept: &Kept| {
+        kept.record
+            .verified(person, chain)
+            .published(person, chain)
+            .locks
+    };
     let afresh = |locks: &[LockMode]| {
         let mut fresh = Locks::default();
         fresh.take(person, chain, locks);
         fresh
     };
-    let listed = |machine: &str| chain.devices().iter().any(|x| x.id().to_string() == machine && x.kind == Kind::Device);
+    let listed = |machine: &str| {
+        chain
+            .devices()
+            .iter()
+            .any(|x| x.id().to_string() == machine && x.kind == Kind::Device)
+    };
     let mut locks = compacted(&kept);
     if kept.locks.on() {
         // Every open lock of a machine off the list that the records sent
         // would not hold open (the second review's security Minor 2), so
         // the new machine holds no fewer than this one.
         let fresh = afresh(&locks);
-        let open_afresh = |h: &gruntas_client::add_machine::Held|fresh.machines.iter().any(|f| f.machine == h.machine && f.locked == h.locked && f.locked > f.lifted);
-        let off: Vec<DeviceId> = kept.locks.machines.iter().filter(|h| h.locked > h.lifted && !listed(&h.machine) && !open_afresh(h)).filter_map(|h| DeviceId::parse(&h.machine)).collect();
+        let open_afresh = |h: &gruntas_client::add_machine::Held| {
+            fresh
+                .machines
+                .iter()
+                .any(|f| f.machine == h.machine && f.locked == h.locked && f.locked > f.lifted)
+        };
+        let off: Vec<DeviceId> = kept
+            .locks
+            .machines
+            .iter()
+            .filter(|h| h.locked > h.lifted && !listed(&h.machine) && !open_afresh(h))
+            .filter_map(|h| DeviceId::parse(&h.machine))
+            .collect();
         let now = jiff::Timestamp::now();
         for removed in off {
             if let Some(carry) = kept.locks.carry(person, &removed, now, &me, w.signing)? {
-                kept.record.merge(&Record { pins: Vec::new(), locks: vec![carry] });
+                kept.record.merge(&Record {
+                    pins: Vec::new(),
+                    locks: vec![carry],
+                });
                 let record = kept.record.verified(person, chain);
                 kept.locks.take(person, chain, &record.locks);
             }
         }
         locks = compacted(&kept);
         if !afresh(&locks).on() {
-            let off_list = kept.locks.machines.iter().any(|h| h.locked > h.lifted && !listed(&h.machine));
+            let off_list = kept
+                .locks
+                .machines
+                .iter()
+                .any(|h| h.locked > h.lifted && !listed(&h.machine));
             // What clears it when a retry doesn't (the second reviews'
             // Minors): a lock from an account this machine never joined,
             // or, all its locks' machines listed, none of their records
@@ -817,7 +1147,9 @@ pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
             } else {
                 "turn lock mode off and on again here (gruntas config set join link, then gruntas config set join code), then add it"
             };
-            return Err(format!("lock mode is on here, and the lock records this machine holds would not lock the new machine (the registry may have named another person), so nothing was added. Run it again later; if it says this again, {lasting}"));
+            return Err(format!(
+                "lock mode is on here, and the lock records this machine holds would not lock the new machine (the registry may have named another person), so nothing was added. Run it again later; if it says this again, {lasting}"
+            ));
         }
     }
     kept.write(home)?;
@@ -825,9 +1157,18 @@ pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
     // machines off the list) that the record served lacks, published, so
     // an unlock anywhere reads and lifts them. A served record that could
     // not be read lacks them all.
-    let own_carry = |l: &LockMode| l.on && l.machine == me.to_string() && !l.names.is_empty() && l.names.iter().all(|n| !listed(&n.machine));
+    let own_carry = |l: &LockMode| {
+        l.on && l.machine == me.to_string()
+            && !l.names.is_empty()
+            && l.names.iter().all(|n| !listed(&n.machine))
+    };
     let unpublished: Vec<LockMode> = if kept.locks.on() {
-        kept.record.verified(person, chain).locks.into_iter().filter(|l| own_carry(l) && served.as_ref().map_or(true, |s| !s.locks.contains(l))).collect()
+        kept.record
+            .verified(person, chain)
+            .locks
+            .into_iter()
+            .filter(|l| own_carry(l) && served.as_ref().map_or(true, |s| !s.locks.contains(l)))
+            .collect()
     } else {
         Vec::new()
     };
@@ -836,7 +1177,10 @@ pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
             .map_err(|e| format!("this machine carried a lock again itself and could not publish it ({e}), so nothing was added: an unlock at another machine would not lift it. Run it again later"))?;
     }
     if locks.len() > gruntas_client::pairing_payload::MAX_LOCKS {
-        return Err(format!("this machine holds {} lock records, more than a pairing reply carries, so nothing was added", locks.len()));
+        return Err(format!(
+            "this machine holds {} lock records, more than a pairing reply carries, so nothing was added",
+            locks.len()
+        ));
     }
     Ok(locks)
 }
@@ -848,8 +1192,17 @@ pub fn carried(w: &Writer<'_>, home: &Path) -> Result<Vec<LockMode>, String> {
 /// a record read from the registry is (`Locks::take`): one no machine on
 /// it signed is dropped, and an unlock lifts only the lock it names. What
 /// was kept before stays.
-pub fn take_carried(home: &Path, person: &str, chain: &Chain, locks: &[LockMode]) -> Result<(), String> {
-    let carried = Record { pins: Vec::new(), locks: locks.to_vec() }.verified(person, chain);
+pub fn take_carried(
+    home: &Path,
+    person: &str,
+    chain: &Chain,
+    locks: &[LockMode],
+) -> Result<(), String> {
+    let carried = Record {
+        pins: Vec::new(),
+        locks: locks.to_vec(),
+    }
+    .verified(person, chain);
     if carried.locks.is_empty() {
         return Ok(());
     }
@@ -868,19 +1221,39 @@ pub fn take_carried(home: &Path, person: &str, chain: &Chain, locks: &[LockMode]
 /// another write landed first.
 pub fn publish(w: &Writer<'_>, add: &Record) -> Result<(), String> {
     for _ in 0..2 {
-        let Stored { record: stored, row: revision, .. } = read_stored(w.api, w.person, w.keys)?;
+        let Stored {
+            record: stored,
+            row: revision,
+            ..
+        } = read_stored(w.api, w.person, w.keys)?;
         let mut merged = stored.clone();
         merged.merge(add);
         let record = merged.published(w.person, w.chain);
         if record == stored {
             return Ok(());
         }
-        let next = revision.checked_add(1).ok_or("the approver pins are at a revision that cannot be raised")?;
-        let sealed = seal_record(&record, w.person, next, &w.device, w.signing, w.keys, w.chain.generation()).map_err(|e| e.to_string())?;
+        let next = revision
+            .checked_add(1)
+            .ok_or("the approver pins are at a revision that cannot be raised")?;
+        let sealed = seal_record(
+            &record,
+            w.person,
+            next,
+            &w.device,
+            w.signing,
+            w.keys,
+            w.chain.generation(),
+        )
+        .map_err(|e| e.to_string())?;
         match Registry(w.api).put(RecordKind::ApproverPins, &sealed, next, revision) {
             Ok(_) => return Ok(()),
             Err(PutError::Conflict { .. }) => continue,
-            Err(PutError::Refused(e)) => return Err(format!("the approver pins could not be written: {}", e.message)),
+            Err(PutError::Refused(e)) => {
+                return Err(format!(
+                    "the approver pins could not be written: {}",
+                    e.message
+                ));
+            }
         }
     }
     Err("the approver pins changed twice while this one was written; run it again".into())
@@ -894,16 +1267,29 @@ mod tests {
     /// file that does not read is an error, not `Kept::default()`.
     #[test]
     fn a_kept_file_that_does_not_read_is_an_error_never_no_lock() {
-        let home = std::env::temp_dir().join(format!("gruntas-kept-{}-{}", std::process::id(), line!()));
+        let home =
+            std::env::temp_dir().join(format!("gruntas-kept-{}-{}", std::process::id(), line!()));
         std::fs::create_dir_all(&home).unwrap();
-        assert!(Kept::read(&home).is_ok_and(|k| !k.locks.on()), "none yet is no lock");
+        assert!(
+            Kept::read(&home).is_ok_and(|k| !k.locks.on()),
+            "none yet is no lock"
+        );
         for damaged in [&b""[..], b"{\"locks\":", b"null", b"[]", b"{}", b"{\"locks\":{\"machines\":7}}", br#"{"seen":{"requests":[]},"locks":{},"approvalKeys":0,"record":{},"recordRevision":0}"#] {
             std::fs::write(home.join(FILE), damaged).unwrap();
             assert!(Kept::read(&home).is_err(), "{:?} reads as an error", String::from_utf8_lossy(damaged));
         }
-        let kept = Kept { locks: Locks { machines: vec![Default::default()] }, ..Kept::default() };
+        let kept = Kept {
+            locks: Locks {
+                machines: vec![Default::default()],
+            },
+            ..Kept::default()
+        };
         kept.write(&home).unwrap();
-        assert_eq!(Kept::read(&home).unwrap().locks, kept.locks, "what is written reads back");
+        assert_eq!(
+            Kept::read(&home).unwrap().locks,
+            kept.locks,
+            "what is written reads back"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -912,7 +1298,8 @@ mod tests {
     /// nothing taken and no lock; and the error suggests no deletion.
     #[test]
     fn a_kept_file_gone_is_an_error_never_a_fresh_start() {
-        let home = std::env::temp_dir().join(format!("gruntas-kept-{}-{}", std::process::id(), line!()));
+        let home =
+            std::env::temp_dir().join(format!("gruntas-kept-{}-{}", std::process::id(), line!()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         assert!(Kept::read(&home).is_ok(), "never kept: none yet");
@@ -920,7 +1307,13 @@ mod tests {
         assert!(home.join(WRITTEN).exists(), "the marker is written with it");
         std::fs::remove_file(home.join(FILE)).unwrap();
         let said = Kept::read(&home).unwrap_err();
-        assert!(said.contains("is gone") && said.contains("restore it") && !said.contains("remove") && !said.contains("delete"), "{said}");
+        assert!(
+            said.contains("is gone")
+                && said.contains("restore it")
+                && !said.contains("remove")
+                && !said.contains("delete"),
+            "{said}"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

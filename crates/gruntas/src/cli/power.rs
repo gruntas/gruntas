@@ -9,7 +9,11 @@
 const POWER_SUPPLY: &str = "/sys/class/power_supply";
 
 fn pmset() -> Option<String> {
-    let out = std::process::Command::new("pmset").args(["-g", "batt"]).stdin(std::process::Stdio::null()).output().ok()?;
+    let out = std::process::Command::new("pmset")
+        .args(["-g", "batt"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -56,11 +60,26 @@ pub(super) struct Supply {
 /// supply listed, or only devices' batteries).
 pub(super) fn linux_power(supplies: &[Supply]) -> Power {
     let own = |s: &&Supply| s.scope.as_deref() != Some("Device");
-    let batteries: Vec<&str> = supplies.iter().filter(own).filter(|s| s.kind == "Battery").filter_map(|s| s.status.as_deref()).collect();
-    let mains: Vec<bool> = supplies.iter().filter(own).filter(|s| s.kind == "Mains").filter_map(|s| s.online.as_deref()).map(|o| o == "1").collect();
+    let batteries: Vec<&str> = supplies
+        .iter()
+        .filter(own)
+        .filter(|s| s.kind == "Battery")
+        .filter_map(|s| s.status.as_deref())
+        .collect();
+    let mains: Vec<bool> = supplies
+        .iter()
+        .filter(own)
+        .filter(|s| s.kind == "Mains")
+        .filter_map(|s| s.online.as_deref())
+        .map(|o| o == "1")
+        .collect();
     if batteries.contains(&"Discharging") || (!mains.is_empty() && !mains.contains(&true)) {
         Power::Battery
-    } else if mains.contains(&true) || batteries.iter().any(|s| matches!(*s, "Charging" | "Full" | "Not charging")) {
+    } else if mains.contains(&true)
+        || batteries
+            .iter()
+            .any(|s| matches!(*s, "Charging" | "Full" | "Not charging"))
+    {
         Power::Ac
     } else {
         Power::Unknown
@@ -73,14 +92,23 @@ pub(crate) fn power() -> Power {
     if cfg!(target_os = "macos") {
         return pmset().map_or(Power::Unknown, |out| macos_power(&out));
     }
-    let read = |dir: &std::path::Path, file: &str| std::fs::read_to_string(dir.join(file)).ok().map(|s| s.trim().to_string());
+    let read = |dir: &std::path::Path, file: &str| {
+        std::fs::read_to_string(dir.join(file))
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
     let supplies: Vec<Supply> = std::fs::read_dir(POWER_SUPPLY)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| {
             let dir = e.path();
-            Supply { kind: read(&dir, "type").unwrap_or_default(), scope: read(&dir, "scope"), online: read(&dir, "online"), status: read(&dir, "status") }
+            Supply {
+                kind: read(&dir, "type").unwrap_or_default(),
+                scope: read(&dir, "scope"),
+                online: read(&dir, "online"),
+                status: read(&dir, "status"),
+            }
         })
         .collect();
     linux_power(&supplies)
@@ -115,11 +143,19 @@ mod tests {
     }
 
     fn mains(online: &str) -> Supply {
-        Supply { kind: "Mains".into(), online: Some(online.into()), ..Supply::default() }
+        Supply {
+            kind: "Mains".into(),
+            online: Some(online.into()),
+            ..Supply::default()
+        }
     }
 
     fn battery(status: &str) -> Supply {
-        Supply { kind: "Battery".into(), status: Some(status.into()), ..Supply::default() }
+        Supply {
+            kind: "Battery".into(),
+            status: Some(status.into()),
+            ..Supply::default()
+        }
     }
 
     /// R-SRV-8: the power-supply class as a laptop on and off mains, a
@@ -128,18 +164,50 @@ mod tests {
     fn r_srv_8_linux_reads_the_mains_and_the_machines_own_battery() {
         assert_eq!(linux_power(&[mains("1"), battery("Charging")]), Power::Ac);
         assert_eq!(linux_power(&[mains("1"), battery("Full")]), Power::Ac);
-        assert_eq!(linux_power(&[mains("0"), battery("Discharging")]), Power::Battery);
+        assert_eq!(
+            linux_power(&[mains("0"), battery("Discharging")]),
+            Power::Battery
+        );
         assert_eq!(linux_power(&[mains("0")]), Power::Battery, "AC offline");
         assert_eq!(linux_power(&[mains("1")]), Power::Ac, "AC online");
-        assert_eq!(linux_power(&[battery("Discharging")]), Power::Battery, "BAT discharging, no AC entry");
-        assert_eq!(linux_power(&[battery("Charging")]), Power::Ac, "BAT charging");
+        assert_eq!(
+            linux_power(&[battery("Discharging")]),
+            Power::Battery,
+            "BAT discharging, no AC entry"
+        );
+        assert_eq!(
+            linux_power(&[battery("Charging")]),
+            Power::Ac,
+            "BAT charging"
+        );
         assert_eq!(linux_power(&[battery("Unknown")]), Power::Unknown);
         assert_eq!(linux_power(&[]), Power::Unknown, "none");
         // Captured from a desktop with a wireless mouse and keyboard.
-        let device = |s: &str| Supply { kind: "Battery".into(), scope: Some("Device".into()), online: Some("1".into()), status: Some(s.into()) };
-        assert_eq!(linux_power(&[device("Discharging"), device("Discharging")]), Power::Unknown);
-        assert_eq!(linux_power(&[mains("1"), battery("Full"), device("Discharging")]), Power::Ac);
+        let device = |s: &str| Supply {
+            kind: "Battery".into(),
+            scope: Some("Device".into()),
+            online: Some("1".into()),
+            status: Some(s.into()),
+        };
+        assert_eq!(
+            linux_power(&[device("Discharging"), device("Discharging")]),
+            Power::Unknown
+        );
+        assert_eq!(
+            linux_power(&[mains("1"), battery("Full"), device("Discharging")]),
+            Power::Ac
+        );
         // A USB-C port's supply is not the mains.
-        assert_eq!(linux_power(&[Supply { kind: "USB".into(), online: Some("0".into()), ..Supply::default() }, mains("1")]), Power::Ac);
+        assert_eq!(
+            linux_power(&[
+                Supply {
+                    kind: "USB".into(),
+                    online: Some("0".into()),
+                    ..Supply::default()
+                },
+                mains("1")
+            ]),
+            Power::Ac
+        );
     }
 }

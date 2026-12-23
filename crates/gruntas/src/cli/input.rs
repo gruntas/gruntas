@@ -18,7 +18,7 @@
 use super::Ctx;
 use crate::output::errors;
 use crate::output::problem::{AnsweredBy, Problem, Question};
-use gruntas_api::{fail, Error};
+use gruntas_api::{Error, fail};
 
 /// What the select prompt's last line says.
 const PICK_HELP: &str = "Type to filter · ↑↓ to move · Enter to pick";
@@ -50,7 +50,16 @@ pub(crate) fn terminal(ctx: &Ctx) -> bool {
 /// The command as it was run, which a `needs_answer` fix repeats with the
 /// flag: `gruntas run claude`.
 fn command_line() -> String {
-    let words: Vec<String> = std::env::args().skip(1).map(|w| if w.contains(' ') { format!("\"{w}\"") } else { w }).collect();
+    let words: Vec<String> = std::env::args()
+        .skip(1)
+        .map(|w| {
+            if w.contains(' ') {
+                format!("\"{w}\"")
+            } else {
+                w
+            }
+        })
+        .collect();
     format!("gruntas {}", words.join(" ")).trim().to_string()
 }
 
@@ -66,14 +75,25 @@ fn answered(ctx: &Ctx, q: &Question, given: Option<String>) -> Result<Option<Str
         // terminal itself, which inquire reads (/dev/tty).
         let piped_words = ctx.io.err_tty && PIPED_WORDS.load(std::sync::atomic::Ordering::SeqCst);
         if !(ctx.io.stdin_tty && ctx.io.err_tty || piped_words) {
-            return Err(fail("confirmation_required", format!("{} needs a person at a terminal, so run it in one", q.message.trim_end_matches('?'))));
+            return Err(fail(
+                "confirmation_required",
+                format!(
+                    "{} needs a person at a terminal, so run it in one",
+                    q.message.trim_end_matches('?')
+                ),
+            ));
         }
         return Ok(None);
     }
     if let Some(g) = given {
         return Ok(Some(g));
     }
-    if let Some(v) = q.env.as_deref().map(|var| ctx.env(var)).filter(|v| !v.is_empty()) {
+    if let Some(v) = q
+        .env
+        .as_deref()
+        .map(|var| ctx.env(var))
+        .filter(|v| !v.is_empty())
+    {
         return Ok(Some(v));
     }
     if let Some(a) = test_answer(ctx) {
@@ -96,17 +116,27 @@ fn style(colour: bool) {
     static DONE: std::sync::Once = std::sync::Once::new();
     DONE.call_once(|| {
         let mut c = RenderConfig::empty();
-        let blue = |s: &'static str| if colour { Styled::new(s).with_fg(Color::LightBlue) } else { Styled::new(s) };
+        let blue = |s: &'static str| {
+            if colour {
+                Styled::new(s).with_fg(Color::LightBlue)
+            } else {
+                Styled::new(s)
+            }
+        };
         c.prompt_prefix = blue("?");
         c.answered_prompt_prefix = blue("?");
         c.highlighted_option_prefix = Styled::new(">");
         c.unhighlighted_option_prefix = Styled::new(" ");
         c.canceled_prompt_indicator = Styled::new("");
         if colour {
-            c.help_message = StyleSheet::new().with_attr(inquire::ui::Attributes::empty()).with_fg(Color::DarkGrey);
-            c.error_message = inquire::ui::ErrorMessageRenderConfig::empty().with_prefix(Styled::new("✗").with_fg(Color::LightRed));
+            c.help_message = StyleSheet::new()
+                .with_attr(inquire::ui::Attributes::empty())
+                .with_fg(Color::DarkGrey);
+            c.error_message = inquire::ui::ErrorMessageRenderConfig::empty()
+                .with_prefix(Styled::new("✗").with_fg(Color::LightRed));
         } else {
-            c.error_message = inquire::ui::ErrorMessageRenderConfig::empty().with_prefix(Styled::new("✗"));
+            c.error_message =
+                inquire::ui::ErrorMessageRenderConfig::empty().with_prefix(Styled::new("✗"));
         }
         inquire::set_global_render_config(c);
     });
@@ -116,9 +146,14 @@ fn style(colour: bool) {
 /// interrupt (exit 130). Either way nothing changed.
 fn left(e: inquire::InquireError) -> Error {
     match e {
-        inquire::InquireError::OperationInterrupted => Problem::new("input_interrupted", "Cancelled, nothing changed").into(),
+        inquire::InquireError::OperationInterrupted => {
+            Problem::new("input_interrupted", "Cancelled, nothing changed").into()
+        }
         inquire::InquireError::OperationCanceled => errors::cancelled(),
-        other => fail("input_failed", format!("the terminal could not be read: {other}")),
+        other => fail(
+            "input_failed",
+            format!("the terminal could not be read: {other}"),
+        ),
     }
 }
 
@@ -141,7 +176,9 @@ fn discard_typed_ahead() -> Result<(), Error> {
     if crossterm::terminal::enable_raw_mode().is_ok() {
         while crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false) {
             if let Ok(crossterm::event::Event::Key(k)) = crossterm::event::read() {
-                interrupted |= k.code == crossterm::event::KeyCode::Char('c') && k.modifiers.contains(crossterm::event::KeyModifiers::CONTROL);
+                interrupted |= k.code == crossterm::event::KeyCode::Char('c')
+                    && k.modifiers
+                        .contains(crossterm::event::KeyModifiers::CONTROL);
             }
         }
         let _ = crossterm::terminal::disable_raw_mode();
@@ -160,7 +197,9 @@ fn flush_terminal() {
     {
         use std::io::IsTerminal as _;
         use std::os::fd::AsRawFd as _;
-        let tty = (!std::io::stdin().is_terminal()).then(|| std::fs::File::open("/dev/tty").ok()).flatten();
+        let tty = (!std::io::stdin().is_terminal())
+            .then(|| std::fs::File::open("/dev/tty").ok())
+            .flatten();
         let fd = tty.as_ref().map_or(0, |f| f.as_raw_fd());
         // SAFETY: tcflush only discards pending input on a terminal fd this
         // process holds open.
@@ -173,14 +212,19 @@ fn flush_terminal() {
 /// Set by `chain::need_person` when it lets a person through with the
 /// kit's words piped in: the questions that follow are asked at the
 /// terminal itself.
-pub(crate) static PIPED_WORDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static PIPED_WORDS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Text (D3): `? Name this machine [elvinas-mbp]:`, Enter alone takes the
 /// default. A secret question is not echoed. `given` is the flag's value.
 pub(crate) fn text(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Result<String, Error> {
     super::journey::record(super::journey::Event::Question(&q.message));
     if let Some(a) = answered(ctx, q, given)? {
-        return Ok(if a.is_empty() { q.default.clone().unwrap_or_default() } else { a });
+        return Ok(if a.is_empty() {
+            q.default.clone().unwrap_or_default()
+        } else {
+            a
+        });
     }
     ask_text(colour(ctx), q)
 }
@@ -194,19 +238,32 @@ fn ask_text(colour: bool, q: &Question) -> Result<String, Error> {
         _ => format!("{}:", q.message.trim_end_matches(':')),
     };
     let typed = if q.secret {
-        inquire::Password::new(&message).without_confirmation().with_display_mode(inquire::PasswordDisplayMode::Hidden).prompt()
+        inquire::Password::new(&message)
+            .without_confirmation()
+            .with_display_mode(inquire::PasswordDisplayMode::Hidden)
+            .prompt()
     } else {
         inquire::Text::new(&message).prompt()
     }
     .map_err(left)?;
-    Ok(if typed.trim().is_empty() { q.default.clone().unwrap_or_default() } else { typed })
+    Ok(if typed.trim().is_empty() {
+        q.default.clone().unwrap_or_default()
+    } else {
+        typed
+    })
 }
 
 /// A yes/no only the person answers (D4's exception: it changes who can
 /// read their sessions or answers in their name), no by default: what
 /// follows `chain::need_person`.
 pub(crate) fn person_yes(ctx: &mut Ctx, id: &str, message: &str) -> Result<bool, Error> {
-    confirm(ctx, &Question::yes_no(id, message.trim_end_matches(" [y/N]")).default("n").person_only(), None)
+    confirm(
+        ctx,
+        &Question::yes_no(id, message.trim_end_matches(" [y/N]"))
+            .default("n")
+            .person_only(),
+        None,
+    )
 }
 
 /// Read as a yes or a no: `y`, `yes`, `n`, `no`, any case. Typed at the
@@ -235,8 +292,16 @@ fn yes_no(s: &str) -> Option<bool> {
 pub(crate) fn confirm(ctx: &mut Ctx, q: &Question, given: Option<bool>) -> Result<bool, Error> {
     super::journey::record(super::journey::Event::Question(&q.message));
     let default = q.default.as_deref().and_then(yes_no);
-    if let Some(a) = answered(ctx, q, given.map(|b| if b { "y".into() } else { "n".into() }))? {
-        let read = if q.answered_by == AnsweredBy::Person { typed_yes_no(&a) } else { yes_no(&a) };
+    if let Some(a) = answered(
+        ctx,
+        q,
+        given.map(|b| if b { "y".into() } else { "n".into() }),
+    )? {
+        let read = if q.answered_by == AnsweredBy::Person {
+            typed_yes_no(&a)
+        } else {
+            yes_no(&a)
+        };
         return match (read, default) {
             (Some(b), _) => Ok(b),
             (None, Some(d)) if a.trim().is_empty() => Ok(d),
@@ -255,20 +320,23 @@ fn ask_yes_no(colour: bool, message: &str, default: Option<bool>) -> Result<bool
         Some(false) => "[y/N]",
         None => "[y/n]",
     };
-    let validator = move |s: &str| -> Result<inquire::validator::Validation, inquire::CustomUserError> {
-        use inquire::validator::Validation;
-        Ok(match (typed_yes_no(s), default, s.trim().is_empty()) {
-            (Some(_), ..) | (None, Some(_), true) => Validation::Valid,
-            (None, None, true) => Validation::Invalid("No default: type y or n".into()),
-            _ => Validation::Invalid("Type y or n".into()),
-        })
-    };
+    let validator =
+        move |s: &str| -> Result<inquire::validator::Validation, inquire::CustomUserError> {
+            use inquire::validator::Validation;
+            Ok(match (typed_yes_no(s), default, s.trim().is_empty()) {
+                (Some(_), ..) | (None, Some(_), true) => Validation::Valid,
+                (None, None, true) => Validation::Invalid("No default: type y or n".into()),
+                _ => Validation::Invalid("Type y or n".into()),
+            })
+        };
     let asked = format!("{message} {hint}");
-    let typed = inquire::Text::new(&asked).with_validator(validator).with_formatter(&|s| match typed_yes_no(s) {
-        Some(true) => "yes".into(),
-        Some(false) => "no".into(),
-        None => String::new(),
-    });
+    let typed = inquire::Text::new(&asked)
+        .with_validator(validator)
+        .with_formatter(&|s| match typed_yes_no(s) {
+            Some(true) => "yes".into(),
+            Some(false) => "no".into(),
+            None => String::new(),
+        });
     let typed = typed.prompt().map_err(left)?;
     Ok(typed_yes_no(&typed).or(default).unwrap_or(false))
 }
@@ -281,14 +349,29 @@ pub(crate) fn select(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Resu
         return Ok(0);
     }
     if q.choices.is_empty() {
-        return Err(fail("nothing_to_pick", format!("{} There is nothing to pick from.", q.message)));
+        return Err(fail(
+            "nothing_to_pick",
+            format!("{} There is nothing to pick from.", q.message),
+        ));
     }
     super::journey::record(super::journey::Event::Question(&q.message));
     if let Some(a) = answered(ctx, q, given)? {
         let a = a.trim();
-        let by_number = a.parse::<usize>().ok().filter(|n| (1..=q.choices.len()).contains(n)).map(|n| n - 1);
-        let named = q.choices.iter().position(|c| c == a || c.split_whitespace().next() == Some(a));
-        return by_number.or(named).ok_or_else(|| fail("bad_answer", format!("{a:?} is not one of: {}", q.choices.join(", "))));
+        let by_number = a
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=q.choices.len()).contains(n))
+            .map(|n| n - 1);
+        let named = q
+            .choices
+            .iter()
+            .position(|c| c == a || c.split_whitespace().next() == Some(a));
+        return by_number.or(named).ok_or_else(|| {
+            fail(
+                "bad_answer",
+                format!("{a:?} is not one of: {}", q.choices.join(", ")),
+            )
+        });
     }
     ask_select(colour(ctx), q)
 }
@@ -297,8 +380,16 @@ pub(crate) fn select(ctx: &mut Ctx, q: &Question, given: Option<String>) -> Resu
 fn ask_select(colour: bool, q: &Question) -> Result<usize, Error> {
     style(colour);
     discard_typed_ahead()?;
-    let start = q.default.as_ref().and_then(|d| q.choices.iter().position(|c| c == d)).unwrap_or(0);
-    let picked = inquire::Select::new(&q.message, q.choices.clone()).with_help_message(PICK_HELP).with_starting_cursor(start).raw_prompt().map_err(left)?;
+    let start = q
+        .default
+        .as_ref()
+        .and_then(|d| q.choices.iter().position(|c| c == d))
+        .unwrap_or(0);
+    let picked = inquire::Select::new(&q.message, q.choices.clone())
+        .with_help_message(PICK_HELP)
+        .with_starting_cursor(start)
+        .raw_prompt()
+        .map_err(left)?;
     Ok(picked.index)
 }
 
@@ -310,7 +401,9 @@ fn colour(ctx: &Ctx) -> bool {
 /// Whether stderr gets colour, for a caller with no `Ctx`.
 fn colour_here() -> bool {
     use std::io::IsTerminal as _;
-    crate::output::colour_for(std::io::stderr().is_terminal(), &|k| std::env::var(k).unwrap_or_default())
+    crate::output::colour_for(std::io::stderr().is_terminal(), &|k| {
+        std::env::var(k).unwrap_or_default()
+    })
 }
 
 /// The inputs for a caller that has already made sure a person is at the
@@ -347,7 +440,13 @@ pub(crate) mod here {
 pub(crate) fn piped(max: usize, whole: bool) -> Result<gruntas_client::Zeroizing<String>, Error> {
     use std::io::{BufRead as _, Read as _};
     let mut raw = gruntas_client::Zeroizing::new(String::with_capacity(max + 1));
-    let read = if whole { std::io::stdin().take(max as u64 + 1).read_to_string(&mut raw) } else { std::io::stdin().lock().take(max as u64).read_line(&mut raw) };
+    let read = if whole {
+        std::io::stdin()
+            .take(max as u64 + 1)
+            .read_to_string(&mut raw)
+    } else {
+        std::io::stdin().lock().take(max as u64).read_line(&mut raw)
+    };
     read.map_err(|e| fail("stdin_unreadable", format!("stdin could not be read: {e}")))?;
     Ok(raw)
 }
@@ -365,17 +464,65 @@ pub(crate) fn try_one(ctx: &mut Ctx, kind: &str, given: Option<String>) -> Resul
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     let answer = match kind {
-        "text" => text(ctx, &Question::text("name", "Name this machine").default("elvinas-mbp").flag("--name").env("GRUNTAS_TEST_NAME"), given)?,
-        "secret" => text(ctx, &Question::text("token", "Token").secret().flag("--token"), given)?,
-        "yes" => confirm(ctx, &Question::yes_no("start", "Start the gruntas server here?").safe_default("n").flag("--yes"), flag)?.to_string(),
-        "no" => confirm(ctx, &Question::yes_no("start", "Start the gruntas server here?").default("n").flag("--yes"), flag)?.to_string(),
-        "destructive" => confirm(ctx, &Question::yes_no("remove", "Remove elvinas-mbp and rotate your key?").flag("--yes"), flag)?.to_string(),
+        "text" => text(
+            ctx,
+            &Question::text("name", "Name this machine")
+                .default("elvinas-mbp")
+                .flag("--name")
+                .env("GRUNTAS_TEST_NAME"),
+            given,
+        )?,
+        "secret" => text(
+            ctx,
+            &Question::text("token", "Token").secret().flag("--token"),
+            given,
+        )?,
+        "yes" => confirm(
+            ctx,
+            &Question::yes_no("start", "Start the gruntas server here?")
+                .safe_default("n")
+                .flag("--yes"),
+            flag,
+        )?
+        .to_string(),
+        "no" => confirm(
+            ctx,
+            &Question::yes_no("start", "Start the gruntas server here?")
+                .default("n")
+                .flag("--yes"),
+            flag,
+        )?
+        .to_string(),
+        "destructive" => confirm(
+            ctx,
+            &Question::yes_no("remove", "Remove elvinas-mbp and rotate your key?").flag("--yes"),
+            flag,
+        )?
+        .to_string(),
         "pick" => {
-            let q = Question::select("account", "Which account should this run on?", ["claude:herder", "claude:herder-2", "claude:trip1"]).default("claude:herder").flag("--account");
+            let q = Question::select(
+                "account",
+                "Which account should this run on?",
+                ["claude:herder", "claude:herder-2", "claude:trip1"],
+            )
+            .default("claude:herder")
+            .flag("--account");
             q.choices[select(ctx, &q, given)?].clone()
         }
-        "person" => confirm(ctx, &Question::yes_no("kit", "Saved the 12 words?").default("n").person_only(), flag)?.to_string(),
-        _ => return Err(fail("bad_argument", "text, secret, yes, no, destructive, pick or person")),
+        "person" => confirm(
+            ctx,
+            &Question::yes_no("kit", "Saved the 12 words?")
+                .default("n")
+                .person_only(),
+            flag,
+        )?
+        .to_string(),
+        _ => {
+            return Err(fail(
+                "bad_argument",
+                "text, secret, yes, no, destructive, pick or person",
+            ));
+        }
     };
     let _ = writeln!(ctx.io.stdout, "answer: {answer}");
     Ok(())
@@ -387,7 +534,14 @@ mod tests {
 
     #[test]
     fn r_cli_3_yes_and_no_are_read_in_any_case() {
-        for (s, b) in [("y", Some(true)), ("YES", Some(true)), (" n ", Some(false)), ("No", Some(false)), ("", None), ("maybe", None)] {
+        for (s, b) in [
+            ("y", Some(true)),
+            ("YES", Some(true)),
+            (" n ", Some(false)),
+            ("No", Some(false)),
+            ("", None),
+            ("maybe", None),
+        ] {
             assert_eq!(yes_no(s), b, "{s:?}");
             assert_eq!(typed_yes_no(s), b, "{s:?}");
         }

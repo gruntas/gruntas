@@ -10,18 +10,28 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const CRATES: [&str; 5] = ["gruntas", "gruntas-harness", "gruntas-api", "gruntas-core", "gruntas-client"];
+const CRATES: [&str; 5] = [
+    "gruntas",
+    "gruntas-harness",
+    "gruntas-api",
+    "gruntas-core",
+    "gruntas-client",
+];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
 fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ratchet").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/ratchet")
+        .join(name)
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries {
         let p = e.unwrap().path();
         if p.is_dir() {
@@ -33,7 +43,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn starts(s: &[char], i: usize, word: &str) -> bool {
-    s[i..].iter().take(word.chars().count()).copied().eq(word.chars())
+    s[i..]
+        .iter()
+        .take(word.chars().count())
+        .copied()
+        .eq(word.chars())
 }
 
 /// The end of a comment that starts at `i`, if one does: `//` to the end
@@ -83,12 +97,17 @@ fn raw_string(s: &[char], i: usize) -> Option<(String, usize)> {
     if s.get(j) != Some(&'"') {
         return None;
     }
-    let close: String = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
+    let close: String = std::iter::once('"')
+        .chain(std::iter::repeat_n('#', hashes))
+        .collect();
     let mut k = j + 1;
     while k < s.len() && !starts(s, k, &close) {
         k += 1;
     }
-    Some((s[j + 1..k.min(s.len())].iter().collect(), k + close.chars().count()))
+    Some((
+        s[j + 1..k.min(s.len())].iter().collect(),
+        k + close.chars().count(),
+    ))
 }
 
 /// A quoted string at `i`: its body, escapes as written, and its end.
@@ -162,7 +181,10 @@ pub fn literals(src: &str) -> Vec<String> {
             i = end;
             continue;
         }
-        if ["#[cfg(test)]", "#[cfg(all(test", "#[test]"].iter().any(|w| starts(&s, i, w)) {
+        if ["#[cfg(test)]", "#[cfg(all(test", "#[test]"]
+            .iter()
+            .any(|w| starts(&s, i, w))
+        {
             tests.pending = !tests.inside();
             i += 2;
             continue;
@@ -199,11 +221,21 @@ fn counts() -> BTreeMap<String, usize> {
     }
     let mut out = BTreeMap::new();
     for f in files {
-        let rel = f.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/");
-        if allowed.iter().any(|a| rel == *a || rel.starts_with(&format!("{a}/"))) {
+        let rel = f
+            .strip_prefix(root())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if allowed
+            .iter()
+            .any(|a| rel == *a || rel.starts_with(&format!("{a}/")))
+        {
             continue;
         }
-        let n = literals(&std::fs::read_to_string(&f).unwrap()).iter().filter(|l| carries(l)).count();
+        let n = literals(&std::fs::read_to_string(&f).unwrap())
+            .iter()
+            .filter(|l| carries(l))
+            .count();
         if n > 0 {
             out.insert(rel, n);
         }
@@ -224,16 +256,32 @@ fn allowed() -> Vec<String> {
 /// allowlist.
 #[test]
 fn r_cli_13_the_string_ratchet_is_at_zero() {
-    let failed: Vec<String> = counts().iter().map(|(f, n)| format!("{f}: {n} strings with an em dash or a backtick: say it without them")).collect();
-    assert!(failed.is_empty(), "the string ratchet:\n{}", failed.join("\n"));
+    let failed: Vec<String> = counts()
+        .iter()
+        .map(|(f, n)| {
+            format!("{f}: {n} strings with an em dash or a backtick: say it without them")
+        })
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "the string ratchet:\n{}",
+        failed.join("\n")
+    );
 }
 
 /// Every allowlist entry says why, after a `#`.
 #[test]
 fn r_cli_13_every_allowed_path_says_why() {
     let text = std::fs::read_to_string(fixture("allow.txt")).unwrap();
-    for l in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
-        assert!(l.split_once('#').is_some_and(|(_, why)| !why.trim().is_empty()), "{l} is allowlisted without a reason after a #");
+    for l in text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
+        assert!(
+            l.split_once('#')
+                .is_some_and(|(_, why)| !why.trim().is_empty()),
+            "{l} is allowlisted without a reason after a #"
+        );
     }
 }
 
@@ -241,7 +289,10 @@ fn r_cli_13_every_allowed_path_says_why() {
 #[test]
 fn r_cli_13_every_allowed_path_exists() {
     for a in allowed() {
-        assert!(root().join(&a).exists(), "{a} is allowlisted and not in crates/");
+        assert!(
+            root().join(&a).exists(),
+            "{a} is allowlisted and not in crates/"
+        );
     }
 }
 
@@ -260,5 +311,8 @@ fn r_cli_13_the_scanner_reads_literals_outside_tests_and_comments() {
     "##;
     let lits = literals(src);
     let said: Vec<&String> = lits.iter().filter(|l| carries(l)).collect();
-    assert_eq!(said, ["one — two", "raw `x`", "esc \\\" `q`", "after — tests"]);
+    assert_eq!(
+        said,
+        ["one — two", "raw `x`", "esc \\\" `q`", "after — tests"]
+    );
 }

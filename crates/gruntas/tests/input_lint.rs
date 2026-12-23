@@ -8,7 +8,14 @@
 use std::path::{Path, PathBuf};
 
 /// What reads the keyboard or piped input.
-const READS: [&str; 6] = ["inquire::", ".read_line(", "event::read", "libc::read(0", "stdin().take(", "stdin().lock().take("];
+const READS: [&str; 6] = [
+    "inquire::",
+    ".read_line(",
+    "event::read",
+    "libc::read(0",
+    "stdin().take(",
+    "stdin().lock().take(",
+];
 
 /// `(file under src/, ticket)`: not moved yet.
 const MOVING: &[(&str, &str)] = &[];
@@ -42,7 +49,11 @@ fn readers() -> Vec<(String, usize, String)> {
     walk(&src(), &mut files);
     let mut out = Vec::new();
     for f in files {
-        let rel = f.strip_prefix(src()).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = f
+            .strip_prefix(src())
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         if rel == "cli/input.rs" {
             continue;
         }
@@ -60,10 +71,21 @@ fn readers() -> Vec<(String, usize, String)> {
 #[test]
 fn r_cli_3_the_keyboard_is_read_only_in_the_input_module() {
     let found = readers();
-    let stray: Vec<String> = found.iter().filter(|(f, ..)| !MOVING.iter().any(|(m, _)| m == f)).map(|(f, n, l)| format!("{f}:{n}: {l}")).collect();
-    assert!(stray.is_empty(), "read the keyboard through cli/input.rs (text, confirm, select, piped):\n{}", stray.join("\n"));
+    let stray: Vec<String> = found
+        .iter()
+        .filter(|(f, ..)| !MOVING.iter().any(|(m, _)| m == f))
+        .map(|(f, n, l)| format!("{f}:{n}: {l}"))
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "read the keyboard through cli/input.rs (text, confirm, select, piped):\n{}",
+        stray.join("\n")
+    );
     for (file, ticket) in MOVING {
-        assert!(found.iter().any(|(f, ..)| f == file), "{file} no longer reads the keyboard: take it off MOVING ({ticket})");
+        assert!(
+            found.iter().any(|(f, ..)| f == file),
+            "{file} no longer reads the keyboard: take it off MOVING ({ticket})"
+        );
     }
 }
 

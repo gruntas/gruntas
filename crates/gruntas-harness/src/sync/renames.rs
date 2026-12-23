@@ -38,8 +38,13 @@ use super::machine_names::{self as kept, Me};
 use super::shared_lists::Shared;
 use crate::daemon::lists::{Claim, Store};
 use crate::steer::{self, Setting};
-use gruntas_client::lists::{Choice, Decision, DecisionState, ListState, NewDecision, Refusal, Resolution};
-use gruntas_client::machine_names::{handle, Applied, Change, Changed, ChangedBy, Entry, Machine, NameRefusal, Names, NamesError, ResolveError, Retired};
+use gruntas_client::lists::{
+    Choice, Decision, DecisionState, ListState, NewDecision, Refusal, Resolution,
+};
+use gruntas_client::machine_names::{
+    Applied, Change, Changed, ChangedBy, Entry, Machine, NameRefusal, Names, NamesError,
+    ResolveError, Retired, handle,
+};
 use gruntas_client::protocol::{Attendance, Origin, OriginKind};
 use gruntas_client::ring::{Class, Item};
 use jiff::Timestamp;
@@ -71,18 +76,29 @@ pub fn setting(sessions: &Path) -> Setting {
 /// (D10); else why not, naming the setting and how a person changes it. A
 /// person's always does.
 pub fn judge(setting: Setting, origin: &Origin, sessions: &Path) -> Result<(), String> {
-    let refuse = |who: &str| Err(format!("{who} may not change your machines' names without asking you. This machine's rename setting is {}. To change it, run this in a terminal:\n  gruntas config set rename <{}>", setting.name(), Setting::NAMES.join("|")));
+    let refuse = |who: &str| {
+        Err(format!(
+            "{who} may not change your machines' names without asking you. This machine's rename setting is {}. To change it, run this in a terminal:\n  gruntas config set rename <{}>",
+            setting.name(),
+            Setting::NAMES.join("|")
+        ))
+    };
     if origin.kind != OriginKind::Agent || setting == Setting::Any {
         return Ok(());
     }
-    let Some(from) = origin.session_id.as_deref() else { return refuse("an agent with no session of its own") };
+    let Some(from) = origin.session_id.as_deref() else {
+        return refuse("an agent with no session of its own");
+    };
     if started_by_person(sessions, from) {
         return Ok(());
     }
-    let unattended = origin.attendance == Some(Attendance::Unattended) || steer::unattended_here(sessions, from);
+    let unattended =
+        origin.attendance == Some(Attendance::Unattended) || steer::unattended_here(sessions, from);
     match setting {
         Setting::Attended if !unattended => Ok(()),
-        Setting::Attended => refuse(&format!("session {from}, which runs unattended and which you did not start,")),
+        Setting::Attended => refuse(&format!(
+            "session {from}, which runs unattended and which you did not start,"
+        )),
         _ => refuse(&format!("session {from}, which you did not start,")),
     }
 }
@@ -90,15 +106,21 @@ pub fn judge(setting: Setting, origin: &Origin, sessions: &Path) -> Result<(), S
 /// Whether the person started `session`: its start record here names no
 /// session that started it, nor one it is a subagent of.
 fn started_by_person(sessions: &Path, session: &str) -> bool {
-    steer::start_of(sessions, session).is_some_and(|s| s.parent.is_none() && s.subagent_of.is_none())
+    steer::start_of(sessions, session)
+        .is_some_and(|s| s.parent.is_none() && s.subagent_of.is_none())
 }
 
 /// Who `origin` is, as the record keeps it: the person at this device, or
 /// a session on it.
 pub fn changed_by(device: &str, origin: &Origin) -> ChangedBy {
     match (origin.kind, &origin.session_id) {
-        (OriginKind::Agent, session) => ChangedBy::Session { device: device.into(), session: session.clone().unwrap_or_default() },
-        _ => ChangedBy::Person { device: device.into() },
+        (OriginKind::Agent, session) => ChangedBy::Session {
+            device: device.into(),
+            session: session.clone().unwrap_or_default(),
+        },
+        _ => ChangedBy::Person {
+            device: device.into(),
+        },
     }
 }
 
@@ -117,7 +139,9 @@ impl Outcome {
     pub fn message(&self) -> String {
         match self {
             Outcome::Applied(a) => a.message(),
-            Outcome::Asked { decision, what } => format!("This machine's rename setting holds the change for the person: decision {decision} asks them to allow it to {what}. Nothing changes until they answer it."),
+            Outcome::Asked { decision, what } => format!(
+                "This machine's rename setting holds the change for the person: decision {decision} asks them to allow it to {what}. Nothing changes until they answer it."
+            ),
         }
     }
 }
@@ -155,8 +179,13 @@ impl fmt::Display for RenameError {
         match self {
             RenameError::Resolve(e) => e.fmt(f),
             RenameError::Names(e) => e.fmt(f),
-            RenameError::NotPermitted(why) => write!(f, "{why}; or run it at a terminal, or from a session gruntas knows, which asks you"),
-            RenameError::Lists(why) => write!(f, "the decision asking you could not be opened: {why}"),
+            RenameError::NotPermitted(why) => write!(
+                f,
+                "{why}; or run it at a terminal, or from a session gruntas knows, which asks you"
+            ),
+            RenameError::Lists(why) => {
+                write!(f, "the decision asking you could not be opened: {why}")
+            }
         }
     }
 }
@@ -191,13 +220,20 @@ pub struct Asking<'a> {
 /// `change` to the machine `reference` names (D8), asked for from `a`:
 /// made and rung when the rename setting lets it (D10, D11), else asked of
 /// the person as a decision, nothing changed until they answer.
-pub fn change(a: &Asking<'_>, reference: &str, change: &Change, now: Timestamp) -> Result<Outcome, RenameError> {
+pub fn change(
+    a: &Asking<'_>,
+    reference: &str,
+    change: &Change,
+    now: Timestamp,
+) -> Result<Outcome, RenameError> {
     let current = kept::refresh(a.me);
     if let Some(e @ NamesError::Refused(_)) = current.refused {
         return Err(e.into());
     }
     let names = current.names();
-    let (machine, _) = names.resolve(reference, a.machines, now).map_err(RenameError::Resolve)?;
+    let (machine, _) = names
+        .resolve(reference, a.machines, now)
+        .map_err(RenameError::Resolve)?;
     let by = changed_by(&a.me.device.to_string(), a.origin);
     match judge(setting(a.sessions), a.origin, a.sessions) {
         Ok(()) => {
@@ -208,16 +244,25 @@ pub fn change(a: &Asking<'_>, reference: &str, change: &Change, now: Timestamp) 
             Ok(Outcome::Applied(Box::new(applied)))
         }
         Err(why) => {
-            let Some(session) = a.origin.session_id.as_deref().filter(|s| !s.is_empty()) else { return Err(RenameError::NotPermitted(why)) };
+            let Some(session) = a.origin.session_id.as_deref().filter(|s| !s.is_empty()) else {
+                return Err(RenameError::NotPermitted(why));
+            };
             // Checked now, so the person is never asked for a change that
             // can't be made.
-            let preview = names.clone().apply(&machine.device, change, &by, now, a.machines)?;
+            let preview = names
+                .clone()
+                .apply(&machine.device, change, &by, now, a.machines)?;
             // One that changes nothing writes nothing, and asks nothing.
             if preview.unchanged {
                 return Ok(Outcome::Applied(Box::new(preview)));
             }
             let what = proposal(&preview);
-            let pending = Pending { device: machine.device.clone(), change: change.clone(), by, machines: a.machines.iter().map(Kept::of).collect() };
+            let pending = Pending {
+                device: machine.device.clone(),
+                change: change.clone(),
+                by,
+                machines: a.machines.iter().map(Kept::of).collect(),
+            };
             let decision = ask(a, session, &what, &why, &pending, now)?;
             Ok(Outcome::Asked { decision, what })
         }
@@ -229,10 +274,30 @@ fn proposal(p: &Applied) -> String {
     let (b, a) = (&p.before, &p.after);
     match &p.change {
         Change::Rename { .. } => format!("rename {} to \"{}\" ({})", b.name, a.name, a.typed()),
-        Change::Clear => format!("clear {}'s name, so it shows as {} ({})", b.name, a.name, a.typed()),
-        Change::Undo => format!("undo the last change to {}'s names, so it shows as \"{}\" ({})", b.name, a.name, a.typed()),
-        Change::AliasAdd { alias } => format!("let {} ({}) also answer to \"{}\"", a.name, a.typed(), handle(alias)),
-        Change::AliasRemove { alias } => format!("stop {} ({}) answering to \"{}\"", a.name, a.typed(), handle(alias)),
+        Change::Clear => format!(
+            "clear {}'s name, so it shows as {} ({})",
+            b.name,
+            a.name,
+            a.typed()
+        ),
+        Change::Undo => format!(
+            "undo the last change to {}'s names, so it shows as \"{}\" ({})",
+            b.name,
+            a.name,
+            a.typed()
+        ),
+        Change::AliasAdd { alias } => format!(
+            "let {} ({}) also answer to \"{}\"",
+            a.name,
+            a.typed(),
+            handle(alias)
+        ),
+        Change::AliasRemove { alias } => format!(
+            "stop {} ({}) answering to \"{}\"",
+            a.name,
+            a.typed(),
+            handle(alias)
+        ),
     }
 }
 
@@ -248,11 +313,19 @@ struct Kept {
 
 impl Kept {
     fn of(m: &Machine) -> Kept {
-        Kept { device: m.device.clone(), chain_name: m.chain_name.clone(), tailscale: m.tailscale.clone() }
+        Kept {
+            device: m.device.clone(),
+            chain_name: m.chain_name.clone(),
+            tailscale: m.tailscale.clone(),
+        }
     }
 
     fn machine(&self) -> Machine {
-        Machine { device: self.device.clone(), chain_name: self.chain_name.clone(), tailscale: self.tailscale.clone() }
+        Machine {
+            device: self.device.clone(),
+            chain_name: self.chain_name.clone(),
+            tailscale: self.tailscale.clone(),
+        }
     }
 }
 
@@ -268,20 +341,38 @@ struct Pending {
 }
 
 fn pending_path(dir: &Path, decision: &str) -> Option<PathBuf> {
-    gruntas_client::host_command::session_id_shaped(decision).then(|| dir.join(PENDING).join(format!("{decision}.json")))
+    gruntas_client::host_command::session_id_shaped(decision)
+        .then(|| dir.join(PENDING).join(format!("{decision}.json")))
 }
 
 /// The decision asking the person to allow `what`, opened by `session` on
 /// its own list (`LIST_PREFIX`), with the change kept beside it first, so
 /// an answer never finds none: its id.
-fn ask(a: &Asking<'_>, session: &str, what: &str, why: &str, pending: &Pending, now: Timestamp) -> Result<String, RenameError> {
+fn ask(
+    a: &Asking<'_>,
+    session: &str,
+    what: &str,
+    why: &str,
+    pending: &Pending,
+    now: Timestamp,
+) -> Result<String, RenameError> {
     let id = gruntas_store::new_id();
-    let path = pending_path(a.dir, &id).ok_or_else(|| RenameError::Lists("a decision id that is not one".into()))?;
+    let path = pending_path(a.dir, &id)
+        .ok_or_else(|| RenameError::Lists("a decision id that is not one".into()))?;
     let failed = |e: std::io::Error| RenameError::Lists(e.to_string());
     std::fs::create_dir_all(path.parent().expect("in the directory")).map_err(failed)?;
-    crate::daemon::registry::write_private_synced(path.parent().expect("in the directory"), &format!("{id}.json"), &serde_json::to_vec(pending).expect("a pending change encodes")).map_err(failed)?;
+    crate::daemon::registry::write_private_synced(
+        path.parent().expect("in the directory"),
+        &format!("{id}.json"),
+        &serde_json::to_vec(pending).expect("a pending change encodes"),
+    )
+    .map_err(failed)?;
     let who = pending.by.to_string();
-    let question = format!("{}{} asks to {what}. Allow it?", who[..1].to_uppercase(), &who[1..]);
+    let question = format!(
+        "{}{} asks to {what}. Allow it?",
+        who[..1].to_uppercase(),
+        &who[1..]
+    );
     // Outside any project, so it never leaves this machine (projects D6):
     // not in a shared project's store, where teammates would read it, and
     // answered where the change waits.
@@ -289,10 +380,29 @@ fn ask(a: &Asking<'_>, session: &str, what: &str, why: &str, pending: &Pending, 
     let key = format!("{LIST_PREFIX}{session}");
     let opened = super::shared_lists::update(a.dir, now, None, None, |s, _| {
         if s.list(&project, &key).is_none_or(|l| l.state.is_finished()) {
-            s.put(&project, &key, Claim { title: "Machine names".into(), reference: None, tasks: Vec::new(), holder: session.into(), started_by: None }, now)?;
+            s.put(
+                &project,
+                &key,
+                Claim {
+                    title: "Machine names".into(),
+                    reference: None,
+                    tasks: Vec::new(),
+                    holder: session.into(),
+                    started_by: None,
+                },
+                now,
+            )?;
         }
-        let new = NewDecision { key: format!("{KIND}:{id}"), kind: Some(KIND.into()), question: question.clone(), context: Some(why.to_string()), options: vec![YES.into(), NO.into()], ..NewDecision::default() };
-        s.ask(&project, &key, new, session, now, || id.clone()).map(|d| d.id.clone())
+        let new = NewDecision {
+            key: format!("{KIND}:{id}"),
+            kind: Some(KIND.into()),
+            question: question.clone(),
+            context: Some(why.to_string()),
+            options: vec![YES.into(), NO.into()],
+            ..NewDecision::default()
+        };
+        s.ask(&project, &key, new, session, now, || id.clone())
+            .map(|d| d.id.clone())
     });
     match opened {
         Ok(Ok(d)) => Ok(d),
@@ -317,10 +427,20 @@ pub fn answered(dir: &Path, sessions: &Path, d: &Decision, now: Timestamp) -> bo
     }
     let shared = super::shared_lists::installed();
     let home = sessions.parent().unwrap_or(sessions);
-    let registry = shared.as_ref().map(|s| super::records::Registry(&s.keys().api));
+    let registry = shared
+        .as_ref()
+        .map(|s| super::records::Registry(&s.keys().api));
     let me = shared.as_ref().zip(registry.as_ref()).map(|(s, store)| {
         let k = s.keys();
-        Me { store, user: s.person(), chain: &k.chain, keys: &k.keys, device: k.device, signing: &k.signing, home }
+        Me {
+            store,
+            user: s.person(),
+            chain: &k.chain,
+            keys: &k.keys,
+            device: k.device,
+            signing: &k.signing,
+            home,
+        }
     });
     apply(dir, d, me.as_ref(), shared.as_deref(), now)
 }
@@ -330,19 +450,42 @@ pub fn answered(dir: &Path, sessions: &Path, d: &Decision, now: Timestamp) -> bo
 /// yes the change is made and rung, and `d` closed applied (withdrawn when
 /// it could not be made, said in the daemon's log); on a no, closed applied
 /// with nothing changed. Whether `d` asked for a change kept here.
-pub fn apply(dir: &Path, d: &Decision, me: Option<&Me<'_>>, shared: Option<&Shared>, now: Timestamp) -> bool {
-    let Some(path) = pending_path(dir, &d.id) else { return false };
-    let Some(p) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Pending>(&b).ok()) else { return false };
-    let Some(a) = d.answer.as_ref().filter(|_| d.state == DecisionState::Answered) else { return false };
+pub fn apply(
+    dir: &Path,
+    d: &Decision,
+    me: Option<&Me<'_>>,
+    shared: Option<&Shared>,
+    now: Timestamp,
+) -> bool {
+    let Some(path) = pending_path(dir, &d.id) else {
+        return false;
+    };
+    let Some(p) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Pending>(&b).ok())
+    else {
+        return false;
+    };
+    let Some(a) = d
+        .answer
+        .as_ref()
+        .filter(|_| d.state == DecisionState::Answered)
+    else {
+        return false;
+    };
     // `Store::answer` lets no one else answer it; held here too.
     if a.by.kind != OriginKind::Person || a.by.role.is_some() {
         return false;
     }
-    let yes = matches!(&a.choice, Choice::Option(o) if d.options.first().is_some_and(|f| f.id == *o));
+    let yes =
+        matches!(&a.choice, Choice::Option(o) if d.options.first().is_some_and(|f| f.id == *o));
     let outcome = match (yes, me) {
         (false, _) => Resolution::Applied,
         (true, None) => {
-            eprintln!("gruntas: the change to your machine names you allowed in decision {} was not made: this machine's keys are not at hand", d.id);
+            eprintln!(
+                "gruntas: the change to your machine names you allowed in decision {} was not made: this machine's keys are not at hand",
+                d.id
+            );
             Resolution::Withdrawn
         }
         (true, Some(me)) => {
@@ -355,15 +498,29 @@ pub fn apply(dir: &Path, d: &Decision, me: Option<&Me<'_>>, shared: Option<&Shar
                     Resolution::Applied
                 }
                 Err(e) => {
-                    eprintln!("gruntas: the change to your machine names you allowed in decision {} was not made: {e}", d.id);
+                    eprintln!(
+                        "gruntas: the change to your machine names you allowed in decision {} was not made: {e}",
+                        d.id
+                    );
                     Resolution::Withdrawn
                 }
             }
         }
     };
-    let closed = super::shared_lists::update(dir, now, shared, Some(&d.project).filter(|p| *p != gruntas_client::project::NOT_A_REPO).map(String::as_str), |s, _| close(s, d, outcome, now));
+    let closed = super::shared_lists::update(
+        dir,
+        now,
+        shared,
+        Some(&d.project)
+            .filter(|p| *p != gruntas_client::project::NOT_A_REPO)
+            .map(String::as_str),
+        |s, _| close(s, d, outcome, now),
+    );
     if !matches!(closed, Ok(Ok(()))) {
-        eprintln!("gruntas: decision {} on your machine names could not be closed", d.id);
+        eprintln!(
+            "gruntas: decision {} on your machine names could not be closed",
+            d.id
+        );
     }
     let _ = std::fs::remove_file(&path);
     true
@@ -373,8 +530,16 @@ pub fn apply(dir: &Path, d: &Decision, me: Option<&Me<'_>>, shared: Option<&Shar
 /// open or answered.
 fn close(s: &mut Store, d: &Decision, outcome: Resolution, now: Timestamp) -> Result<(), Refusal> {
     s.resolve(&d.id, outcome, None, now)?;
-    let rest = s.decisions().iter().any(|o| o.project == d.project && o.list == d.list && matches!(o.state, DecisionState::Open | DecisionState::Answered));
-    if d.list.starts_with(LIST_PREFIX) && !rest && s.list(&d.project, &d.list).is_some_and(|l| !l.state.is_finished()) {
+    let rest = s.decisions().iter().any(|o| {
+        o.project == d.project
+            && o.list == d.list
+            && matches!(o.state, DecisionState::Open | DecisionState::Answered)
+    });
+    if d.list.starts_with(LIST_PREFIX)
+        && !rest
+        && s.list(&d.project, &d.list)
+            .is_some_and(|l| !l.state.is_finished())
+    {
         s.set_state(&d.project, &d.list, ListState::Completed, now)?;
     }
     Ok(())
@@ -383,18 +548,37 @@ fn close(s: &mut Store, d: &Decision, outcome: Resolution, now: Timestamp) -> Re
 /// The ring for a change made (D11): who made it, before and after, sent
 /// by this machine's daemon from `dir`'s outbox.
 pub fn ring(dir: &Path, applied: &Applied, now: Timestamp) {
-    ring_for(dir, applied, &format!("machine_name:{}:{}:{now}", applied.after.device, applied.ring()), now);
+    ring_for(
+        dir,
+        applied,
+        &format!(
+            "machine_name:{}:{}:{now}",
+            applied.after.device,
+            applied.ring()
+        ),
+        now,
+    );
 }
 
 /// `ring` for `event`, this machine's own id for the change: whether it
 /// was queued (an event that rang already does not ring again).
 fn ring_for(dir: &Path, applied: &Applied, event: &str, now: Timestamp) -> bool {
-    let spoken = Spoken { project: None, kind: "Machine names".into(), text: applied.ring(), buttons: Vec::new(), item: None, answer: false };
-    let item = Item::Machine { device: applied.after.device.clone() };
-    super::rings::ring_saying(dir, Class::MachineName, 1, item, event, now, Some(spoken)).unwrap_or_else(|e| {
-        eprintln!("gruntas: the ring for a change to your machine names was not queued: {e}");
-        false
-    })
+    let spoken = Spoken {
+        project: None,
+        kind: "Machine names".into(),
+        text: applied.ring(),
+        buttons: Vec::new(),
+        item: None,
+        answer: false,
+    };
+    let item = Item::Machine {
+        device: applied.after.device.clone(),
+    };
+    super::rings::ring_saying(dir, Class::MachineName, 1, item, event, now, Some(spoken))
+        .unwrap_or_else(|e| {
+            eprintln!("gruntas: the ring for a change to your machine names was not queued: {e}");
+            false
+        })
 }
 
 /// The file in the daemon's directory holding this machine's names as its
@@ -421,45 +605,107 @@ struct Seen {
 /// nothing; and a browser's change overtaken by another before the look
 /// rings only as that one did. How many rang.
 pub fn ring_browser(dir: &Path, machine: &Machine, after: &Names, now: Timestamp) -> usize {
-    let is = after.machines.get(&machine.device).cloned().unwrap_or_default();
-    let seen = std::fs::read(dir.join(SEEN)).ok().and_then(|b| serde_json::from_slice::<Seen>(&b).ok()).filter(|s| s.device == machine.device);
+    let is = after
+        .machines
+        .get(&machine.device)
+        .cloned()
+        .unwrap_or_default();
+    let seen = std::fs::read(dir.join(SEEN))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Seen>(&b).ok())
+        .filter(|s| s.device == machine.device);
     let rung = match (&seen, &is.changed) {
         // The entry, not only who changed it last: two changes within one
         // second say the same `changed`.
-        (Some(s), Some(changed @ Changed { by: ChangedBy::Browser { .. }, .. })) if s.entry != is => {
+        (
+            Some(s),
+            Some(
+                changed @ Changed {
+                    by: ChangedBy::Browser { .. },
+                    ..
+                },
+            ),
+        ) if s.entry != is => {
             let was = &s.entry;
-            let before = Names { machines: [(machine.device.clone(), was.clone())].into() };
+            let before = Names {
+                machines: [(machine.device.clone(), was.clone())].into(),
+            };
             let mut changes = Vec::new();
             if is.previous.is_none() && was.previous.is_some() {
                 changes.push(Change::Undo);
             } else {
                 if is.name != was.name {
-                    changes.push(is.name.clone().map_or(Change::Clear, |name| Change::Rename { name }));
+                    changes.push(
+                        is.name
+                            .clone()
+                            .map_or(Change::Clear, |name| Change::Rename { name }),
+                    );
                 }
-                changes.extend(is.aliases.iter().filter(|a| !was.aliases.contains(a)).map(|a| Change::AliasAdd { alias: a.clone() }));
-                changes.extend(was.aliases.iter().filter(|a| !is.aliases.contains(a)).map(|a| Change::AliasRemove { alias: a.clone() }));
+                changes.extend(
+                    is.aliases
+                        .iter()
+                        .filter(|a| !was.aliases.contains(a))
+                        .map(|a| Change::AliasAdd { alias: a.clone() }),
+                );
+                changes.extend(
+                    was.aliases
+                        .iter()
+                        .filter(|a| !is.aliases.contains(a))
+                        .map(|a| Change::AliasRemove { alias: a.clone() }),
+                );
                 // A replaced handle still answering, removed: not one that
                 // ran out, nor one the machine answers to again.
                 let shown = after.view(machine, now).handle;
                 let live = |r: &&Retired| r.until.parse::<Timestamp>().is_ok_and(|t| t > now);
-                let gone = |r: &&Retired| !is.retired.iter().any(|i| i.handle == r.handle) && !is.aliases.contains(&r.handle) && shown.as_deref() != Some(r.handle.as_str());
-                changes.extend(was.retired.iter().filter(live).filter(gone).map(|r| Change::AliasRemove { alias: r.handle.clone() }));
+                let gone = |r: &&Retired| {
+                    !is.retired.iter().any(|i| i.handle == r.handle)
+                        && !is.aliases.contains(&r.handle)
+                        && shown.as_deref() != Some(r.handle.as_str())
+                };
+                changes.extend(was.retired.iter().filter(live).filter(gone).map(|r| {
+                    Change::AliasRemove {
+                        alias: r.handle.clone(),
+                    }
+                }));
             }
             changes
                 .into_iter()
                 .filter(|change| {
-                    let applied = Applied { change: change.clone(), before: before.view(machine, now), after: after.view(machine, now), by: changed.by.clone(), unchanged: false };
-                    ring_for(dir, &applied, &format!("machine_name:browser:{}:{}:{}", machine.device, changed.at, applied.ring()), now)
+                    let applied = Applied {
+                        change: change.clone(),
+                        before: before.view(machine, now),
+                        after: after.view(machine, now),
+                        by: changed.by.clone(),
+                        unchanged: false,
+                    };
+                    ring_for(
+                        dir,
+                        &applied,
+                        &format!(
+                            "machine_name:browser:{}:{}:{}",
+                            machine.device,
+                            changed.at,
+                            applied.ring()
+                        ),
+                        now,
+                    )
                 })
                 .count()
         }
         _ => 0,
     };
-    let looked = Seen { device: machine.device.clone(), entry: is };
+    let looked = Seen {
+        device: machine.device.clone(),
+        entry: is,
+    };
     if seen.as_ref() != Some(&looked) {
         // Kept after the rings: lost, the next look finds the same change,
         // and its rings, queued already, do not ring again.
-        if let Err(e) = crate::daemon::registry::write_private_synced(dir, SEEN, &serde_json::to_vec(&looked).expect("an entry encodes")) {
+        if let Err(e) = crate::daemon::registry::write_private_synced(
+            dir,
+            SEEN,
+            &serde_json::to_vec(&looked).expect("an entry encodes"),
+        ) {
             eprintln!("gruntas: this machine's names as last looked at were not kept: {e}");
         }
     }

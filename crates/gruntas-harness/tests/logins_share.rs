@@ -18,7 +18,7 @@ use gruntas_client::logins::Login;
 use gruntas_harness::connect::ProviderAuth;
 use gruntas_harness::host::{Host, HostConfig};
 use gruntas_harness::instances::Registry;
-use gruntas_harness::logins::share::{share, Share};
+use gruntas_harness::logins::share::{Share, share};
 use gruntas_harness::logins::{ShareError, ShareStep, ShareStopped, Shared};
 use gruntas_harness::oauth::{LoginOrigin, Store};
 use gruntas_harness::protocol::{Command, ModelRef, PermissionMode, TurnStatus};
@@ -34,7 +34,8 @@ mod terminal;
 use terminal::Terminal;
 
 /// The token the fake `claude` prints: as long as one Claude Code prints.
-const TOKEN: &str = "placeholder-shared-login-0001-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+const TOKEN: &str =
+    "placeholder-shared-login-0001-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 /// Where the fake wraps it.
 const WRAP: usize = 46;
 /// What share puts the terminal back with after each sign-in.
@@ -131,7 +132,10 @@ impl World {
     /// `accounts`, each with its own config directory under `dirs`.
     fn new(name: &str, accounts: &[&str]) -> World {
         let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("gruntas-logins-share-{}-{name}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "gruntas-logins-share-{}-{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["bin", "home", "gruntas", "repo/.git"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
@@ -144,15 +148,28 @@ impl World {
         for a in accounts {
             let dir = root.join("dirs").join(a.replace(':', "-"));
             std::fs::create_dir_all(&dir).unwrap();
-            instances.insert(a.to_string(), json!({ "kind": "claude-code", "configDir": dir }));
+            instances.insert(
+                a.to_string(),
+                json!({ "kind": "claude-code", "configDir": dir }),
+            );
         }
-        std::fs::write(root.join("gruntas/config.json"), serde_json::to_vec(&json!({ "instances": instances })).unwrap()).unwrap();
-        World { root, _serial: serial }
+        std::fs::write(
+            root.join("gruntas/config.json"),
+            serde_json::to_vec(&json!({ "instances": instances })).unwrap(),
+        )
+        .unwrap();
+        World {
+            root,
+            _serial: serial,
+        }
     }
 
     /// The machine another process made at `root`, which removes it.
     fn at(root: &str) -> std::mem::ManuallyDrop<World> {
-        std::mem::ManuallyDrop::new(World { root: root.into(), _serial: SERIAL.lock().unwrap_or_else(|e| e.into_inner()) })
+        std::mem::ManuallyDrop::new(World {
+            root: root.into(),
+            _serial: SERIAL.lock().unwrap_or_else(|e| e.into_inner()),
+        })
     }
 
     /// What the account's fake `setup-token` does.
@@ -183,11 +200,18 @@ impl World {
 
     /// `account`'s `logins` entry, as `(login, origin)`.
     fn kept(&self, account: &str) -> Option<(String, LoginOrigin)> {
-        self.store().login(account).unwrap().map(|k| (String::from_utf8(k.login.expose().to_vec()).unwrap(), k.origin))
+        self.store().login(account).unwrap().map(|k| {
+            (
+                String::from_utf8(k.login.expose().to_vec()).unwrap(),
+                k.origin,
+            )
+        })
     }
 
     fn keep(&self, account: &str, login: &str, origin: LoginOrigin) {
-        self.store().save_login(account, &Login::new(login.as_bytes().to_vec()), origin).unwrap();
+        self.store()
+            .save_login(account, &Login::new(login.as_bytes().to_vec()), origin)
+            .unwrap();
     }
 
     /// `share` at a terminal for `accounts`, with each step told as the CLI
@@ -200,15 +224,26 @@ impl World {
     /// `share` on the process's own terminal.
     fn share_here(&self, accounts: &[&str]) -> (Result<Shared, ShareError>, Vec<String>) {
         let env = self.env();
-        let provider = ProviderAuth { config: self.root.join("gruntas/config.json"), credentials: self.credentials(), env: &env };
+        let provider = ProviderAuth {
+            config: self.root.join("gruntas/config.json"),
+            credentials: self.credentials(),
+            env: &env,
+        };
         let accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
         let mut steps = Vec::new();
-        let got = share(&Share { accounts: &accounts, provider: &provider, interactive: true }, &mut |s| {
-            steps.push(match s {
-                ShareStep::SigningIn { account } => format!("signing in {account}"),
-                ShareStep::Shareable { account } => format!("shareable {account}"),
-            })
-        });
+        let got = share(
+            &Share {
+                accounts: &accounts,
+                provider: &provider,
+                interactive: true,
+            },
+            &mut |s| {
+                steps.push(match s {
+                    ShareStep::SigningIn { account } => format!("signing in {account}"),
+                    ShareStep::Shareable { account } => format!("shareable {account}"),
+                })
+            },
+        );
         (got, steps)
     }
 }
@@ -221,7 +256,10 @@ impl Drop for World {
 
 /// Where `stderr_of` keeps what is written, as it is.
 fn stderr_file() -> PathBuf {
-    std::env::temp_dir().join(format!("gruntas-logins-share-stderr-{}", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "gruntas-logins-share-stderr-{}",
+        std::process::id()
+    ))
 }
 
 /// What `f` wrote to the process's stderr, the terminal share relays
@@ -261,8 +299,14 @@ fn typing<T>(keys: &'static [u8], f: impl FnOnce() -> T) -> T {
     let w = fds[1];
     let typist = std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        while !std::fs::read_to_string(stderr_file()).unwrap_or_default().contains("https://example.invalid/sign-in") {
-            assert!(started.elapsed() < std::time::Duration::from_secs(20), "the URL is never shown");
+        while !std::fs::read_to_string(stderr_file())
+            .unwrap_or_default()
+            .contains("https://example.invalid/sign-in")
+        {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "the URL is never shown"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         // SAFETY: the pipe's write end, open until `f` is done.
@@ -284,13 +328,27 @@ fn typing<T>(keys: &'static [u8], f: impl FnOnce() -> T) -> T {
 fn lc03_share_off_a_terminal_fails_at_once_and_changes_nothing() {
     let w = World::new("no-terminal", &["claude:work"]);
     let env = w.env();
-    let provider = ProviderAuth { config: w.root.join("gruntas/config.json"), credentials: w.credentials(), env: &env };
+    let provider = ProviderAuth {
+        config: w.root.join("gruntas/config.json"),
+        credentials: w.credentials(),
+        env: &env,
+    };
     let mut steps = 0;
-    let got = share(&Share { accounts: &[], provider: &provider, interactive: false }, &mut |_: ShareStep<'_>| steps += 1);
+    let got = share(
+        &Share {
+            accounts: &[],
+            provider: &provider,
+            interactive: false,
+        },
+        &mut |_: ShareStep<'_>| steps += 1,
+    );
     assert_eq!(got, Err(ShareError::NoTerminal));
     assert_eq!(steps, 0);
     assert!(!w.credentials().exists(), "nothing was written");
-    assert!(!w.dir("claude:work").join("setup-token-cwd").exists(), "Claude's sign-in never ran");
+    assert!(
+        !w.dir("claude:work").join("setup-token-cwd").exists(),
+        "Claude's sign-in never ran"
+    );
 }
 
 /// R-LOGIN-2, R-LOGIN-3: with no names, every Claude Code account with no
@@ -304,15 +362,49 @@ fn lc03_share_makes_and_keeps_a_token_for_each_claude_account() {
     w.keep("claude:c", "placeholder-old-login-0000", LoginOrigin::Made);
     let (got, steps, shown) = w.share(&[]);
     // The default account `claude` too: it runs the fake on PATH.
-    assert_eq!(got, Ok(Shared { shareable: vec!["claude".into(), "claude:a".into(), "claude:b".into()], ..Shared::default() }), "{shown}");
-    assert_eq!(steps, ["signing in claude", "shareable claude", "signing in claude:a", "shareable claude:a", "signing in claude:b", "shareable claude:b"]);
+    assert_eq!(
+        got,
+        Ok(Shared {
+            shareable: vec!["claude".into(), "claude:a".into(), "claude:b".into()],
+            ..Shared::default()
+        }),
+        "{shown}"
+    );
+    assert_eq!(
+        steps,
+        [
+            "signing in claude",
+            "shareable claude",
+            "signing in claude:a",
+            "shareable claude:a",
+            "signing in claude:b",
+            "shareable claude:b"
+        ]
+    );
     for a in ["claude", "claude:a", "claude:b"] {
-        assert_eq!(w.kept(a), Some((TOKEN.to_string(), LoginOrigin::Made)), "{a}");
+        assert_eq!(
+            w.kept(a),
+            Some((TOKEN.to_string(), LoginOrigin::Made)),
+            "{a}"
+        );
     }
-    assert_eq!(w.kept("claude:c"), Some(("placeholder-old-login-0000".into(), LoginOrigin::Made)), "an account with a token is left out");
+    assert_eq!(
+        w.kept("claude:c"),
+        Some(("placeholder-old-login-0000".into(), LoginOrigin::Made)),
+        "an account with a token is left out"
+    );
     let neutral = w.root.join("gruntas").join(gruntas_api::home::READINESS);
-    assert_eq!(std::fs::read_to_string(w.dir("claude:a").join("setup-token-cwd")).unwrap().trim(), neutral.display().to_string(), "run with the account's config directory, in gruntas's own directory");
-    assert!(shown.contains("https://example.invalid/sign-in") && shown.contains("c to copy"), "the sign-in URL and key are relayed: {shown:?}");
+    assert_eq!(
+        std::fs::read_to_string(w.dir("claude:a").join("setup-token-cwd"))
+            .unwrap()
+            .trim(),
+        neutral.display().to_string(),
+        "run with the account's config directory, in gruntas's own directory"
+    );
+    assert!(
+        shown.contains("https://example.invalid/sign-in") && shown.contains("c to copy"),
+        "the sign-in URL and key are relayed: {shown:?}"
+    );
     // Bracketed paste, turned on before the heading and off after it, is
     // put back after each sign-in by the reset.
     assert!(shown.contains("\x1b[?2004h"), "{shown:?}");
@@ -321,27 +413,61 @@ fn lc03_share_makes_and_keeps_a_token_for_each_claude_account() {
 
     // With none named and every account shareable, nothing is asked.
     let (got, steps, _) = w.share(&[]);
-    assert_eq!(got, Ok(Shared { already_shareable: true, ..Shared::default() }));
+    assert_eq!(
+        got,
+        Ok(Shared {
+            already_shareable: true,
+            ..Shared::default()
+        })
+    );
     assert!(steps.is_empty());
 
     // Named: a new token replaces the one it had; nothing else is asked.
     let (got, steps, _) = w.share(&["claude:c"]);
-    assert_eq!(got, Ok(Shared { shareable: vec!["claude:c".into()], ..Shared::default() }));
+    assert_eq!(
+        got,
+        Ok(Shared {
+            shareable: vec!["claude:c".into()],
+            ..Shared::default()
+        })
+    );
     assert_eq!(steps, ["signing in claude:c", "shareable claude:c"]);
-    assert_eq!(w.kept("claude:c"), Some((TOKEN.to_string(), LoginOrigin::Made)));
+    assert_eq!(
+        w.kept("claude:c"),
+        Some((TOKEN.to_string(), LoginOrigin::Made))
+    );
 
     // An account on a token another machine handed it keeps running on a
     // token: the new one, still received. Claude's sign-in ran without
     // the old one.
-    w.keep("claude:c", "placeholder-old-login-0000", LoginOrigin::Received);
+    w.keep(
+        "claude:c",
+        "placeholder-old-login-0000",
+        LoginOrigin::Received,
+    );
     let (got, _, _) = w.share(&["claude:c"]);
-    assert_eq!(got, Ok(Shared { shareable: vec!["claude:c".into()], ..Shared::default() }));
-    assert_eq!(w.kept("claude:c"), Some((TOKEN.to_string(), LoginOrigin::Received)));
-    assert_eq!(variable_in(&w.dir("claude:c").join("env-setup")), None, "the sign-in never sees a token");
+    assert_eq!(
+        got,
+        Ok(Shared {
+            shareable: vec!["claude:c".into()],
+            ..Shared::default()
+        })
+    );
+    assert_eq!(
+        w.kept("claude:c"),
+        Some((TOKEN.to_string(), LoginOrigin::Received))
+    );
+    assert_eq!(
+        variable_in(&w.dir("claude:c").join("env-setup")),
+        None,
+        "the sign-in never sees a token"
+    );
 
     // A name that is no Claude Code account here fails before anything runs.
     let (got, steps, _) = w.share(&["claude:c", "codex"]);
-    let Err(ShareError::Other(e)) = got else { panic!("{got:?}") };
+    let Err(ShareError::Other(e)) = got else {
+        panic!("{got:?}")
+    };
     assert_eq!(e.code, "no_instance");
     assert!(steps.is_empty());
 }
@@ -350,18 +476,49 @@ fn lc03_share_makes_and_keeps_a_token_for_each_claude_account() {
 /// it had, and the summary names it with why.
 #[test]
 fn lc03_a_failed_or_cancelled_sign_in_keeps_what_the_account_had() {
-    let w = World::new("stopped", &["claude:fails", "claude:interrupted", "claude:no-token"]);
+    let w = World::new(
+        "stopped",
+        &["claude:fails", "claude:interrupted", "claude:no-token"],
+    );
     std::fs::write(w.dir("claude:fails").join("share"), "fail").unwrap();
     std::fs::write(w.dir("claude:interrupted").join("share"), "interrupt").unwrap();
     std::fs::write(w.dir("claude:no-token").join("share"), "no-token").unwrap();
-    w.keep("claude:fails", "placeholder-old-login-0000", LoginOrigin::Made);
+    w.keep(
+        "claude:fails",
+        "placeholder-old-login-0000",
+        LoginOrigin::Made,
+    );
     let (got, steps, shown) = w.share(&["claude:fails", "claude:interrupted", "claude:no-token"]);
-    let want = Shared { not_shared: vec![("claude:fails".into(), ShareStopped::Failed), ("claude:interrupted".into(), ShareStopped::Cancelled), ("claude:no-token".into(), ShareStopped::Failed)], ..Shared::default() };
+    let want = Shared {
+        not_shared: vec![
+            ("claude:fails".into(), ShareStopped::Failed),
+            ("claude:interrupted".into(), ShareStopped::Cancelled),
+            ("claude:no-token".into(), ShareStopped::Failed),
+        ],
+        ..Shared::default()
+    };
     assert_eq!(got, Ok(want), "{shown}");
-    assert_eq!(steps, ["signing in claude:fails", "signing in claude:interrupted", "signing in claude:no-token"]);
-    assert_eq!(w.kept("claude:fails"), Some(("placeholder-old-login-0000".into(), LoginOrigin::Made)), "a failed sign-in keeps what it had");
-    assert_eq!((w.kept("claude:interrupted"), w.kept("claude:no-token")), (None, None));
-    assert!(shown.contains("the sign-in failed"), "a failure's own words are shown: {shown:?}");
+    assert_eq!(
+        steps,
+        [
+            "signing in claude:fails",
+            "signing in claude:interrupted",
+            "signing in claude:no-token"
+        ]
+    );
+    assert_eq!(
+        w.kept("claude:fails"),
+        Some(("placeholder-old-login-0000".into(), LoginOrigin::Made)),
+        "a failed sign-in keeps what it had"
+    );
+    assert_eq!(
+        (w.kept("claude:interrupted"), w.kept("claude:no-token")),
+        (None, None)
+    );
+    assert!(
+        shown.contains("the sign-in failed"),
+        "a failure's own words are shown: {shown:?}"
+    );
 }
 
 fn prompt(model: &str) -> Command {
@@ -371,7 +528,10 @@ fn prompt(model: &str) -> Command {
         session_id: None,
         text: "hello".into(),
         images: Vec::new(),
-        model: Some(ModelRef { instance: instance.into(), model: model.into() }),
+        model: Some(ModelRef {
+            instance: instance.into(),
+            model: model.into(),
+        }),
         permission_mode: PermissionMode::Default,
         toolset: None,
         effort: None,
@@ -397,11 +557,17 @@ fn turns(w: &World, registry: Registry, accounts: &[&str]) -> Vec<Ended> {
         credentials: w.credentials(),
         trust: gruntas_harness::trust::allow_all(),
         publisher: None,
-        permissions: gruntas_harness::permissions::Config { home: Some(w.root.join("home")), ..Default::default() },
+        permissions: gruntas_harness::permissions::Config {
+            home: Some(w.root.join("home")),
+            ..Default::default()
+        },
         agents: gruntas_harness::agents::AgentsConfig::none(),
         session: Default::default(),
     });
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let mut ended = Vec::new();
         for a in accounts {
@@ -409,7 +575,10 @@ fn turns(w: &World, registry: Registry, accounts: &[&str]) -> Vec<Ended> {
             let drain = async { while rx.recv().await.is_some() {} };
             let (r, ()) = tokio::join!(host.execute(prompt(&format!("{a}/sonnet")), tx), drain);
             let r = r.unwrap().unwrap();
-            ended.push((r.status, r.error.map(|e| (e.code, e.http_status, e.message))));
+            ended.push((
+                r.status,
+                r.error.map(|e| (e.code, e.http_status, e.message)),
+            ));
         }
         host.shutdown().await;
         ended
@@ -426,13 +595,18 @@ fn lc03_a_received_token_refused_during_a_session_says_where_to_share_it_again()
     let scenario = w.root.join("refused.jsonl");
     std::fs::write(&scenario, "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"api_error_status\":401,\"result\":\"API Error: 401\",\"session_id\":\"{{SESSION}}\"}\n").unwrap();
     let path = w.root.join("gruntas/config.json");
-    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for a in ["claude:received", "claude:own"] {
         config["instances"][a]["env"] = json!({ "FAKE_CLAUDE_SCENARIO": scenario });
     }
     std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
     let env = w.env();
-    let provider = ProviderAuth { config: path, credentials: w.credentials(), env: &env };
+    let provider = ProviderAuth {
+        config: path,
+        credentials: w.credentials(),
+        env: &env,
+    };
     let registry = Registry::resolve(&provider.definitions().unwrap(), &env);
     let ended = turns(&w, registry, &["claude:received", "claude:own"]);
     let error = |at: usize| ended[at].1.clone().unwrap_or_else(|| panic!("{ended:?}"));
@@ -441,13 +615,17 @@ fn lc03_a_received_token_refused_during_a_session_says_where_to_share_it_again()
     assert!(message.contains("its copied token was refused: run gruntas providers share claude:received on the machine it came from") && !message.contains("Claude's own login"), "{message}");
     let (code, status, message) = error(1);
     assert_eq!((code.as_str(), status), ("not_authenticated", Some(401)));
-    assert!(message.contains("Claude's own login") && !message.contains("copied token"), "{message}");
+    assert!(
+        message.contains("Claude's own login") && !message.contains("copied token"),
+        "{message}"
+    );
 }
 
 /// The token variable's value in an environment dump: none when unset.
 fn variable_in(dump: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dump).unwrap_or_else(|e| panic!("{}: {e}", dump.display()));
-    text.lines().find_map(|l| l.strip_prefix(&format!("{VARIABLE}=")).map(String::from))
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("{VARIABLE}=")).map(String::from))
 }
 
 /// R-LOGIN-4: an account whose `logins` entry was received by copy is
@@ -456,11 +634,23 @@ fn variable_in(dump: &Path) -> Option<String> {
 /// clears that variable, so one exported in a shell never applies.
 #[test]
 fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clears_it() {
-    let w = World::new("launch", &["claude:received", "claude:made", "claude:none", "claude:refused"]);
+    let w = World::new(
+        "launch",
+        &[
+            "claude:received",
+            "claude:made",
+            "claude:none",
+            "claude:refused",
+        ],
+    );
     w.keep("claude:received", TOKEN, LoginOrigin::Received);
     w.keep("claude:refused", TOKEN, LoginOrigin::Received);
     std::fs::write(w.dir("claude:refused").join("refuse"), "").unwrap();
-    w.keep("claude:made", "placeholder-made-login-0002", LoginOrigin::Made);
+    w.keep(
+        "claude:made",
+        "placeholder-made-login-0002",
+        LoginOrigin::Made,
+    );
     // The account that made its token, and the one with none, run on
     // Claude Code's own login.
     for a in ["claude:made", "claude:none"] {
@@ -470,7 +660,11 @@ fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clear
     // else here reads the environment while it is set.
     unsafe { std::env::set_var(VARIABLE, "placeholder-exported-login-0003") };
     let env = w.env();
-    let provider = ProviderAuth { config: w.root.join("gruntas/config.json"), credentials: w.credentials(), env: &env };
+    let provider = ProviderAuth {
+        config: w.root.join("gruntas/config.json"),
+        credentials: w.credentials(),
+        env: &env,
+    };
     let registry = Registry::resolve(&provider.definitions().unwrap(), &env);
     let accounts = ["claude:received", "claude:made", "claude:none"];
 
@@ -478,7 +672,11 @@ fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clear
     let resolved: Vec<_> = accounts.iter().map(|a| registry.get(a).unwrap()).collect();
     let probe = Probe::at(readiness::neutral_dir(&w.root.join("gruntas")).unwrap());
     let reports = readiness::check_all(&resolved, &w.credentials(), &probe);
-    assert!(matches!(&reports[0].readiness, Readiness::Ready { .. }), "{:?}", reports[0]);
+    assert!(
+        matches!(&reports[0].readiness, Readiness::Ready { .. }),
+        "{:?}",
+        reports[0]
+    );
     for r in &reports {
         assert!(matches!(&r.readiness, Readiness::Ready { .. }), "{r:?}");
     }
@@ -492,14 +690,39 @@ fn lc03_a_received_login_is_launched_with_the_token_and_every_other_launch_clear
     // A received token Claude refuses: a new one comes from the machine it
     // came from, never from Claude's own login here.
     let registry = Registry::resolve(&provider.definitions().unwrap(), &env);
-    let refused = readiness::check_all(&[registry.get("claude:refused").unwrap()], &w.credentials(), &probe);
-    assert!(matches!(refused[0].readiness, Readiness::NotSignedIn), "{:?}", refused[0]);
-    assert_eq!(refused[0].fix.as_deref(), Some("its copied token was refused: run gruntas providers share claude:refused on the machine it came from, then gruntas providers copy --from that machine"));
+    let refused = readiness::check_all(
+        &[registry.get("claude:refused").unwrap()],
+        &w.credentials(),
+        &probe,
+    );
+    assert!(
+        matches!(refused[0].readiness, Readiness::NotSignedIn),
+        "{:?}",
+        refused[0]
+    );
+    assert_eq!(
+        refused[0].fix.as_deref(),
+        Some(
+            "its copied token was refused: run gruntas providers share claude:refused on the machine it came from, then gruntas providers copy --from that machine"
+        )
+    );
 
     for dump in ["env-auth", "env-run"] {
-        assert_eq!(variable_in(&w.dir("claude:received").join(dump)).as_deref(), Some(TOKEN), "{dump}: a received login is passed");
-        assert_eq!(variable_in(&w.dir("claude:made").join(dump)), None, "{dump}: a login made here is only served");
-        assert_eq!(variable_in(&w.dir("claude:none").join(dump)), None, "{dump}: an exported token never applies");
+        assert_eq!(
+            variable_in(&w.dir("claude:received").join(dump)).as_deref(),
+            Some(TOKEN),
+            "{dump}: a received login is passed"
+        );
+        assert_eq!(
+            variable_in(&w.dir("claude:made").join(dump)),
+            None,
+            "{dump}: a login made here is only served"
+        );
+        assert_eq!(
+            variable_in(&w.dir("claude:none").join(dump)),
+            None,
+            "{dump}: an exported token never applies"
+        );
     }
 }
 
@@ -512,14 +735,30 @@ fn lc03_the_token_is_never_shown_or_logged() {
     std::fs::write(w.dir("claude:fails").join("share"), "fail").unwrap();
     let (got, steps, shown) = w.share(&[]);
     let said = format!("{got:?} {steps:?}");
-    assert!(said.contains("Shareable") || said.contains("shareable"), "{said}");
+    assert!(
+        said.contains("Shareable") || said.contains("shareable"),
+        "{said}"
+    );
     let (err, _, shown_too) = w.share(&["claude:a", "claude:nobody"]);
     let errors = format!("{err:?}");
-    assert!(std::fs::read_to_string(w.credentials()).unwrap().contains(TOKEN), "the token was captured and kept");
-    let mut everything = vec![("terminal", shown), ("terminal, again", shown_too), ("steps and summary", said), ("error", errors)];
+    assert!(
+        std::fs::read_to_string(w.credentials())
+            .unwrap()
+            .contains(TOKEN),
+        "the token was captured and kept"
+    );
+    let mut everything = vec![
+        ("terminal", shown),
+        ("terminal, again", shown_too),
+        ("steps and summary", said),
+        ("error", errors),
+    ];
     for dir in ["claude:a", "claude:fails"] {
         for e in std::fs::read_dir(w.dir(dir)).unwrap().flatten() {
-            everything.push(("config directory", std::fs::read_to_string(e.path()).unwrap_or_default()));
+            everything.push((
+                "config directory",
+                std::fs::read_to_string(e.path()).unwrap_or_default(),
+            ));
         }
     }
     for (what, text) in everything {
@@ -540,10 +779,27 @@ fn lc03_the_screen_is_shown_up_to_the_heading_however_it_is_read() {
     std::fs::write(w.dir("claude:apart").join("share"), "apart").unwrap();
     for a in ["claude:together", "claude:apart"] {
         let (got, _, shown) = w.share(&[a]);
-        assert_eq!(got, Ok(Shared { shareable: vec![a.into()], ..Shared::default() }), "{a}: {shown:?}");
-        assert_eq!(w.kept(a), Some((TOKEN.to_string(), LoginOrigin::Made)), "{a}");
-        assert!(shown.contains("https://example.invalid/sign-in"), "{a}: the URL is relayed: {shown:?}");
-        assert!(!shown.contains("OAuth"), "{a}: the heading is not: {shown:?}");
+        assert_eq!(
+            got,
+            Ok(Shared {
+                shareable: vec![a.into()],
+                ..Shared::default()
+            }),
+            "{a}: {shown:?}"
+        );
+        assert_eq!(
+            w.kept(a),
+            Some((TOKEN.to_string(), LoginOrigin::Made)),
+            "{a}"
+        );
+        assert!(
+            shown.contains("https://example.invalid/sign-in"),
+            "{a}: the URL is relayed: {shown:?}"
+        );
+        assert!(
+            !shown.contains("OAuth"),
+            "{a}: the heading is not: {shown:?}"
+        );
         for piece in token_pieces() {
             assert!(!shown.contains(piece), "{a}: the token is not: {shown:?}");
         }
@@ -558,18 +814,54 @@ fn lc03_the_screen_is_shown_up_to_the_heading_however_it_is_read() {
 /// to open.
 #[test]
 fn lc03_a_token_not_taken_whole_or_not_recognised_is_never_kept() {
-    let w = World::new("unsure", &["claude:short", "claude:reworded", "claude:reworded-fail"]);
+    let w = World::new(
+        "unsure",
+        &["claude:short", "claude:reworded", "claude:reworded-fail"],
+    );
     std::fs::write(w.dir("claude:short").join("share"), "short").unwrap();
     std::fs::write(w.dir("claude:reworded").join("share"), "reworded").unwrap();
     w.behaves("claude:reworded-fail", "reworded-fail");
-    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(w.root.join("gruntas/config.json")).unwrap()).unwrap();
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(w.root.join("gruntas/config.json")).unwrap())
+            .unwrap();
     config["instances"]["claude:missing"] = json!({ "kind": "claude-code", "binary": w.root.join("bin/no-such-claude"), "configDir": w.dir("claude:missing") });
-    std::fs::write(w.root.join("gruntas/config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
-    let (got, steps, shown) = w.share(&["claude:short", "claude:reworded", "claude:reworded-fail", "claude:missing"]);
-    let want = Shared { not_shared: vec![("claude:short".into(), ShareStopped::Failed), ("claude:reworded".into(), ShareStopped::MayBeShown), ("claude:reworded-fail".into(), ShareStopped::MayBeShown), ("claude:missing".into(), ShareStopped::NotInstalled)], ..Shared::default() };
+    std::fs::write(
+        w.root.join("gruntas/config.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let (got, steps, shown) = w.share(&[
+        "claude:short",
+        "claude:reworded",
+        "claude:reworded-fail",
+        "claude:missing",
+    ]);
+    let want = Shared {
+        not_shared: vec![
+            ("claude:short".into(), ShareStopped::Failed),
+            ("claude:reworded".into(), ShareStopped::MayBeShown),
+            ("claude:reworded-fail".into(), ShareStopped::MayBeShown),
+            ("claude:missing".into(), ShareStopped::NotInstalled),
+        ],
+        ..Shared::default()
+    };
     assert_eq!(got, Ok(want), "{shown:?}");
-    assert_eq!(steps, ["signing in claude:short", "signing in claude:reworded", "signing in claude:reworded-fail"]);
-    assert_eq!((w.kept("claude:short"), w.kept("claude:reworded"), w.kept("claude:missing")), (None, None, None));
+    assert_eq!(
+        steps,
+        [
+            "signing in claude:short",
+            "signing in claude:reworded",
+            "signing in claude:reworded-fail"
+        ]
+    );
+    assert_eq!(
+        (
+            w.kept("claude:short"),
+            w.kept("claude:reworded"),
+            w.kept("claude:missing")
+        ),
+        (None, None, None)
+    );
 }
 
 /// A Claude Code that ignores Ctrl-C does not hold the person: a second
@@ -580,11 +872,27 @@ fn lc03_a_token_not_taken_whole_or_not_recognised_is_never_kept() {
 fn lc03_a_second_ctrl_c_ends_a_claude_code_that_ignores_the_first() {
     let w = World::new("stubborn", &["claude:stubborn"]);
     w.behaves("claude:stubborn", "stubborn");
-    for keys in [b"\x03\x03".as_slice(), b"\x1b[99;5u\x1b[99;5u", b"\x1b[99;5:1u\x1b[99;5:3u\x1b[99;5:1u", b"\x1b[27;5;99~\x1b[27;5;99~"] {
+    for keys in [
+        b"\x03\x03".as_slice(),
+        b"\x1b[99;5u\x1b[99;5u",
+        b"\x1b[99;5:1u\x1b[99;5:3u\x1b[99;5:1u",
+        b"\x1b[27;5;99~\x1b[27;5;99~",
+    ] {
         let started = std::time::Instant::now();
         let (got, _, shown) = typing(keys, || w.share(&["claude:stubborn"]));
-        assert_eq!(got, Ok(Shared { not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{keys:?}: {shown:?}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(15), "ended at once, not when it chose to: {:?}", started.elapsed());
+        assert_eq!(
+            got,
+            Ok(Shared {
+                not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)],
+                ..Shared::default()
+            }),
+            "{keys:?}: {shown:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "ended at once, not when it chose to: {:?}",
+            started.elapsed()
+        );
         assert!(shown.ends_with(&format!("{RESET}\n")), "{shown:?}");
     }
 }
@@ -596,9 +904,22 @@ fn lc03_a_ctrl_c_claude_code_ignores_ends_it_after_three_seconds() {
     w.behaves("claude:stubborn", "stubborn");
     let started = std::time::Instant::now();
     // Pressed and released: one Ctrl-C.
-    let (got, _, shown) = typing(b"\x1b[99;5:1u\x1b[99;5:3u", || w.share(&["claude:stubborn"]));
-    assert_eq!(got, Ok(Shared { not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{shown:?}");
-    assert!((3..15).contains(&started.elapsed().as_secs()), "{:?}", started.elapsed());
+    let (got, _, shown) = typing(b"\x1b[99;5:1u\x1b[99;5:3u", || {
+        w.share(&["claude:stubborn"])
+    });
+    assert_eq!(
+        got,
+        Ok(Shared {
+            not_shared: vec![("claude:stubborn".into(), ShareStopped::Cancelled)],
+            ..Shared::default()
+        }),
+        "{shown:?}"
+    );
+    assert!(
+        (3..15).contains(&started.elapsed().as_secs()),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(shown.ends_with(&format!("{RESET}\n")), "{shown:?}");
 }
 
@@ -608,9 +929,21 @@ fn lc03_a_ctrl_c_claude_code_ignores_ends_it_after_three_seconds() {
 fn lc03_a_claude_code_that_exits_cleanly_on_ctrl_c_was_cancelled() {
     let w = World::new("leaves", &["claude:leaves"]);
     w.behaves("claude:leaves", "leaves");
-    for keys in [b"\x03".as_slice(), b"\x1b[99;5u", b"\x1b[99;5:1u", b"\x1b[27;5;99~"] {
+    for keys in [
+        b"\x03".as_slice(),
+        b"\x1b[99;5u",
+        b"\x1b[99;5:1u",
+        b"\x1b[27;5;99~",
+    ] {
         let (got, _, shown) = typing(keys, || w.share(&["claude:leaves"]));
-        assert_eq!(got, Ok(Shared { not_shared: vec![("claude:leaves".into(), ShareStopped::Cancelled)], ..Shared::default() }), "{keys:?}: {shown:?}");
+        assert_eq!(
+            got,
+            Ok(Shared {
+                not_shared: vec![("claude:leaves".into(), ShareStopped::Cancelled)],
+                ..Shared::default()
+            }),
+            "{keys:?}: {shown:?}"
+        );
     }
 }
 
@@ -630,13 +963,24 @@ fn lc03_a_sigterm_restores_the_terminal_and_ends_gruntas() {
     let w = World::new("sigterm", &["claude:waits"]);
     w.behaves("claude:waits", "waits");
     let root = w.root.display().to_string();
-    let mut t = Terminal::run(Terminal::this_test("lc03_a_sigterm_restores_the_terminal_and_ends_gruntas", &[(ROOT, &root)]));
+    let mut t = Terminal::run(Terminal::this_test(
+        "lc03_a_sigterm_restores_the_terminal_and_ends_gruntas",
+        &[(ROOT, &root)],
+    ));
     t.wait_for("https://example.invalid/sign-in");
-    assert_eq!(t.echo_and_lines(), (false, false), "raw while Claude Code runs");
+    assert_eq!(
+        t.echo_and_lines(),
+        (false, false),
+        "raw while Claude Code runs"
+    );
     t.signal(libc::SIGTERM);
     assert_eq!(t.ended().signal(), Some(libc::SIGTERM), "{:?}", t.shown());
     assert_eq!(t.echo_and_lines(), (true, true));
-    assert!(t.shown().contains(RESET) && !t.shown().contains("gruntas went on"), "{:?}", t.shown());
+    assert!(
+        t.shown().contains(RESET) && !t.shown().contains("gruntas went on"),
+        "{:?}",
+        t.shown()
+    );
 }
 
 /// Started with SIGCHLD ignored, gruntas may never learn how Claude Code
@@ -653,9 +997,16 @@ fn lc03_an_exit_status_that_cannot_be_had_ends_the_run() {
     }
     let w = World::new("sigchld", &["claude:quick"]);
     // Builtins alone: a shell that inherits SIGCHLD ignored may lose its own children's exits.
-    std::fs::write(w.root.join("bin/claude"), "#!/bin/sh\nprintf 'opening a browser\\r\\n'\nexit 0\n").unwrap();
+    std::fs::write(
+        w.root.join("bin/claude"),
+        "#!/bin/sh\nprintf 'opening a browser\\r\\n'\nexit 0\n",
+    )
+    .unwrap();
     let root = w.root.display().to_string();
-    let mut cmd = Terminal::this_test("lc03_an_exit_status_that_cannot_be_had_ends_the_run", &[(ROOT, &root)]);
+    let mut cmd = Terminal::this_test(
+        "lc03_an_exit_status_that_cannot_be_had_ends_the_run",
+        &[(ROOT, &root)],
+    );
     // SAFETY: signal is async-signal-safe, and an ignored signal stays ignored over exec.
     unsafe {
         cmd.pre_exec(|| {
@@ -665,9 +1016,17 @@ fn lc03_an_exit_status_that_cannot_be_had_ends_the_run() {
     };
     let mut t = Terminal::run(cmd);
     assert!(t.ended().success(), "{:?}", t.shown());
-    let stopped = |why: &str| t.shown().contains(&format!(r#"shareable: [], not_shared: [("claude:quick", {why})]"#));
+    let stopped = |why: &str| {
+        t.shown().contains(&format!(
+            r#"shareable: [], not_shared: [("claude:quick", {why})]"#
+        ))
+    };
     assert!(t.shown().contains("opening a browser"), "{:?}", t.shown());
-    assert!(stopped("Failed") || (!cfg!(target_os = "linux") && stopped("MayBeShown")), "{:?}", t.shown());
+    assert!(
+        stopped("Failed") || (!cfg!(target_os = "linux") && stopped("MayBeShown")),
+        "{:?}",
+        t.shown()
+    );
     assert_eq!(t.echo_and_lines(), (true, true));
 }
 
@@ -679,7 +1038,11 @@ fn lc03_the_assistant_runs_a_received_account_on_its_token() {
     use gruntas_harness::engine::BoxFuture;
     struct NoTools;
     impl Tools for NoTools {
-        fn call<'a>(&'a self, _: &'a str, _: &'a serde_json::Value) -> BoxFuture<'a, Result<serde_json::Value, String>> {
+        fn call<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a serde_json::Value,
+        ) -> BoxFuture<'a, Result<serde_json::Value, String>> {
             Box::pin(async { Ok(json!({})) })
         }
     }
@@ -689,15 +1052,46 @@ fn lc03_the_assistant_runs_a_received_account_on_its_token() {
     std::fs::create_dir_all(&dir).unwrap();
     // A Claude Code that writes its environment down, then runs as the
     // assistant's fake does.
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude-assistant");
+    let fake =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/fake-claude-assistant");
     let bin = w.root.join("bin/claude-assistant");
-    std::fs::write(&bin, format!("#!/bin/sh\nenv > \"$CLAUDE_CONFIG_DIR/env-assistant\"\nexec '{}' \"$@\"\n", fake.display())).unwrap();
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nenv > \"$CLAUDE_CONFIG_DIR/env-assistant\"\nexec '{}' \"$@\"\n",
+            fake.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let config = json!({ "instances": { "claude:received": { "kind": "claude-code", "binary": bin, "configDir": dir, "env": { "FAKE_ASSISTANT_SCRIPT": "say done" } } } });
-    std::fs::write(w.root.join("gruntas/config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::write(
+        w.root.join("gruntas/config.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
     let designation: gruntas_client::assistant::Designation = serde_json::from_value(json!({ "device": "00", "account": "claude:received", "epoch": 1, "reach": [], "leaseStart": "2026-01-01T00:00:00Z", "brief": "" })).unwrap();
-    let adapter = gruntas_harness::sync::designated::account_adapter(&w.root.join("gruntas"), &w.root.join("daemon"), &designation).unwrap_or_else(|e| panic!("{e:?}"));
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let _ = rt.block_on(adapter.run(&Run { kind: RunKind::Triage, model: None, prompt: "go".into() }, &NoTools));
-    assert_eq!(variable_in(&dir.join("env-assistant")).as_deref(), Some(TOKEN), "a received login is passed to the assistant's runs");
+    let adapter = gruntas_harness::sync::designated::account_adapter(
+        &w.root.join("gruntas"),
+        &w.root.join("daemon"),
+        &designation,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _ = rt.block_on(adapter.run(
+        &Run {
+            kind: RunKind::Triage,
+            model: None,
+            prompt: "go".into(),
+        },
+        &NoTools,
+    ));
+    assert_eq!(
+        variable_in(&dir.join("env-assistant")).as_deref(),
+        Some(TOKEN),
+        "a received login is passed to the assistant's runs"
+    );
 }

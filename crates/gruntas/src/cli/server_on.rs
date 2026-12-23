@@ -22,7 +22,7 @@
 //!   may not write `server.json`.
 
 use super::Ctx;
-use gruntas_api::{fail, Error};
+use gruntas_api::{Error, fail};
 use gruntas_harness::daemon::state::{self as server_state, ServerState};
 use gruntas_harness::daemon::{self, service};
 use std::time::{Duration, Instant};
@@ -52,7 +52,9 @@ impl Edge {
         match self {
             Edge::Root => "! The server is not started for root. To start it here:",
             Edge::Container => "! The server is not started in a container. To start it here:",
-            Edge::NoServiceManager => "! The server is not started, no service manager here. To start it:",
+            Edge::NoServiceManager => {
+                "! The server is not started, no service manager here. To start it:"
+            }
         }
     }
 
@@ -75,7 +77,11 @@ pub(super) fn exempt(ctx: &Ctx) -> bool {
 /// `GRUNTAS_TEST_ROOT` and `GRUNTAS_TEST_CONTAINER` (`1` or `0`) stand in
 /// for what the machine says.
 pub(super) fn edge(ctx: &Ctx) -> Option<Edge> {
-    let seam = |k: &str| Some(ctx.env(k)).filter(|v| cfg!(debug_assertions) && !v.is_empty()).map(|v| gruntas_api::truthy(&v));
+    let seam = |k: &str| {
+        Some(ctx.env(k))
+            .filter(|v| cfg!(debug_assertions) && !v.is_empty())
+            .map(|v| gruntas_api::truthy(&v))
+    };
     // SAFETY: geteuid has no preconditions and cannot fail.
     if seam("GRUNTAS_TEST_ROOT").unwrap_or_else(|| unsafe { libc::geteuid() } == 0) {
         return Some(Edge::Root);
@@ -97,7 +103,10 @@ fn no_manager(ctx: &Ctx) -> bool {
 /// the person stopped, or with nothing to keep it on; `status` says why an
 /// installed one does not answer; else `install`.
 pub(super) fn starts_with(ctx: &Ctx) -> &'static str {
-    let stopped = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped));
+    let stopped = gruntas_api::home::dir(ctx.io.env)
+        .ok()
+        .and_then(|h| server_state::read(&h))
+        .is_some_and(|s| s.off == Some(server_state::Off::Stopped));
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
     match (stopped || no_manager(ctx), installed) {
         (true, _) => "start",
@@ -109,22 +118,33 @@ pub(super) fn starts_with(ctx: &Ctx) -> &'static str {
 /// Docker's and Podman's marks, and the `container` variable they and
 /// systemd-nspawn set.
 fn in_container(ctx: &Ctx) -> bool {
-    std::path::Path::new("/.dockerenv").exists() || std::path::Path::new("/run/.containerenv").exists() || !ctx.env("container").is_empty()
+    std::path::Path::new("/.dockerenv").exists()
+        || std::path::Path::new("/run/.containerenv").exists()
+        || !ctx.env("container").is_empty()
 }
 
 fn on_path(ctx: &Ctx, bin: &str) -> bool {
-    ctx.env("PATH").split(':').filter(|d| !d.is_empty()).any(|d| std::path::Path::new(d).join(bin).is_file())
+    ctx.env("PATH")
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .any(|d| std::path::Path::new(d).join(bin).is_file())
 }
 
 /// Whether a server answers on this machine's socket now.
 pub(super) fn answering(ctx: &Ctx) -> bool {
-    daemon::status(ctx.io.env, super::VERSION).ok().flatten().is_some()
+    daemon::status(ctx.io.env, super::VERSION)
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// The answering server's mode (`service`, `started`, `on_demand`), if one
 /// answers.
 fn answering_mode(ctx: &Ctx) -> Option<Option<String>> {
-    daemon::status(ctx.io.env, super::VERSION).ok().flatten().map(|d| d.mode)
+    daemon::status(ctx.io.env, super::VERSION)
+        .ok()
+        .flatten()
+        .map(|d| d.mode)
 }
 
 /// Whether one answers by `until`, asked every 200 ms.
@@ -149,7 +169,10 @@ fn uid() -> u32 {
 /// Whether the service manager has the service loaded: systemd's
 /// `is-enabled`, launchd's `print`.
 pub(super) fn loaded(ctx: &Ctx) -> bool {
-    super::host::ran(ctx.io.env, &service::enabled(service::Platform::here(), uid()))
+    super::host::ran(
+        ctx.io.env,
+        &service::enabled(service::Platform::here(), uid()),
+    )
 }
 
 /// `server.json` changed by the CLI; unwritten is said in the daemon's way,
@@ -178,8 +201,22 @@ pub(super) fn register(ctx: &Ctx) -> Result<(), Error> {
         super::journey::record(super::journey::Event::Command(&c.join(" ")));
         match service::output(&c, ctx.io.env) {
             Ok(o) if o.status.success() => {}
-            Ok(o) => return Err(fail("service_failed", format!("{} failed: {}", c.join(" "), String::from_utf8_lossy(&o.stderr).trim()))),
-            Err(e) => return Err(fail("service_failed", format!("{} could not run: {e}", c.join(" ")))),
+            Ok(o) => {
+                return Err(fail(
+                    "service_failed",
+                    format!(
+                        "{} failed: {}",
+                        c.join(" "),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ),
+                ));
+            }
+            Err(e) => {
+                return Err(fail(
+                    "service_failed",
+                    format!("{} could not run: {e}", c.join(" ")),
+                ));
+            }
         }
     }
     Ok(())
@@ -202,7 +239,12 @@ pub(super) fn bring_up(ctx: &mut Ctx, login: bool) -> Result<(), Error> {
         }
         if Instant::now() >= deadline {
             note_loaded(ctx);
-            return Err(tried.err().unwrap_or_else(|| fail("service_failed", format!("the server did not answer within {} s", UP_WITHIN.as_secs()))));
+            return Err(tried.err().unwrap_or_else(|| {
+                fail(
+                    "service_failed",
+                    format!("the server did not answer within {} s", UP_WITHIN.as_secs()),
+                )
+            }));
         }
         std::thread::sleep(Duration::from_secs(1));
         if service::Platform::here() == service::Platform::Launchd && loaded(ctx) {
@@ -245,16 +287,28 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<S
     let running = match &mode {
         None => false,
         Some(_) if installed => note_loaded(ctx),
-        Some(m) => super::host::detached_on(ctx.io.env) || (m.as_deref() == Some("started") && edge(ctx).is_some()),
+        Some(m) => {
+            super::host::detached_on(ctx.io.env)
+                || (m.as_deref() == Some("started") && edge(ctx).is_some())
+        }
     };
     if running {
         return Ok((Outcome::Running, vec!["✓ Running in the background".into()]));
     }
     // The person's stop holds against setup off a terminal, an agent's or an
     // upgrade's (D3); their own setup at the terminal starts it again.
-    let stopped = gruntas_api::home::dir(ctx.io.env).ok().and_then(|h| server_state::read(&h)).is_some_and(|s| s.off == Some(server_state::Off::Stopped));
+    let stopped = gruntas_api::home::dir(ctx.io.env)
+        .ok()
+        .and_then(|h| server_state::read(&h))
+        .is_some_and(|s| s.off == Some(server_state::Off::Stopped));
     if stopped && !person {
-        return Ok((Outcome::NotStarted, vec!["! The server is stopped, as you left it. To start it:".into(), "  gruntas server start".into()]));
+        return Ok((
+            Outcome::NotStarted,
+            vec![
+                "! The server is stopped, as you left it. To start it:".into(),
+                "  gruntas server start".into(),
+            ],
+        ));
     }
     let edge = edge(ctx);
     // A question cancelled leaves the person's stop as it was.
@@ -263,7 +317,9 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<S
         None => true,
     };
     if stopped {
-        note(ctx, |s| s.off = s.off.filter(|o| *o != server_state::Off::Stopped));
+        note(ctx, |s| {
+            s.off = s.off.filter(|o| *o != server_state::Off::Stopped)
+        });
     }
     if let Some(edge) = edge {
         if !yes {
@@ -271,10 +327,17 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<S
             if (person || mode.is_none())
                 && let Err(e) = super::server::decline(true)
             {
-                ctx.warn(&format!("Could not keep the no, the next setup asks again: {}", e.fix()));
+                ctx.warn(&format!(
+                    "Could not keep the no, the next setup asks again: {}",
+                    e.fix()
+                ));
             }
             // The person who said no knows; off a terminal, say how.
-            let lines = if person { Vec::new() } else { vec![edge.not_started().into(), format!("  {}", edge.command())] };
+            let lines = if person {
+                Vec::new()
+            } else {
+                vec![edge.not_started().into(), format!("  {}", edge.command())]
+            };
             return Ok((Outcome::NotStarted, lines));
         }
         // Nothing to keep it on (root or a container has seldom either): a
@@ -295,20 +358,33 @@ pub(super) fn setup_lines(ctx: &mut Ctx, person: bool) -> Result<(Outcome, Vec<S
         let _ = super::host::apply_service(ctx, false, false, false);
         return Ok(stayed(ctx));
     }
-    Ok((Outcome::Failed, vec!["✗ The server did not start. To see why:".into(), "  gruntas server status".into()]))
+    Ok((
+        Outcome::Failed,
+        vec![
+            "✗ The server did not start. To see why:".into(),
+            "  gruntas server status".into(),
+        ],
+    ))
 }
 
 /// The edge case's question (D2): no by default, and safe to default, so
 /// with no one to ask it is a no (CLI language D4).
 pub(super) fn question() -> crate::output::problem::Question {
-    crate::output::problem::Question::yes_no("start_server", "Start the gruntas server here?").safe_default("n")
+    crate::output::problem::Question::yes_no("start_server", "Start the gruntas server here?")
+        .safe_default("n")
 }
 
 /// An edge case's yes with nothing to keep the server on: `stay`, said.
 fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
     match stay(ctx) {
-        Ok(()) => (Outcome::Started, vec!["✓ Running in the background, until it stops".into()]),
-        Err(e) => (Outcome::Failed, vec![format!("✗ The server did not start: {}", e.fix())]),
+        Ok(()) => (
+            Outcome::Started,
+            vec!["✓ Running in the background, until it stops".into()],
+        ),
+        Err(e) => (
+            Outcome::Failed,
+            vec![format!("✗ The server did not start: {}", e.fix())],
+        ),
     }
 }
 
@@ -323,15 +399,27 @@ fn stayed(ctx: &Ctx) -> (Outcome, Vec<String>) {
 /// nothing, so it counts towards neither the backoff nor the wait for one
 /// coming up: the next command outside the sandbox starts the server at once.
 pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
-    if ctx.f.help || matches!(words.first().map(String::as_str), Some("server" | "host" | "enrol" | "setup")) || exempt(ctx) {
+    if ctx.f.help
+        || matches!(
+            words.first().map(String::as_str),
+            Some("server" | "host" | "enrol" | "setup")
+        )
+        || exempt(ctx)
+    {
         return;
     }
-    let Ok(home) = gruntas_api::home::dir(ctx.io.env) else { return };
+    let Ok(home) = gruntas_api::home::dir(ctx.io.env) else {
+        return;
+    };
     let now = jiff::Timestamp::now().as_millisecond();
     // The common case reads one small file, and runs nothing.
     let state = server_state::read(&home);
     let is_down = state.as_ref().is_some_and(|s| due(s, now).is_some());
-    if !is_down && !state.as_ref().is_some_and(|s| unloaded_due(s, now).is_some()) {
+    if !is_down
+        && !state
+            .as_ref()
+            .is_some_and(|s| unloaded_due(s, now).is_some())
+    {
         return;
     }
     let installed = service::path(service::Platform::here(), ctx.io.env).is_ok_and(|p| p.is_file());
@@ -349,7 +437,11 @@ pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     let (mut go, mut sure) = (false, false);
     // Decided again under the file's lock: two commands at once restart it once.
     let decided = server_state::update(&home, now, |s| {
-        if let Some(kept) = if is_down { due(s, now) } else { unloaded_due(s, now) } {
+        if let Some(kept) = if is_down {
+            due(s, now)
+        } else {
+            unloaded_due(s, now)
+        } {
             sure = surely_down(s, ns.as_deref());
             s.restarts = kept;
             s.restarts.push(now);
@@ -359,7 +451,17 @@ pub(super) fn on_use(ctx: &mut Ctx, words: &[String]) {
     match decided {
         // One that may not write the file restarts nothing: the backoff
         // would not hold.
-        Err(_) => sure = server_state::read(&home).is_some_and(|s| (if is_down { due(&s, now) } else { unloaded_due(&s, now) }).is_some() && surely_down(&s, ns.as_deref())),
+        Err(_) => {
+            sure = server_state::read(&home).is_some_and(|s| {
+                (if is_down {
+                    due(&s, now)
+                } else {
+                    unloaded_due(&s, now)
+                })
+                .is_some()
+                    && surely_down(&s, ns.as_deref())
+            })
+        }
         Ok(()) if !go => return,
         Ok(()) if installed => {
             if restart(ctx) {
@@ -392,14 +494,20 @@ fn surely_down(s: &ServerState, ns: Option<&str>) -> bool {
 /// What a refused restart says: the repair that works from where it is
 /// read. An agent's is the MCP tool, which runs outside its sandbox.
 fn down(agent: bool) -> &'static str {
-    if agent { "The server is down. Call the MCP tool gruntas_doctor with fix: true" } else { "The server is down. Run in a terminal: gruntas doctor --fix" }
+    if agent {
+        "The server is down. Call the MCP tool gruntas_doctor with fix: true"
+    } else {
+        "The server is down. Run in a terminal: gruntas doctor --fix"
+    }
 }
 
 /// A server started outside a service, with no idle exit, as `gruntas
 /// server start` starts one where none is installed.
 pub(super) fn stay(ctx: &Ctx) -> Result<(), Error> {
     let spawn = super::host::spawner(ctx)?;
-    daemon::stay(ctx.io.env, super::VERSION, &spawn).map(|_| ()).map_err(|e| fail(&e.code, e.message))
+    daemon::stay(ctx.io.env, super::VERSION, &spawn)
+        .map(|_| ())
+        .map_err(|e| fail(&e.code, e.message))
 }
 
 /// Whether restart-on-use starts the server in `s` at `now_ms`: the
@@ -412,7 +520,12 @@ fn due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
     if s.off.is_some() || !s.down(alive) {
         return None;
     }
-    let kept: Vec<i64> = s.restarts.iter().copied().filter(|t| now_ms - t < BACKOFF_WINDOW_MS).collect();
+    let kept: Vec<i64> = s
+        .restarts
+        .iter()
+        .copied()
+        .filter(|t| now_ms - t < BACKOFF_WINDOW_MS)
+        .collect();
     if kept.len() >= BACKOFF_MAX || kept.last().is_some_and(|t| now_ms - t < RESTARTING_MS) {
         return None;
     }
@@ -428,7 +541,14 @@ fn unloaded_due(s: &ServerState, now_ms: i64) -> Option<Vec<i64>> {
     if s.answering && s.pid.is_some_and(alive) {
         return None;
     }
-    due(&ServerState { answering: false, manager_stopped: true, ..s.clone() }, now_ms)
+    due(
+        &ServerState {
+            answering: false,
+            manager_stopped: true,
+            ..s.clone()
+        },
+        now_ms,
+    )
 }
 
 /// Whether process `pid` is alive (another user's counts).
@@ -448,7 +568,10 @@ fn alive(pid: u32) -> bool {
 /// command registered meanwhile, which is loaded all the same.
 fn restart(ctx: &Ctx) -> bool {
     if loaded(ctx) {
-        let started = super::host::ran(ctx.io.env, &service::start(service::Platform::here(), uid()));
+        let started = super::host::ran(
+            ctx.io.env,
+            &service::start(service::Platform::here(), uid()),
+        );
         note_loaded(ctx);
         return started;
     }
@@ -463,7 +586,12 @@ mod tests {
 
     fn crashed(restarts: Vec<i64>) -> ServerState {
         // A pid no process has: the kernel's limit is below it.
-        ServerState { answering: true, pid: Some(i32::MAX as u32), restarts, ..Default::default() }
+        ServerState {
+            answering: true,
+            pid: Some(i32::MAX as u32),
+            restarts,
+            ..Default::default()
+        }
     }
 
     /// D3: a crash is restarted, the person's off never, and a crash loop
@@ -473,24 +601,88 @@ mod tests {
         let now = 100 * 60_000;
         assert_eq!(due(&crashed(vec![]), now), Some(vec![]));
         // An old restart falls out of the window.
-        assert_eq!(due(&crashed(vec![now - 11 * 60_000, now - 60_000]), now), Some(vec![now - 60_000]));
-        assert_eq!(due(&crashed(vec![now - 9 * 60_000, now - 5 * 60_000, now - 60_000]), now), None, "a fourth within 10 minutes");
-        assert_eq!(due(&crashed(vec![now - 5_000]), now), None, "one just restarted is still coming up");
+        assert_eq!(
+            due(&crashed(vec![now - 11 * 60_000, now - 60_000]), now),
+            Some(vec![now - 60_000])
+        );
+        assert_eq!(
+            due(
+                &crashed(vec![now - 9 * 60_000, now - 5 * 60_000, now - 60_000]),
+                now
+            ),
+            None,
+            "a fourth within 10 minutes"
+        );
+        assert_eq!(
+            due(&crashed(vec![now - 5_000]), now),
+            None,
+            "one just restarted is still coming up"
+        );
         for off in [server_state::Off::Stopped, server_state::Off::Declined] {
-            assert_eq!(due(&ServerState { off: Some(off), ..crashed(vec![]) }, now), None, "{off:?}");
+            assert_eq!(
+                due(
+                    &ServerState {
+                        off: Some(off),
+                        ..crashed(vec![])
+                    },
+                    now
+                ),
+                None,
+                "{off:?}"
+            );
         }
-        let ended = ServerState { answering: false, ..crashed(vec![]) };
+        let ended = ServerState {
+            answering: false,
+            ..crashed(vec![])
+        };
         assert_eq!(due(&ended, now), None, "it ended by itself");
         // R-ONB2-10: the service manager's stop is restarted, with the same
         // backoff, and never over the person's off.
-        let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
+        let stopped = ServerState {
+            answering: false,
+            manager_stopped: true,
+            ..crashed(vec![])
+        };
         assert_eq!(due(&stopped, now), Some(vec![]));
-        assert_eq!(due(&ServerState { restarts: vec![now - 5_000], ..stopped.clone() }, now), None, "one just restarted");
-        assert_eq!(due(&ServerState { restarts: vec![now - 3 * 60_000, now - 2 * 60_000, now - 60_000], ..stopped.clone() }, now), None, "backs off");
+        assert_eq!(
+            due(
+                &ServerState {
+                    restarts: vec![now - 5_000],
+                    ..stopped.clone()
+                },
+                now
+            ),
+            None,
+            "one just restarted"
+        );
+        assert_eq!(
+            due(
+                &ServerState {
+                    restarts: vec![now - 3 * 60_000, now - 2 * 60_000, now - 60_000],
+                    ..stopped.clone()
+                },
+                now
+            ),
+            None,
+            "backs off"
+        );
         for off in [server_state::Off::Stopped, server_state::Off::Declined] {
-            assert_eq!(due(&ServerState { off: Some(off), ..stopped.clone() }, now), None, "{off:?}");
+            assert_eq!(
+                due(
+                    &ServerState {
+                        off: Some(off),
+                        ..stopped.clone()
+                    },
+                    now
+                ),
+                None,
+                "{off:?}"
+            );
         }
-        let running = ServerState { pid: Some(std::process::id()), ..crashed(vec![]) };
+        let running = ServerState {
+            pid: Some(std::process::id()),
+            ..crashed(vec![])
+        };
         assert_eq!(due(&running, now), None, "it runs");
     }
 
@@ -500,7 +692,11 @@ mod tests {
         for edge in [Edge::Root, Edge::Container, Edge::NoServiceManager] {
             // As setup's server step prints it: the glyph in column 0.
             let screen = format!("{}\n    {}\n", edge.not_started(), edge.command());
-            assert_eq!(crate::output::screen::lint_kind(&screen, crate::output::screen::Kind::OneThing), [], "{screen}");
+            assert_eq!(
+                crate::output::screen::lint_kind(&screen, crate::output::screen::Kind::OneThing),
+                [],
+                "{screen}"
+            );
         }
     }
 
@@ -508,11 +704,24 @@ mod tests {
     /// its manager's stop, which it wrote itself, is said there.
     #[test]
     fn r_onb2_10_a_crash_is_not_said_where_pids_are_others() {
-        let stopped = ServerState { answering: false, manager_stopped: true, ..crashed(vec![]) };
-        let of = |ns: &str, s: ServerState| ServerState { pid_ns: Some(ns.into()), ..s };
-        assert!(surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[1]")) && !surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[2]")));
+        let stopped = ServerState {
+            answering: false,
+            manager_stopped: true,
+            ..crashed(vec![])
+        };
+        let of = |ns: &str, s: ServerState| ServerState {
+            pid_ns: Some(ns.into()),
+            ..s
+        };
+        assert!(
+            surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[1]"))
+                && !surely_down(&of("pid:[1]", crashed(vec![])), Some("pid:[2]"))
+        );
         // Written by an earlier release, which did not say: not known.
-        assert!(!surely_down(&crashed(vec![]), Some("pid:[1]")) && surely_down(&crashed(vec![]), None), "no namespaces on macOS");
+        assert!(
+            !surely_down(&crashed(vec![]), Some("pid:[1]")) && surely_down(&crashed(vec![]), None),
+            "no namespaces on macOS"
+        );
         assert!(surely_down(&of("pid:[1]", stopped), Some("pid:[2]")));
     }
 
@@ -521,7 +730,11 @@ mod tests {
     fn r_onb2_10_the_refused_restarts_line_passes_d18() {
         for agent in [false, true] {
             let line = crate::output::warning(false, down(agent));
-            assert_eq!(crate::output::screen::lint_kind(&line, crate::output::screen::Kind::OneThing), [], "{line}");
+            assert_eq!(
+                crate::output::screen::lint_kind(&line, crate::output::screen::Kind::OneThing),
+                [],
+                "{line}"
+            );
         }
     }
 }

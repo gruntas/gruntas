@@ -4,7 +4,9 @@
 //! token, the window, the headers, the length and the digest.
 
 use crate::auth::authenticate;
-use crate::errors::{already_finalized, body_strings, not_found, parameter_missing, refuse_if_gone};
+use crate::errors::{
+    already_finalized, body_strings, not_found, parameter_missing, refuse_if_gone,
+};
 use crate::http::{Req, Resp};
 use crate::image::image_size;
 use crate::store::{App, authorized_to_write, base64_sum, sha256_hex};
@@ -56,7 +58,14 @@ pub fn put_object(app: &App, req: &mut Req, key: &str) -> Resp {
     let found = {
         let s = app.lock();
         s.by_storage_key(key).map(|a| {
-            (a.slug.clone(), a.upload_tok.clone(), a.content_type.clone(), a.checksum.clone(), a.byte_size, a.upload_til)
+            (
+                a.slug.clone(),
+                a.upload_tok.clone(),
+                a.content_type.clone(),
+                a.checksum.clone(),
+                a.byte_size,
+                a.upload_til,
+            )
         })
     };
     if found.is_none()
@@ -78,7 +87,9 @@ pub fn put_object(app: &App, req: &mut Req, key: &str) -> Resp {
     }
     // The digest is signed as a header, so storage refuses before reading the
     // body when it is missing or altered.
-    if !want_sum.is_empty() && req.header("x-amz-checksum-sha256").unwrap_or("") != base64_sum(&want_sum) {
+    if !want_sum.is_empty()
+        && req.header("x-amz-checksum-sha256").unwrap_or("") != base64_sum(&want_sum)
+    {
         return Resp::xml(403, "SignatureDoesNotMatch");
     }
     let Ok(bytes) = req.read_body(want_size as u64 + 1) else {
@@ -118,7 +129,9 @@ pub fn get_object(app: &App, key: &str) -> Resp {
         }
         content_type = &a.content_type;
     }
-    let Some(bytes) = bytes else { return Resp::xml(404, "NoSuchKey") };
+    let Some(bytes) = bytes else {
+        return Resp::xml(404, "NoSuchKey");
+    };
     // The type the object was stored with: og:image is only an image to an
     // unfurler if this says so.
     let mut resp = Resp::empty(200);

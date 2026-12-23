@@ -22,8 +22,16 @@ pub fn error(status: u16, code: &str, message: &str, details: Option<Json>) -> R
 pub fn invalid(field: &str, problem: &str) -> Resp {
     let mut message = field.replace('_', " ");
     message[..1].make_ascii_uppercase();
-    let details = Json::map_of(vec![(field.to_owned(), Json::Arr(vec![Json::str(problem)]))]);
-    error(422, "invalid", &format!("{message} {problem}"), Some(details))
+    let details = Json::map_of(vec![(
+        field.to_owned(),
+        Json::Arr(vec![Json::str(problem)]),
+    )]);
+    error(
+        422,
+        "invalid",
+        &format!("{message} {problem}"),
+        Some(details),
+    )
 }
 
 pub fn not_found() -> Resp {
@@ -31,15 +39,30 @@ pub fn not_found() -> Resp {
 }
 
 pub fn unauthorized() -> Resp {
-    error(401, "unauthorized", "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.", None)
+    error(
+        401,
+        "unauthorized",
+        "Provide a valid API key as `Authorization: Bearer krowk_sk_...`.",
+        None,
+    )
 }
 
 pub fn parameter_missing(name: &str) -> Resp {
-    error(400, "parameter_missing", &format!("Missing required parameter: {name}."), None)
+    error(
+        400,
+        "parameter_missing",
+        &format!("Missing required parameter: {name}."),
+        None,
+    )
 }
 
 pub fn already_finalized(slug: &str) -> Resp {
-    error(409, "already_finalized", &format!("{slug} is already finalized — declare a new artifact for new bytes"), None)
+    error(
+        409,
+        "already_finalized",
+        &format!("{slug} is already finalized — declare a new artifact for new bytes"),
+        None,
+    )
 }
 
 /// The one refusal an Idempotency-Key adds: 409, since what refuses it is a
@@ -48,7 +71,9 @@ pub fn key_reused(slug: &str) -> Resp {
     error(
         409,
         "idempotency_key_reused",
-        &format!("this Idempotency-Key already created {slug} from a different request — send a new key to create something else"),
+        &format!(
+            "this Idempotency-Key already created {slug} from a different request — send a new key to create something else"
+        ),
         None,
     )
 }
@@ -56,8 +81,11 @@ pub fn key_reused(slug: &str) -> Resp {
 /// The shared_needs_key / private_needs_key refusal: a keyless upload lands in
 /// the anonymous workspace, which nobody is a member of.
 pub fn needs_key(visibility: &str) -> Resp {
-    let (code, what) =
-        if visibility == "shared" { ("shared_needs_key", "shared") } else { ("private_needs_key", "private") };
+    let (code, what) = if visibility == "shared" {
+        ("shared_needs_key", "shared")
+    } else {
+        ("private_needs_key", "private")
+    };
     error(
         422,
         code,
@@ -73,11 +101,19 @@ pub fn needs_key(visibility: &str) -> Resp {
 /// registry's 30 characters (ellipsis included) on a character boundary.
 pub fn refuse_visibility(asked: &str, verb: &str) -> Resp {
     let chars: Vec<char> = asked.chars().collect();
-    let asked = if chars.len() > 30 { chars[..27].iter().collect::<String>() + "..." } else { asked.to_owned() };
+    let asked = if chars.len() > 30 {
+        chars[..27].iter().collect::<String>() + "..."
+    } else {
+        asked.to_owned()
+    };
     error(
         422,
         "visibility_unavailable",
-        &format!("{} is not a visibility you can {verb}. Send one of: {}.", go_quote(&asked), DECLARABLE_VISIBILITIES.join(", ")),
+        &format!(
+            "{} is not a visibility you can {verb}. Send one of: {}.",
+            go_quote(&asked),
+            DECLARABLE_VISIBILITIES.join(", ")
+        ),
         None,
     )
 }
@@ -110,12 +146,25 @@ fn go_quote(s: &str) -> String {
 /// takedown names nothing — echoing the filename would undo half of it.
 pub fn refuse_if_gone(s: &Store, a: &Artifact) -> Option<Resp> {
     if a.deleted_at.is_some() {
-        return Some(error(410, "taken_down", &format!("{} was taken down", a.slug), Some(Json::Obj(vec![]))));
+        return Some(error(
+            410,
+            "taken_down",
+            &format!("{} was taken down", a.slug),
+            Some(Json::Obj(vec![])),
+        ));
     }
     if s.expired(a) {
         let at = a.expires_at.map(rfc3339_nano).unwrap_or_default();
-        let details = Json::map([("filename", Json::str(&a.filename)), ("created_at", Json::str(&a.created_at))]);
-        return Some(error(410, "expired", &format!("{} expired at {at}", a.slug), Some(details)));
+        let details = Json::map([
+            ("filename", Json::str(&a.filename)),
+            ("created_at", Json::str(&a.created_at)),
+        ]);
+        return Some(error(
+            410,
+            "expired",
+            &format!("{} expired at {at}", a.slug),
+            Some(details),
+        ));
     }
     None
 }
@@ -132,7 +181,9 @@ pub enum Decoded {
 /// Decodes the body, answering the one failure every endpoint answers alike: a
 /// body that is not JSON is `bad_request`, since it has no parameter to name.
 pub fn decode(req: &mut Req, limit: u64) -> Result<Decoded, Resp> {
-    let Ok(raw) = req.read_body(limit) else { return Ok(Decoded::Failed) };
+    let Ok(raw) = req.read_body(limit) else {
+        return Ok(Decoded::Failed);
+    };
     match json::parse_first(&raw) {
         Ok(v) => Ok(Decoded::Value(v)),
         Err(ParseError::Empty) => Ok(Decoded::Empty),
@@ -141,7 +192,12 @@ pub fn decode(req: &mut Req, limit: u64) -> Result<Decoded, Resp> {
 }
 
 pub fn bad_request() -> Resp {
-    error(400, "bad_request", "The request body is not valid JSON.", None)
+    error(
+        400,
+        "bad_request",
+        "The request body is not valid JSON.",
+        None,
+    )
 }
 
 /// The string fields of a small body, as the endpoints that take one decode it:

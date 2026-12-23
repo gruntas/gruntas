@@ -30,10 +30,10 @@
 //! listed (`artifacts`), and nothing else of the worktree, which is removed.
 //! The supervisor copies them into the caller's working tree (`copy_back`).
 
-use super::handoff::{self, Bundle, Untracked, BUNDLE_V1, MAX_JOB};
+use super::handoff::{self, BUNDLE_V1, Bundle, MAX_JOB, Untracked};
 use crate::permissions::glob::Glob;
 use crate::protocol::{Item, LogBody, LogEvent, TurnStatus, Usage};
-use crate::worktree::setup::{run_in, Ended, Run};
+use crate::worktree::setup::{Ended, Run, run_in};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -76,8 +76,13 @@ fn ended_line(e: &Ended) -> String {
     match e {
         Ended::Exited(code) => format!("exit code {code}"),
         Ended::Signal(n) => format!("killed by signal {n}"),
-        Ended::Capped(bytes) => format!("stopped at its {} memory cap", crate::memcap::human(*bytes)),
-        Ended::TimedOut => format!("stopped after {} h, the most a command runs", MAX_RUN.as_secs() / 3600),
+        Ended::Capped(bytes) => {
+            format!("stopped at its {} memory cap", crate::memcap::human(*bytes))
+        }
+        Ended::TimedOut => format!(
+            "stopped after {} h, the most a command runs",
+            MAX_RUN.as_secs() / 3600
+        ),
         Ended::Interrupted => "stopped".into(),
         Ended::NotStarted(why) => format!("could not be started: {why}"),
     }
@@ -86,7 +91,13 @@ fn ended_line(e: &Ended) -> String {
 /// The exit code an answer's first line names; none for a command killed,
 /// stopped or never started.
 pub fn exit_code(summary: &str) -> Option<i32> {
-    summary.lines().next()?.strip_prefix("exit code ")?.trim().parse().ok()
+    summary
+        .lines()
+        .next()?
+        .strip_prefix("exit code ")?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// The output's last `TAIL_LINES` lines, at most `TAIL_BYTES` of them, with
@@ -152,20 +163,41 @@ fn plain(s: &str) -> String {
 /// as the module's docs say: how it ended and its output's last lines, its
 /// peak memory and its time. `origin` names the repository, which a heavy
 /// command's learned size is kept under (FL16).
-pub fn run(command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, home: Option<&Path>, origin: &str) -> Ran {
+pub fn run(
+    command: &str,
+    dir: &Path,
+    builds: Option<&crate::builds::Builds>,
+    home: Option<&Path>,
+    origin: &str,
+) -> Ran {
     let began = Instant::now();
     let deadline = began + MAX_RUN;
     let mut env: Vec<(String, String)> = builds.map(|b| b.share.clone()).unwrap_or_default();
     env.push(("GRUNTAS_RUN".into(), "1".into()));
-    let kind = home.and_then(|_| crate::sizes::command_kind(origin, command, &crate::builds::BuildsConfig::default().heavy_list()));
-    let size = home.zip(kind.as_deref()).and_then(|(h, k)| crate::sizes::size(h, k)).unwrap_or(crate::sizes::UNKNOWN);
+    let kind = home.and_then(|_| {
+        crate::sizes::command_kind(
+            origin,
+            command,
+            &crate::builds::BuildsConfig::default().heavy_list(),
+        )
+    });
+    let size = home
+        .zip(kind.as_deref())
+        .and_then(|(h, k)| crate::sizes::size(h, k))
+        .unwrap_or(crate::sizes::UNKNOWN);
     // Why it waited, each reason once, at the top of its output.
     let mut waited = String::new();
     let mut ended = None;
     // Every command takes a build slot: it is a build or a test, or it
     // would have run where it was asked.
     let _slot = match builds.and_then(|b| b.pool.as_ref()) {
-        Some(pool) => match crate::builds::wait_for_slot(pool, &crate::builds::Memory::now, size, &|| Instant::now() >= deadline, &mut |why| waited.push_str(&why)) {
+        Some(pool) => match crate::builds::wait_for_slot(
+            pool,
+            &crate::builds::Memory::now,
+            size,
+            &|| Instant::now() >= deadline,
+            &mut |why| waited.push_str(&why),
+        ) {
             Ok(Some(slot)) => Some(slot),
             Ok(None) => {
                 ended = Some(Ended::TimedOut);
@@ -183,8 +215,25 @@ pub fn run(command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, ho
         None => {
             let lowest = crate::keyboard::attended_now();
             // Capped as a heavy command is (FL15): a build or a test run.
-            let cap = builds.filter(|_| crate::builds::heavy(command) && crate::memcap::unavailable().is_none()).and_then(|b| crate::children::memory_bytes().map(|total| crate::memcap::cap(total, b.max_memory)));
-            let (e, out, _, m) = run_in(None, command, dir, &env, deadline, &|| false, Run { lowest, cap, measure: true });
+            let cap = builds
+                .filter(|_| crate::builds::heavy(command) && crate::memcap::unavailable().is_none())
+                .and_then(|b| {
+                    crate::children::memory_bytes()
+                        .map(|total| crate::memcap::cap(total, b.max_memory))
+                });
+            let (e, out, _, m) = run_in(
+                None,
+                command,
+                dir,
+                &env,
+                deadline,
+                &|| false,
+                Run {
+                    lowest,
+                    cap,
+                    measure: true,
+                },
+            );
             (e, out, m)
         }
     };
@@ -196,29 +245,50 @@ pub fn run(command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, ho
             _ => (-1, false),
         };
         let cores = cpu.map_or(0.0, |c| c.as_secs_f64() / took.as_secs_f64().max(0.001));
-        let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let _ = crate::sizes::record(home, kind, crate::sizes::Run { peak, cores, duration_ms: took.as_millis() as u64, status, capped, at_ms });
+        let at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let _ = crate::sizes::record(
+            home,
+            kind,
+            crate::sizes::Run {
+                peak,
+                cores,
+                duration_ms: took.as_millis() as u64,
+                status,
+                capped,
+                at_ms,
+            },
+        );
     }
     let mut out = waited.into_bytes();
     out.extend(output);
     let summary = format!("{}\n{}", ended_line(&ended), tail(&out));
-    Ran { summary: summary.trim_end().to_string(), peak_memory_bytes: measured.map(|(peak, _)| peak).filter(|p| *p > 0), took: began.elapsed() }
+    Ran {
+        summary: summary.trim_end().to_string(),
+        peak_memory_bytes: measured.map(|(peak, _)| peak).filter(|p| *p > 0),
+        took: began.elapsed(),
+    }
 }
 
 /// Why `globs` are not artifacts a call may list; none when they are.
 /// Relative, inside the working directory, and globs `Glob` reads.
 pub fn check_artifacts(globs: &[String]) -> Result<(), String> {
-    use gruntas_client::host_command::{MAX_ARTIFACTS, MAX_ARTIFACT_GLOB};
+    use gruntas_client::host_command::{MAX_ARTIFACT_GLOB, MAX_ARTIFACTS};
     if globs.len() > MAX_ARTIFACTS {
         return Err(format!("at most {MAX_ARTIFACTS} artifact globs"));
     }
     for g in globs {
         let t = g.trim();
         if t.is_empty() || t.len() > MAX_ARTIFACT_GLOB || t.chars().any(char::is_control) {
-            return Err(format!("{g:?} is not an artifact glob: 1 to {MAX_ARTIFACT_GLOB} printable bytes"));
+            return Err(format!(
+                "{g:?} is not an artifact glob: 1 to {MAX_ARTIFACT_GLOB} printable bytes"
+            ));
         }
         if t.starts_with('/') || t.starts_with('~') || t.split('/').any(|s| s == "..") {
-            return Err(format!("{g:?} reaches outside the working directory: artifacts are paths inside it, like target/junit.xml or coverage/**"));
+            return Err(format!(
+                "{g:?} reaches outside the working directory: artifacts are paths inside it, like target/junit.xml or coverage/**"
+            ));
         }
         Glob::new(t).map_err(|e| format!("{g:?}: {e}"))?;
     }
@@ -234,7 +304,10 @@ fn walk_root(glob: &str) -> PathBuf {
         return PathBuf::new();
     }
     let segments: Vec<&str> = glob.split('/').collect();
-    let literal = segments[..segments.len() - 1].iter().take_while(|s| !s.contains(['*', '?', '[', '{'])).copied();
+    let literal = segments[..segments.len() - 1]
+        .iter()
+        .take_while(|s| !s.contains(['*', '?', '[', '{']))
+        .copied();
     literal.filter(|s| !s.is_empty() && *s != ".").collect()
 }
 
@@ -251,42 +324,68 @@ pub fn artifacts(top: &Path, dir: &Path, globs: &[String]) -> Result<Vec<Untrack
     roots.sort();
     roots.dedup();
     // A root inside another is walked with it.
-    let roots: Vec<PathBuf> = roots.iter().filter(|r| !roots.iter().any(|o| o != *r && r.starts_with(o))).cloned().collect();
-    let sub = dir.strip_prefix(top).map(Path::to_path_buf).unwrap_or_default();
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .filter(|r| !roots.iter().any(|o| o != *r && r.starts_with(o)))
+        .cloned()
+        .collect();
+    let sub = dir
+        .strip_prefix(top)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let (mut found, mut bytes, mut walked) = (Vec::new(), 0u64, 0usize);
     for root in roots {
         let mut stack = vec![root];
         while let Some(rel) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else { continue };
+            let Ok(entries) = std::fs::read_dir(dir.join(&rel)) else {
+                continue;
+            };
             for e in entries.flatten() {
                 walked += 1;
                 if walked > MAX_WALKED {
-                    return Err(format!("the artifacts' globs reach more than {MAX_WALKED} files and directories: name them more narrowly"));
+                    return Err(format!(
+                        "the artifacts' globs reach more than {MAX_WALKED} files and directories: name them more narrowly"
+                    ));
                 }
                 let name = e.file_name();
                 let path = rel.join(&name);
                 let Ok(t) = e.file_type() else { continue };
-                if name.eq_ignore_ascii_case(".git") || crate::permissions::scope::fenced_dir(&sub.join(&path)).is_some() {
+                if name.eq_ignore_ascii_case(".git")
+                    || crate::permissions::scope::fenced_dir(&sub.join(&path)).is_some()
+                {
                     continue;
                 }
                 if t.is_dir() {
                     stack.push(path);
                 } else if t.is_file() && compiled.iter().any(|g| g.matches(&path)) {
-                    let meta = e.metadata().map_err(|err| format!("{}: {err}", path.display()))?;
+                    let meta = e
+                        .metadata()
+                        .map_err(|err| format!("{}: {err}", path.display()))?;
                     bytes += meta.len();
                     if bytes > MAX_JOB {
-                        return Err(format!("the artifacts come to more than {} MiB, so they cannot be returned", MAX_JOB >> 20));
+                        return Err(format!(
+                            "the artifacts come to more than {} MiB, so they cannot be returned",
+                            MAX_JOB >> 20
+                        ));
                     }
                     if found.len() >= MAX_ARTIFACT_FILES {
-                        return Err(format!("the artifacts' globs name more than {MAX_ARTIFACT_FILES} files: name them more narrowly"));
+                        return Err(format!(
+                            "the artifacts' globs name more than {MAX_ARTIFACT_FILES} files: name them more narrowly"
+                        ));
                     }
-                    let content = std::fs::read(e.path()).map_err(|err| format!("{}: {err}", path.display()))?;
+                    let content = std::fs::read(e.path())
+                        .map_err(|err| format!("{}: {err}", path.display()))?;
                     #[cfg(unix)]
-                    let executable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+                    let executable =
+                        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
                     #[cfg(not(unix))]
                     let executable = false;
                     let from_top = sub.join(&path).to_string_lossy().replace('\\', "/");
-                    found.push(Untracked { path: from_top, executable, bytes: content });
+                    found.push(Untracked {
+                        path: from_top,
+                        executable,
+                        bytes: content,
+                    });
                 }
             }
         }
@@ -306,7 +405,8 @@ fn inside(rel: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    (!out.as_os_str().is_empty() && crate::permissions::scope::fenced_dir(&out).is_none()).then_some(out)
+    (!out.as_os_str().is_empty() && crate::permissions::scope::fenced_dir(&out).is_none())
+        .then_some(out)
 }
 
 /// `result`'s artifacts written into the working tree `cwd` is in, at their
@@ -317,35 +417,63 @@ pub fn copy_back(result: &Bundle, cwd: &Path) -> Result<Vec<String>, String> {
     if result.untracked.is_empty() {
         return Ok(Vec::new());
     }
-    let out = gruntas_api::git::query(cwd).and_then(|mut c| c.args(["rev-parse", "--show-toplevel"]).output()).map_err(|e| format!("git rev-parse: {e}"))?;
+    let out = gruntas_api::git::query(cwd)
+        .and_then(|mut c| c.args(["rev-parse", "--show-toplevel"]).output())
+        .map_err(|e| format!("git rev-parse: {e}"))?;
     if !out.status.success() {
         return Err(format!("{} is not in a git repository", cwd.display()));
     }
     let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     let mut written = Vec::new();
     for f in &result.untracked {
-        let rel = inside(&f.path).ok_or_else(|| format!("the result names {:?}, which is not a path inside the working tree gruntas writes", f.path))?;
+        let rel = inside(&f.path).ok_or_else(|| {
+            format!(
+                "the result names {:?}, which is not a path inside the working tree gruntas writes",
+                f.path
+            )
+        })?;
         let mut at = top.clone();
         let parts: Vec<_> = rel.components().collect();
         for c in &parts[..parts.len() - 1] {
             at.push(c);
             match at.symlink_metadata() {
-                Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(format!("{} is not a directory, so {} was not written", at.display(), f.path)),
+                Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                    return Err(format!(
+                        "{} is not a directory, so {} was not written",
+                        at.display(),
+                        f.path
+                    ));
+                }
                 Ok(_) => {}
-                Err(_) => std::fs::create_dir(&at).map_err(|e| format!("create {}: {e}", at.display()))?,
+                Err(_) => {
+                    std::fs::create_dir(&at).map_err(|e| format!("create {}: {e}", at.display()))?
+                }
             }
         }
         let path = top.join(&rel);
         if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(format!("{} is a directory, so the artifact {} was not written over it", path.display(), f.path));
+            return Err(format!(
+                "{} is a directory, so the artifact {} was not written over it",
+                path.display(),
+                f.path
+            ));
         }
-        let tmp = path.with_file_name(format!(".{}.gruntas-{}", rel.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), gruntas_store::new_id()));
+        let tmp = path.with_file_name(format!(
+            ".{}.gruntas-{}",
+            rel.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default(),
+            gruntas_store::new_id()
+        ));
         let mut o = std::fs::OpenOptions::new();
         o.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, if f.executable { 0o755 } else { 0o644 });
         use std::io::Write as _;
-        let wrote = o.open(&tmp).and_then(|mut w| w.write_all(&f.bytes)).and_then(|()| std::fs::rename(&tmp, &path));
+        let wrote = o
+            .open(&tmp)
+            .and_then(|mut w| w.write_all(&f.bytes))
+            .and_then(|()| std::fs::rename(&tmp, &path));
         if let Err(e) = wrote {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("write {}: {e}", path.display()));
@@ -357,7 +485,18 @@ pub fn copy_back(result: &Bundle, cwd: &Path) -> Result<Vec<String>, String> {
 
 /// `result`'s artifacts as a result bundle for session `session`.
 pub fn bundle(session: &str, artifacts: Vec<Untracked>) -> Bundle {
-    Bundle { v: BUNDLE_V1, trust: None, session: session.to_string(), base: String::new(), subdir: String::new(), diff: Vec::new(), untracked: artifacts, transcript: None, commits: Vec::new(), prompt: String::new() }
+    Bundle {
+        v: BUNDLE_V1,
+        trust: None,
+        session: session.to_string(),
+        base: String::new(),
+        subdir: String::new(),
+        diff: Vec::new(),
+        untracked: artifacts,
+        transcript: None,
+        commits: Vec::new(),
+        prompt: String::new(),
+    }
 }
 
 /// The repository `dir` is in, normalised, for a learned size's kind
@@ -370,12 +509,29 @@ fn origin_of(dir: &Path) -> String {
 /// job packed from `cwd`'s state and applied in a fresh worktree of its
 /// repository under `worktrees`, the command run there, its artifacts copied
 /// into `cwd`'s working tree, and the worktree removed.
-pub fn local(cwd: &Path, command: &str, globs: &[String], worktrees: &Path, builds: Option<&crate::builds::Builds>, home: Option<&Path>) -> Result<Local, String> {
+pub fn local(
+    cwd: &Path,
+    command: &str,
+    globs: &[String],
+    worktrees: &Path,
+    builds: Option<&crate::builds::Builds>,
+    home: Option<&Path>,
+) -> Result<Local, String> {
     let id = gruntas_store::new_id();
     let job = handoff::pack_job(cwd, &id, command)?;
-    let out = gruntas_api::git::query(cwd).and_then(|mut c| c.args(["rev-parse", "--show-toplevel"]).output()).map_err(|e| format!("git rev-parse: {e}"))?;
+    let out = gruntas_api::git::query(cwd)
+        .and_then(|mut c| c.args(["rev-parse", "--show-toplevel"]).output())
+        .map_err(|e| format!("git rev-parse: {e}"))?;
     let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd: dir }, .. } = handoff::apply_job(&job, &top, worktrees)?;
+    let handoff::JobApplied {
+        applied:
+            handoff::Applied {
+                worktree,
+                held,
+                cwd: dir,
+            },
+        ..
+    } = handoff::apply_job(&job, &top, worktrees)?;
     let ran = run(command, &dir, builds, home, &origin_of(&top));
     let found = artifacts(&worktree.path, &dir, globs);
     let _ = crate::worktree::discard(&worktree);
@@ -388,7 +544,11 @@ pub fn local(cwd: &Path, command: &str, globs: &[String], worktrees: &Path, buil
             Vec::new()
         }
     };
-    Ok(Local { summary, peak_memory_bytes: ran.peak_memory_bytes, applied })
+    Ok(Local {
+        summary,
+        peak_memory_bytes: ran.peak_memory_bytes,
+        applied,
+    })
 }
 
 /// The synced session a command run for another machine logs its result
@@ -406,34 +566,70 @@ pub struct Log {
 
 impl Log {
     /// A new session for a run of `command` in `cwd`, its root event stored.
-    pub fn open(a: &super::announce::Announcer, signing: &gruntas_client::e2e::SigningKey, command: &str, cwd: &Path) -> Result<Log, String> {
-        let title: String = format!("run: {}", command.lines().next().unwrap_or_default()).chars().take(80).collect();
+    pub fn open(
+        a: &super::announce::Announcer,
+        signing: &gruntas_client::e2e::SigningKey,
+        command: &str,
+        cwd: &Path,
+    ) -> Result<Log, String> {
+        let title: String = format!("run: {}", command.lines().next().unwrap_or_default())
+            .chars()
+            .take(80)
+            .collect();
         let made = super::fleet::register(a, signing, &title)?;
         let env = |k: &str| std::env::var(k).unwrap_or_default();
         let relay = gruntas_api::relay_env(&a.api.base_url, &env);
         let me = a.device.to_string();
-        let lease = a.api.acquire_lease(&made.id, &me, LEASE, relay).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
-        let writer = super::store::Writer::take_up(a.api.clone(), made.keys, &made.id, made.wrapped, made.index, lease.fence)?;
+        let lease = a
+            .api
+            .acquire_lease(&made.id, &me, LEASE, relay)
+            .map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
+        let writer = super::store::Writer::take_up(
+            a.api.clone(),
+            made.keys,
+            &made.id,
+            made.wrapped,
+            made.index,
+            lease.fence,
+        )?;
         let token = std::sync::Arc::new(std::sync::Mutex::new(lease.token));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Renewed while the command runs, which may be hours.
         let (api, id, t, s) = (a.api.clone(), made.id.clone(), token.clone(), stop.clone());
-        let _ = std::thread::Builder::new().name("gruntas-run-lease".into()).spawn(move || {
-            let mut since = Instant::now();
-            while !s.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
-                if since.elapsed() < RENEW_EVERY {
-                    continue;
+        let _ = std::thread::Builder::new()
+            .name("gruntas-run-lease".into())
+            .spawn(move || {
+                let mut since = Instant::now();
+                while !s.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if since.elapsed() < RENEW_EVERY {
+                        continue;
+                    }
+                    since = Instant::now();
+                    let held = t.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Ok(l) = api.renew_lease(&id, &me, &held, LEASE, relay) {
+                        *t.lock().unwrap_or_else(|e| e.into_inner()) = l.token;
+                    }
                 }
-                since = Instant::now();
-                let held = t.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Ok(l) = api.renew_lease(&id, &me, &held, LEASE, relay) {
-                    *t.lock().unwrap_or_else(|e| e.into_inner()) = l.token;
-                }
-            }
+            });
+        let mut log = Log {
+            api: a.api.clone(),
+            id: made.id,
+            token,
+            writer,
+            last: None,
+            stop,
+        };
+        log.push(LogBody::SessionStarted {
+            cwd: cwd.display().to_string(),
+            gruntas_version: env!("CARGO_PKG_VERSION").into(),
+            protocol_version: crate::protocol::PROTOCOL_VERSION,
+            parent_session_id: None,
+            agent: None,
+            attendance: Some(crate::protocol::Attendance::Unattended),
+            started_by_session_id: None,
+            fenced: false,
         });
-        let mut log = Log { api: a.api.clone(), id: made.id, token, writer, last: None, stop };
-        log.push(LogBody::SessionStarted { cwd: cwd.display().to_string(), gruntas_version: env!("CARGO_PKG_VERSION").into(), protocol_version: crate::protocol::PROTOCOL_VERSION, parent_session_id: None, agent: None, attendance: Some(crate::protocol::Attendance::Unattended), started_by_session_id: None, fenced: false });
         log.flush()?;
         Ok(log)
     }
@@ -444,8 +640,16 @@ impl Log {
 
     fn push(&mut self, body: LogBody) {
         let id = gruntas_store::new_id();
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let ev = LogEvent { id: id.clone(), parent_id: self.last.replace(id), session_id: self.id.clone(), time_ms: at, body };
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let ev = LogEvent {
+            id: id.clone(),
+            parent_id: self.last.replace(id),
+            session_id: self.id.clone(),
+            time_ms: at,
+            body,
+        };
         if let Ok(v) = serde_json::to_value(ev) {
             self.writer.push(v);
         }
@@ -460,13 +664,21 @@ impl Log {
     /// and peak memory, and its artifacts' transport, stored under this
     /// session, when there are any. Artifacts that cannot be stored are
     /// said in the text; the answer still comes back.
-    pub fn finish(mut self, ran: &Ran, artifacts: Result<Vec<Untracked>, String>) -> Result<(), String> {
+    pub fn finish(
+        mut self,
+        ran: &Ran,
+        artifacts: Result<Vec<Untracked>, String>,
+    ) -> Result<(), String> {
         let mut summary = ran.summary.clone();
         let stored = match artifacts {
             Ok(files) if files.is_empty() => None,
             Ok(files) => {
                 let key: [u8; 32] = gruntas_client::e2e::random();
-                let sealed = gruntas_client::e2e::seal_transport(&key, &crate::daemon::ws::uuid(&self.id), &bundle(&self.id, files).encode());
+                let sealed = gruntas_client::e2e::seal_transport(
+                    &key,
+                    &crate::daemon::ws::uuid(&self.id),
+                    &bundle(&self.id, files).encode(),
+                );
                 match self.api.put_transport(&self.id, &sealed, &self.token()) {
                     Ok(t) => Some((t.slug, handoff::key_hex(&key))),
                     Err(e) => {
@@ -481,10 +693,30 @@ impl Log {
             }
         };
         let turn_id = gruntas_store::new_id();
-        self.push(LogBody::ItemCompleted { turn_id: turn_id.clone(), item_id: gruntas_store::new_id(), item: Item::AssistantText { text: summary } });
-        self.push(LogBody::TurnCompleted { turn_id: turn_id.clone(), status: TurnStatus::Completed, usage: Usage::default(), duration_ms: ran.took.as_millis() as u64, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: ran.peak_memory_bytes });
+        self.push(LogBody::ItemCompleted {
+            turn_id: turn_id.clone(),
+            item_id: gruntas_store::new_id(),
+            item: Item::AssistantText { text: summary },
+        });
+        self.push(LogBody::TurnCompleted {
+            turn_id: turn_id.clone(),
+            status: TurnStatus::Completed,
+            usage: Usage::default(),
+            duration_ms: ran.took.as_millis() as u64,
+            reported_cost_usd: None,
+            reported_tokens: None,
+            error: None,
+            peak_memory_bytes: ran.peak_memory_bytes,
+        });
         let (transport, key) = stored.unzip();
-        self.push(LogBody::TaskResult { turn_id, transport, key, against: String::new(), denied: Vec::new(), error: None });
+        self.push(LogBody::TaskResult {
+            turn_id,
+            transport,
+            key,
+            against: String::new(),
+            denied: Vec::new(),
+            error: None,
+        });
         // Tried again for a while: the answer is what the run was for.
         let mut tries = 0;
         loop {
@@ -513,7 +745,11 @@ mod tests {
 
     /// A scratch directory of the test's own, removed first.
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("gruntas-exec-{name}-{}-{}", std::process::id(), gruntas_store::new_id()));
+        let d = std::env::temp_dir().join(format!(
+            "gruntas-exec-{name}-{}-{}",
+            std::process::id(),
+            gruntas_store::new_id()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
     }
@@ -522,10 +758,16 @@ mod tests {
     /// exit code reads back from it; a command killed has none.
     #[test]
     fn fl25_the_answer_names_the_exit_code() {
-        assert_eq!(exit_code(&format!("{}\nok", ended_line(&Ended::Exited(3)))), Some(3));
+        assert_eq!(
+            exit_code(&format!("{}\nok", ended_line(&Ended::Exited(3)))),
+            Some(3)
+        );
         assert_eq!(exit_code(&ended_line(&Ended::Exited(0))), Some(0));
         assert_eq!(exit_code(&ended_line(&Ended::Signal(9))), None);
-        assert_eq!(exit_code(&ended_line(&Ended::NotStarted("no bash".into()))), None);
+        assert_eq!(
+            exit_code(&ended_line(&Ended::NotStarted("no bash".into()))),
+            None
+        );
     }
 
     /// FL25: the tail is the last 100 lines, without terminal escapes, a
@@ -536,18 +778,31 @@ mod tests {
         let t = tail(out.as_bytes());
         assert_eq!(t.lines().count(), TAIL_LINES);
         assert!(t.starts_with("line 51\n") && t.ends_with("line 150"), "{t}");
-        assert_eq!(tail(b"\x1b[31mFAILED\x1b[0m a\r\n10%\r50%\r100%\ndone\x07\n"), "FAILED a\n100%\ndone");
+        assert_eq!(
+            tail(b"\x1b[31mFAILED\x1b[0m a\r\n10%\r50%\r100%\ndone\x07\n"),
+            "FAILED a\n100%\ndone"
+        );
         assert!(tail(&vec![b'x'; 100_000]).len() <= TAIL_BYTES + 3);
     }
 
     /// FL25: artifact globs stay inside the working directory.
     #[test]
     fn fl25_artifact_globs_stay_inside_the_working_directory() {
-        assert!(check_artifacts(&["target/nextest/junit.xml".into(), "coverage/**".into(), "*.log".into()]).is_ok());
+        assert!(
+            check_artifacts(&[
+                "target/nextest/junit.xml".into(),
+                "coverage/**".into(),
+                "*.log".into()
+            ])
+            .is_ok()
+        );
         for bad in ["/etc/passwd", "../other/x", "a/../../b", "~/x", "", "{a,b"] {
             assert!(check_artifacts(&[bad.to_string()]).is_err(), "{bad}");
         }
-        assert_eq!(walk_root("target/nextest/*.xml"), PathBuf::from("target/nextest"));
+        assert_eq!(
+            walk_root("target/nextest/*.xml"),
+            PathBuf::from("target/nextest")
+        );
         assert_eq!(walk_root("coverage/**"), PathBuf::from("coverage"));
         assert_eq!(walk_root("*.log"), PathBuf::new());
         assert_eq!(walk_root("**/junit.xml"), PathBuf::new());
@@ -561,13 +816,25 @@ mod tests {
         let tmp = scratch("artifacts");
         let top = tmp.as_path();
         let dir = top.join("app");
-        for f in ["app/target/junit.xml", "app/target/debug/big.bin", "app/src/main.rs", "app/.claude/settings.json", "app/.git/config", "app/report.log"] {
+        for f in [
+            "app/target/junit.xml",
+            "app/target/debug/big.bin",
+            "app/src/main.rs",
+            "app/.claude/settings.json",
+            "app/.git/config",
+            "app/report.log",
+        ] {
             std::fs::create_dir_all(top.join(f).parent().unwrap()).unwrap();
             std::fs::write(top.join(f), f).unwrap();
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/hostname", dir.join("target/link.xml")).unwrap();
-        let got = artifacts(top, &dir, &["target/*.xml".into(), "*.log".into(), "*.json".into()]).unwrap();
+        let got = artifacts(
+            top,
+            &dir,
+            &["target/*.xml".into(), "*.log".into(), "*.json".into()],
+        )
+        .unwrap();
         let paths: Vec<&str> = got.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["app/report.log", "app/target/junit.xml"]);
         assert_eq!(got[1].bytes, b"app/target/junit.xml");
@@ -580,17 +847,50 @@ mod tests {
         let tmp = scratch("copy");
         let top = tmp.join("repo");
         std::fs::create_dir_all(&top).unwrap();
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&top).args(args).output().unwrap().status.success());
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&top)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
         git(&["init", "-q"]);
         std::fs::create_dir_all(top.join("target")).unwrap();
         std::fs::write(top.join("target/junit.xml"), "old").unwrap();
-        let file = |path: &str| Untracked { path: path.into(), executable: false, bytes: b"new".to_vec() };
-        let wrote = copy_back(&bundle("s", vec![file("target/junit.xml"), file("out/a.txt")]), &top).unwrap();
+        let file = |path: &str| Untracked {
+            path: path.into(),
+            executable: false,
+            bytes: b"new".to_vec(),
+        };
+        let wrote = copy_back(
+            &bundle("s", vec![file("target/junit.xml"), file("out/a.txt")]),
+            &top,
+        )
+        .unwrap();
         assert_eq!(wrote, ["target/junit.xml", "out/a.txt"]);
-        assert_eq!(std::fs::read_to_string(top.join("target/junit.xml")).unwrap(), "new");
-        assert_eq!(std::fs::read_to_string(top.join("out/a.txt")).unwrap(), "new");
-        for bad in ["../escape", "/abs", ".git/hooks/pre-commit", ".claude/settings.json"] {
-            assert!(copy_back(&bundle("s", vec![file(bad)]), &top).is_err(), "{bad}");
+        assert_eq!(
+            std::fs::read_to_string(top.join("target/junit.xml")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(top.join("out/a.txt")).unwrap(),
+            "new"
+        );
+        for bad in [
+            "../escape",
+            "/abs",
+            ".git/hooks/pre-commit",
+            ".claude/settings.json",
+        ] {
+            assert!(
+                copy_back(&bundle("s", vec![file(bad)]), &top).is_err(),
+                "{bad}"
+            );
         }
         #[cfg(unix)]
         {
@@ -609,8 +909,18 @@ mod tests {
     fn fl25_a_command_runs_and_answers() {
         let tmp = scratch("run");
         std::fs::write(tmp.join("marker"), "here").unwrap();
-        let ran = run("cat marker; echo; echo to-stderr >&2; exit 4", &tmp, None, None, "github.com/acme/app");
+        let ran = run(
+            "cat marker; echo; echo to-stderr >&2; exit 4",
+            &tmp,
+            None,
+            None,
+            "github.com/acme/app",
+        );
         assert_eq!(exit_code(&ran.summary), Some(4), "{}", ran.summary);
-        assert!(ran.summary.contains("here") && ran.summary.contains("to-stderr"), "{}", ran.summary);
+        assert!(
+            ran.summary.contains("here") && ran.summary.contains("to-stderr"),
+            "{}",
+            ran.summary
+        );
     }
 }
