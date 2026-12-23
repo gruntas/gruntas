@@ -1937,25 +1937,21 @@ mod pj09 {
     }
 
     #[test]
-    fn pj09_free_a_second_shared_project_is_refused_with_the_upgrade_line() {
+    fn pj09_free_shares_no_project_and_says_the_upgrade_line() {
         let w = world("free", "free");
-        assert!(matches!(w.maya.share(&w.ws, 0, APP).unwrap(), Shared::Shared { .. }), "Free shares one");
-        let said = w.maya.devices[0].api.shared_projects(&w.ws).unwrap();
-        assert_eq!((said.plan.as_str(), said.projects.len()), ("free", 1));
-        let refused = w.maya.share(&w.ws, 1, WEB).unwrap_err();
+        let refused = w.maya.share(&w.ws, 0, APP).unwrap_err();
         assert_eq!(refused.code, "upgrade");
         assert_eq!(refused.message, share::upgrade_line(NAME));
-        assert_eq!(refused.message, "Acme is on Free, which shares one project. Share more on Pro: gruntas billing");
-        assert_eq!(w.maya.workspace(&w.ws, 0).projects().len(), 1, "nothing more was signed");
+        assert_eq!(refused.message, "Acme is on Free, which is for one person. Share projects with your team on Pro: gruntas billing");
+        let said = w.maya.devices[0].api.shared_projects(&w.ws).unwrap();
+        assert_eq!((said.plan.as_str(), said.projects.len()), ("free", 0), "nothing was signed");
         // The registry holds the gate itself, for a client that skips it.
-        let mw = w.maya.workspace(&w.ws, 0);
         let l = pinned(people::read(&w.maya.me(0), &w.ws).unwrap());
-        let second = Share { project: [0x5c; 32], generation: 1, keys: [7; WRAPPED_KEYS_LEN], tags: vec![mw.tag(WEB).unwrap()] };
-        let e = l.next_entry(Change::Share(second), by(&w.maya, 0), T + 500).sign(&w.maya.devices[0].signing).unwrap();
+        let share = Share { project: [0x5c; 32], generation: 1, keys: [7; WRAPPED_KEYS_LEN], tags: vec![[0x5d; 32]] };
+        let e = l.next_entry(Change::Share(share), by(&w.maya, 0), T + 500).sign(&w.maya.devices[0].signing).unwrap();
         let refused = w.maya.devices[0].api.append_people(&w.ws, &[(&e.bytes[..], &e.signature[..])]).unwrap_err();
         assert_eq!(refused.code(), gruntas_api::projects::NEED_PRO);
-        // A member's request on Free past its one is refused before it is
-        // filed.
+        // A member's request on Free is refused before it is filed.
         assert_eq!(w.dana.share(&w.ws, 0, WEB).unwrap_err().code, "upgrade");
         assert!(share::requests(&w.maya.me(0), &w.maya.devices[0].device, &w.ws).unwrap().is_empty());
     }

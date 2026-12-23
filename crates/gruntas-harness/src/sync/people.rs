@@ -71,7 +71,7 @@ pub(crate) fn refused(code: &'static str, message: impl Into<String>) -> Refused
 }
 
 fn api(e: gruntas_api::Error) -> Refused {
-    // A share past Free's one (`project_share`), by the registry's code.
+    // A share on Free (`project_share`), by the registry's code.
     let code = match e.code() {
         c if c == gruntas_api::projects::NEED_PRO => "need_pro",
         c if c == gruntas_api::projects::NEED_BUSINESS => "need_business",

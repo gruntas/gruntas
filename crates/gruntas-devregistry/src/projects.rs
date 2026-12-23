@@ -9,7 +9,7 @@
 //! with the rest (`clusters.rs`). The stand-in reads only what its plan
 //! gates need from them — a share's and a restriction's project id
 //! (`people_list::Entry::decode`) — and refuses, before the clients' own
-//! verifier runs: a share past Free's one shared project (`402
+//! verifier runs: a share on Free, which is for one person (`402
 //! shared_projects_need_pro`), a restriction below Business (`402
 //! restricted_projects_need_business`). The plan is the posting key's
 //! (`auth::machine_limit`), as the stand-in's person belongs to one
@@ -57,16 +57,14 @@ pub fn plan(req: &Req) -> &'static str {
     }
 }
 
-/// The plan gates on a people-list post (D26): with `held` the entries the
-/// registry holds and `given` those posted, a refusal when the post shares
-/// a second project on Free or restricts one below Business.
-pub fn gate(req: &Req, held: &[crate::clusters::Signed], given: &[crate::clusters::Signed]) -> Result<(), Resp> {
-    let changes = |es: &[crate::clusters::Signed]| es.iter().filter_map(|e| Entry::decode(&e.bytes).ok().map(|e| e.change)).collect::<Vec<_>>();
-    let (held, given) = (changes(held), changes(given));
+/// The plan gates on a people-list post (D26): with `given` the entries
+/// posted, a refusal when they share a project on Free or restrict one
+/// below Business.
+pub fn gate(req: &Req, given: &[crate::clusters::Signed]) -> Result<(), Resp> {
+    let given = given.iter().filter_map(|e| Entry::decode(&e.bytes).ok().map(|e| e.change)).collect::<Vec<_>>();
     let plan = plan(req);
-    let shares = |c: &[Change]| c.iter().filter(|c| matches!(c, Change::Share(_))).count();
-    if plan == "free" && shares(&given) > 0 && shares(&held) + shares(&given) > 1 {
-        return Err(error(402, "shared_projects_need_pro", "Free shares one project with its workspace — share more on Pro: gruntas billing", None));
+    if plan == "free" && given.iter().any(|c| matches!(c, Change::Share(_))) {
+        return Err(error(402, "shared_projects_need_pro", "Free is for one person — share projects with your team on Pro: gruntas billing", None));
     }
     if plan != "business" && given.iter().any(|c| matches!(c, Change::Restrict(..))) {
         return Err(error(402, "restricted_projects_need_business", "Restricting a project to a cluster is on Business — open projects work now", None));
