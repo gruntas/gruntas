@@ -961,7 +961,7 @@ fn add_plugins(ctx: &mut Ctx, person: bool) {
         if ctx.format == Format::Json {
             let item = format!("plugin:{}", h.bin);
             emit(ctx, &Event::Step { v: 1, item: item.clone(), result: o.result, fix: o.fix.clone() });
-            if h.bin == "codex" && o.result == StepResult::Created {
+            if h.bin == "codex" && o.result == StepResult::Created && !o.approved {
                 emit(ctx, &Event::Attention { v: 1, item, human: Human { say: "approve the gruntas plugin once: type /hooks in Codex".into() } });
             }
         } else if o.result == StepResult::Failed {

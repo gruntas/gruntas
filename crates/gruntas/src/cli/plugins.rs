@@ -89,6 +89,9 @@ pub(super) struct Outcome {
     pub result: super::setup::StepResult,
     pub line: String,
     pub fix: Option<String>,
+    /// Codex's hooks were approved as its plugin was put in place
+    /// (R-T3-17): nothing is left to ask for with `/hooks`.
+    pub approved: bool,
 }
 
 /// Setup's plugin step (R-ONB-6, R-AUP-16): for each harness here lacking
@@ -129,6 +132,12 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             (StepResult::Failed, format!("Couldn't add the plugin to {}: {reason}. Try: {by_hand}", h.name), Some(by_hand.clone()))
         };
         let standing = budget.left(LIST_TIMEOUT).map(|t| h.standing(&here, from, t));
+        let mut hooks = false;
+        let mut approve = |ours: bool| {
+            let (ok, said) = approved(&budget, &here, &bin, h, ours);
+            hooks = ok;
+            said
+        };
         let (result, line, fix) = match standing {
             None => failed(OUT_OF_TIME),
             // A plugin that works stays as it is, and is said to; any other
@@ -140,7 +149,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Current) if fresh => {
                 let update = h.update(from);
                 match budget.run_all(&here, &bin, h.bin, &update) {
-                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true).1), None),
+                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approve(true)), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&update);
                         (StepResult::Failed, format!("Couldn't update the plugin in {}: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -152,7 +161,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Remote) => {
                 let switch = h.switch(home.as_deref().expect("only a local source finds a remote one"));
                 match budget.run_all(&here, &bin, h.bin, &switch) {
-                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true).1), None),
+                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approve(true)), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&switch);
                         (StepResult::Failed, format!("Couldn't move the plugin in {} to this release's copy: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -163,13 +172,13 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
                 match run_add(&budget, &here, &bin, h, &h.add(from), home.is_some()) {
                     Ok(ours) => {
                         record(ctx, h.bin, true);
-                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h, ours).1), None)
+                        (StepResult::Created, format!("{}{}", h.added, approve(ours)), None)
                     }
                     Err(reason) => failed(&reason),
                 }
             }
         };
-        outcomes.push(Outcome { harness: h, result, line, fix });
+        outcomes.push(Outcome { harness: h, result, line, fix, approved: hooks });
     }
     outcomes
 }
