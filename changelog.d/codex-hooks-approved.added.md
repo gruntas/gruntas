@@ -6,5 +6,9 @@
   reports as the gruntas plugin's are trusted: another plugin's, your
   own, and one you disabled keep their state. Setup's Codex line says
   `hooks approved`, or, when Codex can't be asked or lists none of them,
-  `hooks not approved: type /hooks in Codex`, and setup goes on. A launch
-  still writes nothing into an account.
+  `hooks not approved: type /hooks in Codex`, and setup goes on. A build
+  from source updates the plugin from whichever marketplace is named
+  `gruntas`, so its `gruntas upgrade` leaves the hooks to `/hooks`. Asking
+  Codex starts its app-server, which creates Codex's own state files in
+  that home on first start, as `codex` itself does. A launch still writes
+  nothing into an account.
