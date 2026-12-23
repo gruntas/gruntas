@@ -308,6 +308,40 @@ fn r_t3_14_a_launcher_outlives_gruntas() {
     }
 }
 
+/// R-T3-14: a gruntas a passthrough session started (the server, by its
+/// hooks) has passthrough's link in the runtime directory first on its PATH.
+/// The launchers never name it: it goes at logout, and they would run the
+/// plain harness from then on. One noted before is let go.
+#[test]
+fn a_launcher_never_runs_gruntas_from_the_runtime_directory() {
+    let b = Sandbox::new("runtime-link", &json!({}));
+    let stable = b.root.join("bin/gruntas");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_gruntas"), &stable).unwrap();
+    // As passthrough makes it: `<runtime>/gruntas/<home>/bin/<key>/gruntas`.
+    let session = b.root.join("run/gruntas/0123456789ab/bin/ba9876543210");
+    std::fs::create_dir_all(&session).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_gruntas"), session.join("gruntas")).unwrap();
+    let ephemeral = session.join("gruntas").display().to_string();
+    let named = |b: &Sandbox| std::fs::read_to_string(b.launcher("claude-work.sh")).unwrap();
+    let path = format!("{}:{}:/usr/bin:/bin", session.display(), b.root.join("bin").display());
+    b.command(&["setup", "--no-plugins"]).env("PATH", &path).output().unwrap();
+    let said = named(&b);
+    assert!(said.contains(&format!("exec {} run claude", stable.display())) && !said.contains(&ephemeral), "{said}");
+    // Only that link on the PATH: this binary by its own path.
+    std::fs::remove_file(&stable).unwrap();
+    b.command(&["setup", "--no-plugins"]).env("PATH", format!("{}:/usr/bin:/bin", session.display())).output().unwrap();
+    let said = named(&b);
+    let own = std::fs::canonicalize(env!("CARGO_BIN_EXE_gruntas")).unwrap();
+    assert!(said.contains(&format!("exec {} run claude", own.display())) && !said.contains(&ephemeral), "{said}");
+    // Noted by an earlier gruntas: let go.
+    let notes = b.root.join("home/.gruntas/t3.json");
+    let mut n: Value = serde_json::from_slice(&std::fs::read(&notes).unwrap()).unwrap();
+    n["gruntas"] = json!(ephemeral);
+    std::fs::write(&notes, n.to_string()).unwrap();
+    b.command(&["setup", "--no-plugins"]).env("PATH", format!("{}:/usr/bin:/bin", session.display())).output().unwrap();
+    assert!(!named(&b).contains(&ephemeral), "{}", named(&b));
+}
+
 struct Daemon(Child);
 
 impl Drop for Daemon {
