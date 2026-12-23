@@ -140,7 +140,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Current) if fresh => {
                 let update = h.update(from);
                 match budget.run_all(&here, &bin, h.bin, &update) {
-                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true)), None),
+                    Ok(()) => (StepResult::Created, format!("plugin updated to this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true).1), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&update);
                         (StepResult::Failed, format!("Couldn't update the plugin in {}: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -152,7 +152,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
             Some(Standing::Remote) => {
                 let switch = h.switch(home.as_deref().expect("only a local source finds a remote one"));
                 match budget.run_all(&here, &bin, h.bin, &switch) {
-                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true)), None),
+                    Ok(()) => (StepResult::Created, format!("plugin now from this release · new sessions pick it up{}", approved(&budget, &here, &bin, h, true).1), None),
                     Err((_, reason)) => {
                         let by_hand = h.by_hand(&switch);
                         (StepResult::Failed, format!("Couldn't move the plugin in {} to this release's copy: {}. Try: {by_hand}", h.name, reason.trim_end_matches('.')), Some(by_hand))
@@ -163,7 +163,7 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
                 match run_add(&budget, &here, &bin, h, &h.add(from), home.is_some()) {
                     Ok(ours) => {
                         record(ctx, h.bin, true);
-                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h, ours)), None)
+                        (StepResult::Created, format!("{}{}", h.added, approved(&budget, &here, &bin, h, ours).1), None)
                     }
                     Err(reason) => failed(&reason),
                 }
@@ -179,15 +179,16 @@ pub(super) fn add(ctx: &Ctx, bins: &[&str]) -> Vec<Outcome> {
 /// nothing for another harness. A plugin not known to be `ours`, added
 /// from a marketplace already there in place of the one asked for, or
 /// updated on a source build from whichever marketplace is named
-/// `gruntas`, has its hooks left to the person.
-fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness, ours: bool) -> String {
+/// `gruntas`, has its hooks left to the person. Whether they were approved
+/// comes with it.
+fn approved(budget: &Budget, here: &Here, bin: &Path, h: &Harness, ours: bool) -> (bool, String) {
     if h.bin != "codex" {
-        return String::new();
+        return (false, String::new());
     }
     let ours = if ours { Ok(()) } else { Err("not added from gruntas's marketplace".to_string()) };
     match ours.and_then(|()| budget.left(LIST_TIMEOUT).ok_or(OUT_OF_TIME.to_string())).and_then(|t| gruntas_harness::plugins::trust_codex_hooks(here, bin, t)) {
-        Ok(()) => " · hooks approved".into(),
-        Err(_) => " · hooks not approved: type /hooks in Codex".into(),
+        Ok(()) => (true, " · hooks approved".into()),
+        Err(_) => (false, " · hooks not approved: type /hooks in Codex".into()),
     }
 }
 
@@ -483,11 +484,11 @@ fn offer_asking(ctx: &mut Ctx, origin: &Origin, rows: &[Row], latest: Option<&st
             // for any marketplace of that name.
             Some(bin) => budget.run_all(&here, &bin, h.bin, &commands).map(|()| origin.home.is_some()).map_err(|(_, e)| e),
         };
-        let said = match (&result, h.found(env)) {
+        let (ok, said) = match (&result, h.found(env)) {
             (Ok(ours), Some(bin)) => approved(&budget, &here, &bin, h, *ours),
-            _ => String::new(),
+            _ => (false, String::new()),
         };
-        approvals[i] = said.contains("hooks approved");
+        approvals[i] = ok;
         lines.push(match result {
             Ok(_) if *act == Act::Install => {
                 if on.is_none() {
