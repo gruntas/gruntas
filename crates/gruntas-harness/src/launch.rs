@@ -249,8 +249,9 @@ pub fn plan(req: &Request, read: &dyn Fn(&Path) -> std::io::Result<String>) -> R
                     let n = &settings["sandbox"]["network"];
                     let named = ["httpProxyPort", "socksProxyPort", "deniedDomains"].iter().any(|k| n.get(k).is_some());
                     // T3 Code's launchers too: one a session rewrote would run
-                    // unfenced, at T3 Code's next start.
-                    let kept: Vec<PathBuf> = req.hidden.iter().cloned().chain(t3_launchers(&req.plugin_dir)).collect();
+                    // unfenced, at T3 Code's next start. Named only when it
+                    // is there, so the sandbox never leaves a file in its place.
+                    let kept: Vec<PathBuf> = req.hidden.iter().cloned().chain(t3_launchers(&req.plugin_dir).filter(|p| p.is_dir())).collect();
                     ours = merge(ours, claude_attended(&kept, req.egress.filter(|_| !named)));
                 }
             }
@@ -799,7 +800,7 @@ mod tests {
         let want = json!({
             "sandbox": {
                 "network": { "allowedDomains": ["x.dev"], "allowAllUnixSockets": true, "httpProxyPort": 3128, "socksProxyPort": 1080 },
-                "filesystem": { "denyRead": ["/secret", "/h/.gruntas"], "allowWrite": ["~"], "denyWrite": ["/h/.gruntas", "/h/.local/share/gruntas/t3"] },
+                "filesystem": { "denyRead": ["/secret", "/h/.gruntas"], "allowWrite": ["~"], "denyWrite": ["/h/.gruntas"] },
                 "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
             },
             "permissions": { "deny": ["Bash(rm:*)", "Read(//h/.gruntas/**)"] },
@@ -813,6 +814,15 @@ mod tests {
         let args = vec!["--plugin-dir".to_string(), "/h/.local/share/gruntas/plugin".into(), "--settings".into(), s.to_string(), "--verbose".into(), "--model".into(), "sonnet".into(), "fix it".into()];
         assert_eq!(p.args, args, "one --settings, the person's other arguments untouched");
         assert!(p.sandboxed);
+        // T3 Code's launchers' directory is fenced only where it is: none
+        // at /h, so none named; one beside a real plugin directory, named.
+        let t = std::env::temp_dir().join(format!("gruntas-t3-deny-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("t3")).unwrap();
+        let mut req = request(Harness::Claude, Mode::Attended, inst, &[]);
+        req.plugin_dir = t.join("plugin");
+        let s = plan(&req, &no_file).unwrap().settings.unwrap();
+        assert_eq!(s["sandbox"]["filesystem"]["denyWrite"], json!(["/h/.gruntas", t.join("t3")]));
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]

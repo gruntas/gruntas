@@ -483,16 +483,18 @@ fn script(gruntas: &Path, env: &dyn Fn(&str) -> String, home: &Path, user: &Path
 /// read is an error, never taken for none: what the person deleted would be
 /// put back.
 fn notes(path: &Path) -> Result<Notes, String> {
-    match std::fs::read(path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} can't be read ({e}). Delete it and run gruntas setup", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Notes::default()),
+    match read(path, LAUNCHER_CAP * 256) {
+        Ok(Some(b)) => serde_json::from_slice(&b).map_err(|e| format!("{} can't be read ({e}). Delete it and run gruntas setup", path.display())),
+        Ok(None) => Ok(Notes::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
-/// `lock` held, or None while another holds it a couple of seconds on.
+/// `lock` held, or None while another holds it a couple of seconds on. A
+/// FIFO or a link there fails at once rather than blocking the open.
 fn hold(lock: &Path) -> std::io::Result<Option<std::fs::File>> {
-    let f = std::fs::File::create(lock)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(lock)?;
     for _ in 0..20 {
         match f.try_lock() {
             Ok(()) => return Ok(Some(f)),

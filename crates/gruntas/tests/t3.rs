@@ -4,7 +4,7 @@
 #![cfg(all(feature = "harness", unix))]
 
 use serde_json::{json, Value};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -399,6 +399,24 @@ fn nothing_in_the_launchers_directory_holds_a_command() {
     std::fs::set_permissions(b.launcher("claude-day.sh"), std::fs::Permissions::from_mode(0o4700)).unwrap();
     b.setup();
     assert_eq!(std::fs::metadata(b.launcher("claude-day.sh")).unwrap().mode() & 0o7777, 0o700);
+    // Nor does a FIFO at t3.json or t3.lock, or a t3.json that is a link to
+    // an endless file.
+    let (notes, lock) = (b.root.join("home/.gruntas/t3.json"), b.root.join("home/.gruntas/t3.lock"));
+    std::fs::remove_file(&notes).unwrap();
+    mkfifo(&notes);
+    assert!(b.within(30, &["setup", "--no-plugins"]).contains("t3.json"));
+    assert!(b.within(30, &["setup", "status"]).contains("t3.json"));
+    b.within(30, &["setup", "remove"]);
+    b.within(30, &["providers", "rename", "claude:day", "claude:eve"]);
+    std::fs::remove_file(&notes).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &notes).unwrap();
+    assert!(b.within(30, &["setup", "status"]).contains("t3.json"));
+    std::fs::remove_file(&notes).unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    mkfifo(&lock);
+    b.within(30, &["setup", "--no-plugins"]);
+    b.within(30, &["providers", "rename", "claude:eve", "claude:day"]);
+    assert!(std::fs::symlink_metadata(&lock).unwrap().file_type().is_fifo(), "not ours: left");
 }
 
 /// What gruntas can't read safely is left alone and said: settings that are

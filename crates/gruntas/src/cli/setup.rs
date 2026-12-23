@@ -997,8 +997,9 @@ fn t3_step(ctx: &mut Ctx, person: bool) {
 
 /// `gruntas setup status`, and `gruntas setup --dry-run` through the same
 /// path (D12, R-ONB-23): each harness's plugin, the server and the account
-/// as current or missing, changing nothing. Exits 0 only when every plugin
-/// and the server are current; the account is reported, never failed.
+/// as current or missing, changing nothing. Exits 0 only when every plugin,
+/// the server and T3 Code, where installed, are current; the account is
+/// reported, never failed.
 fn status(ctx: &mut Ctx) -> i32 {
     #[cfg(unix)]
     let t3 = super::t3::sync(ctx, gruntas_harness::t3::Act::Look).transpose().map(|synced| {
