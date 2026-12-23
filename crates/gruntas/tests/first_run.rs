@@ -1691,6 +1691,22 @@ fn setup_says_codex_hooks_not_approved_and_goes_on() {
     assert_eq!(fake_log(&b, "codex.log", "config-write "), 0, "{said}");
 }
 
+/// R-T3-17 with `--json`: the plugin added and its hooks approved leaves
+/// nothing to ask for, so no `/hooks` attention; not approved, it is asked.
+#[test]
+fn setup_json_asks_for_hooks_only_when_not_approved() {
+    for (hooks, asked) in [("", false), ("none", true)] {
+        let (_r, api) = registry(Default::default());
+        let b = Sandbox::new(&format!("plugins-json-hooks-{hooks}"));
+        let (_, said) = setup_off_terminal(&b, &api, &["setup", "--json"], &[("FAKE_CODEX_PLUGIN_HOOKS", hooks)]);
+        let events: Vec<serde_json::Value> = said.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        assert!(events.iter().any(|e| e["event"] == "step" && e["item"] == "plugin:codex" && e["result"] == "created"), "{said}");
+        let attention = events.iter().any(|e| e["event"] == "attention" && e["item"] == "plugin:codex");
+        assert_eq!(attention, asked, "hooks {hooks:?}: {said}");
+        assert_eq!(said.contains("/hooks"), asked, "hooks {hooks:?}: {said}");
+    }
+}
+
 /// D1: `--no-plugins` skips the step: no harness is asked to install.
 #[test]
 fn journey_no_plugins() {
