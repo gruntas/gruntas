@@ -460,12 +460,26 @@ fn follow_field(at: &mut Value, key: &str, wrote: &mut String, want: &str) {
 /// spawn it with a PATH that has none: the one on this PATH when that is
 /// this binary (a package manager's link, which an upgrade keeps pointing at
 /// the new version), else the one `noted` before while it still is, else
-/// this binary's own path.
+/// this binary's own path. Never one in the runtime directory: the link
+/// passthrough puts first on a session's PATH is there, so any gruntas the
+/// session starts, the server included, finds it; it goes at logout, and a
+/// launcher naming it would run the plain harness from then on.
 fn gruntas(env: &dyn Fn(&str) -> String, noted: &Path) -> Result<PathBuf, String> {
     let own = crate::daemon::own_exe().map_err(|e| format!("this gruntas's own path cannot be read: {e}"))?;
     let real = own.canonicalize().ok();
-    let on_path = crate::instances::find_binary("gruntas", &env("PATH"));
-    let same = |p: &PathBuf| p.is_absolute() && real.is_some() && p.canonicalize().ok() == real;
+    // A directory, however spelled (macOS's /var is /private/var).
+    let runtime = crate::slots::runtime_dir(env);
+    let runtime_real = runtime.canonicalize().ok();
+    let lasting = |dir: &Path| !dir.starts_with(&runtime) && !dir.canonicalize().ok().zip(runtime_real.as_ref()).is_some_and(|(d, r)| d.starts_with(r));
+    let searched = env("PATH");
+    let searched: Vec<&str> = searched.split(':').filter(|d| lasting(Path::new(d))).collect();
+    let on_path = crate::instances::find_binary("gruntas", &searched.join(":"));
+    let same = |p: &PathBuf| p.is_absolute() && real.is_some() && p.parent().is_some_and(lasting) && p.canonicalize().ok() == real;
+    // Started by that link, where the system names a binary as it was run.
+    let own = match own.parent().is_some_and(lasting) {
+        true => own,
+        false => real.clone().unwrap_or(own),
+    };
     Ok(on_path.filter(same).or_else(|| Some(noted.to_path_buf()).filter(same)).unwrap_or(own))
 }
 
