@@ -802,8 +802,7 @@ fn a_fresh_home_sets_up_locally_first_and_signs_in_last() {
     says(&t, "0 sessions in 0 projects");
     // W1 D10: the plugin in every agent home, without a question.
     says(&t, "Claude Code   ~/.claude: plugin installed");
-    says(&t, "Codex         ~/.codex: plugin installed");
-    says(&t, "type /hooks and trust the gruntas hooks");
+    says(&t, "Codex         ~/.codex: plugin installed · hooks approved");
     assert_eq!(std::fs::read_to_string(b.root.join("fake.log")).unwrap_or_default().matches("argv plugin install gruntas@gruntas").count(), 1);
     // D2: no question; the line says what is true (no sudo, no crontab here).
     says(&t, SERVER_ON);
@@ -1648,7 +1647,7 @@ fn installs(b: &Sandbox) -> [usize; 4] {
 }
 
 /// R-ONB-6, D1: setup adds the plugin to every harness here through its own
-/// CLI, one line each, Codex's saying to approve it in /hooks; a re-run
+/// CLI, one line each, Codex's saying its hooks were approved; a re-run
 /// finds it in each harness's list and runs no install.
 #[test]
 fn journey_plugins_every_harness() {
@@ -1657,7 +1656,7 @@ fn journey_plugins_every_harness() {
     let (code, said) = setup_off_terminal(&b, &api, &["setup"], &[]);
     assert_eq!(code, Some(3), "waiting on the sign-in: {said}");
     assert!(said.contains("Claude Code   plugin added · new sessions pick it up"), "{said}");
-    assert!(said.contains("Codex         plugin added · approve once: type /hooks in Codex"), "{said}");
+    assert!(said.contains("Codex         plugin added · hooks approved"), "{said}");
     assert!(said.contains("pi            plugin added · new sessions pick it up"), "{said}");
     assert!(!said.contains("restart"), "no restart is demanded: {said}");
     assert_eq!(installs(&b), [2, 1, 1, 1], "each fake asked once");

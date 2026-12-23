@@ -7,12 +7,23 @@
 # it is run from (a test's own bin directory), and appends every argument
 # list to codex.log there. A local marketplace's copy is the folder's
 # plugin.json, taken at `plugin add`. With codex.refuse there, every
-# change is refused.
+# change is refused. `app-server` lists no hooks.
 
 D=$(dirname "$0")
 S="$D/codex-state"
 mkdir -p "$S"
 printf 'argv %s\n' "$*" >>"$D/codex.log"
+if [ "${1:-}" = app-server ]; then
+  # It lists no hooks, so there is nothing to trust.
+  while read -r line; do
+    id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+    *'"method":"initialize"'*) echo "{\"id\":$id,\"result\":{}}" ;;
+    *'"method":"hooks/list"'*) echo "{\"id\":$id,\"result\":{\"data\":[{\"hooks\":[]}]}}" ;;
+    esac
+  done
+  exit 0
+fi
 [ "${1:-}" = plugin ] || exit 1
 change() {
   if [ -e "$D/codex.refuse" ]; then
