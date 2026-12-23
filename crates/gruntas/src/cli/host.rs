@@ -190,7 +190,15 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         let version = super::running_version();
         Box::new(move || daemon::state::note(&home, |s| s.started(std::process::id(), &version, service, begun))) as Box<dyn FnOnce() + Send>
     });
-    let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, bound, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
+    // One at a time: a check stuck on a mount holds no more threads.
+    let (checking, checked) = (std::sync::Mutex::new(()), accounts.clone());
+    let minute = Arc::new(move || {
+        let Ok(_one) = checking.try_lock() else { return };
+        if let Err(e) = gruntas_harness::t3::sync(&gruntas_api::home::process_env, &*checked, gruntas_harness::t3::Act::Check) {
+            eprintln!("T3 Code could not be kept on this machine's accounts: {e}");
+        }
+    });
+    let served = server::run_to_end(server::Options { socket, idle, gruntas_version: super::running_version(), websocket, turns: Some(turns_tx), bridged: Some(bridged), introductions: Some(introductions), usage: Some(usage), accounts: Some(accounts), cross: Some(cross), mode: Some(mode(ctx.io.env, idle).into()), announced: Some(announced), upgrade, minute: Some(minute), bound, ..Default::default() }, factory).map_err(|e| fail("host_failed", e));
     // However the daemon ended — idle, `gruntas host stop`, a signal — each
     // bridge ends its stream and gives its lease back before the process
     // exits, rather than leaving it to lapse. The daemon's runtime is gone,

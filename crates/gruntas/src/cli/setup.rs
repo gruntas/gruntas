@@ -803,6 +803,8 @@ fn steps(ctx: &mut Ctx, person: bool, link: bool) -> Result<(bool, SignIn), Erro
     } else {
         add_plugins(ctx, person);
     }
+    #[cfg(unix)]
+    t3_step(ctx, person);
     first_run::server_step(ctx, person)?;
     if person {
         if !first_run::model_step(ctx)? {
@@ -975,11 +977,42 @@ fn add_plugins(ctx: &mut Ctx, person: bool) {
     }
 }
 
+/// T3 Code put on this machine's accounts (T3 Code D13, D14), in one line;
+/// nothing without T3 Code.
+#[cfg(unix)]
+fn t3_step(ctx: &mut Ctx, person: bool) {
+    let Some(synced) = super::t3::sync(ctx, gruntas_harness::t3::Act::Setup).transpose() else { return };
+    let line = super::t3::line(&synced);
+    if ctx.format == Format::Json {
+        let result = match (&line, &synced) {
+            (Ok(_), Ok(r)) if r.changed => StepResult::Created,
+            (Ok(_), _) => StepResult::Unchanged,
+            (Err(_), _) => StepResult::Failed,
+        };
+        emit(ctx, &Event::Step { v: 1, item: "t3".into(), result, fix: line.err() });
+        return;
+    }
+    let _ = writeln!(ctx.io.stdout, "  {:<13} {}{}", "T3 Code", line.unwrap_or_else(|e| e), if person { "\n" } else { "" });
+}
+
 /// `gruntas setup status`, and `gruntas setup --dry-run` through the same
 /// path (D12, R-ONB-23): each harness's plugin, the server and the account
 /// as current or missing, changing nothing. Exits 0 only when every plugin
 /// and the server are current; the account is reported, never failed.
 fn status(ctx: &mut Ctx) -> i32 {
+    #[cfg(unix)]
+    let t3 = super::t3::sync(ctx, gruntas_harness::t3::Act::Look).transpose().map(|synced| {
+        let current = synced.as_ref().is_ok_and(|r| !r.changed && r.unreadable.is_none());
+        let fix = match (super::t3::line(&synced), synced) {
+            (Err(e), _) => e,
+            (_, Ok(r)) => {
+                let connects = (!current).then(|| "gruntas setup connects it".to_string());
+                connects.into_iter().chain(r.left.iter().map(|l| format!("left alone: {l}"))).collect::<Vec<_>>().join("; ")
+            }
+            (Ok(_), Err(e)) => e,
+        };
+        (current, fix)
+    });
     let mut items: Vec<(String, &str, &str, &str)> = Vec::new();
     let mut ready = true;
     for h in &plugins::HARNESSES {
@@ -999,6 +1032,11 @@ fn status(ctx: &mut Ctx) -> i32 {
         };
         ready &= state == "current";
         items.push((format!("plugin:{}", h.bin), h.name, state, fix));
+    }
+    #[cfg(unix)]
+    if let Some((current, fix)) = &t3 {
+        ready &= current;
+        items.push(("t3".into(), "T3 Code", if *current { "current" } else { "missing" }, fix));
     }
     #[cfg(unix)]
     {
@@ -1030,6 +1068,13 @@ fn status(ctx: &mut Ctx) -> i32 {
 /// it leaves, said.
 fn remove(ctx: &mut Ctx) -> i32 {
     let mut lines = plugins::remove(ctx);
+    #[cfg(unix)]
+    match super::t3::sync(ctx, gruntas_harness::t3::Act::Remove) {
+        Ok(Some(r)) if r.unreadable.is_some() => lines.push(format!("Couldn't restore T3 Code: {}", super::t3::line(&Ok(r)).unwrap_or_else(|e| e))),
+        Ok(Some(r)) if r.changed => lines.push(format!("{:<13} restored", "T3 Code")),
+        Ok(_) => {}
+        Err(e) => lines.push(format!("Couldn't restore T3 Code: {e}")),
+    }
     let mut failed = lines.iter().any(|l| l.starts_with("Couldn't"));
     #[cfg(unix)]
     if plugins::installed_by_setup(ctx, "server") {
