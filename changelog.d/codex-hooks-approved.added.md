@@ -5,5 +5,6 @@
   `/hooks` trip, per account and after each update. Only hooks Codex
   reports as the gruntas plugin's are trusted: another plugin's, your
   own, and one you disabled keep their state. Setup's Codex line says
-  `hooks approved`, or points to `/hooks` when Codex can't be asked. A
-  launch still writes nothing into an account.
+  `hooks approved`, or, when Codex can't be asked or lists none of them,
+  `hooks not approved: type /hooks in Codex`, and setup goes on. A launch
+  still writes nothing into an account.
