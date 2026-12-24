@@ -96,7 +96,14 @@ unit = "bytes"
 # rewrite of setup and pairing, with no new crate (Cargo.lock unchanged since
 # 2026.12.28). This release's tag measured 23,483,032 bytes (22.40 MiB),
 # 682,216 under this.
-max = { x86_64-linux = 24_117_248 }
+# Raised 23.00 -> 25.00 MiB to release 2026.12.30, the login-copy build
+# (gruntas/gruntas#983 and the batches before it): copying and sharing
+# logins between machines, starting work from a chat, approving Codex's
+# hooks, T3 Code and the assistant's account fallback, with no new crate
+# (Cargo.lock adds zeroize and subtle as edges, both already built). This
+# release's first tag measured 24,865,688 bytes (23.71 MiB), 1,348,712
+# under this.
+max = { x86_64-linux = 26_214_400 }
 status = "enforced"
 
 # --- Startup: a new process each run, no daemon ---
