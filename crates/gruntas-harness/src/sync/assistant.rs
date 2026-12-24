@@ -257,7 +257,8 @@ fn request_adapter(home: &Path, dir: &Path, d: &gruntas_client::assistant::Desig
     let harness = crate::assistant::Harness::designated(d.harness.as_deref(), resolved.kind).map_err(|why| refused(format!("{:?}: {}", account.escape_debug().to_string(), gruntas_client::lists::clean(&why))))?;
     let cwd = dir.join("assistant");
     std::fs::create_dir_all(&cwd).map_err(|e| HostAnswer::refused("host_failed", format!("the assistant's run directory could not be made: {e}")))?;
-    crate::assistant::adapter(harness, resolved, cwd).map_err(|e| refused(e.to_string()))
+    // Another account of its kind answers when this one is signed out.
+    crate::assistant::with_fallback(&instances, harness, resolved, cwd).map_err(|e| refused(e.to_string()))
 }
 
 /// The request turn, waited for until `until`: none once less than

@@ -1096,5 +1096,6 @@ pub fn account_adapter(home: &Path, dir: &Path, d: &Designation) -> Result<Box<d
     let harness = crate::assistant::Harness::designated(d.harness.as_deref(), account.kind).map_err(|why| RunError::Refused(format!("{:?}: {}", clean(&d.account), clean(&why))))?;
     let cwd = dir.join("assistant");
     std::fs::create_dir_all(&cwd).map_err(|e| RunError::Failed(format!("the assistant's run directory could not be made: {e}")))?;
-    crate::assistant::adapter(harness, account, cwd)
+    // Another account of its kind runs it when this one is signed out.
+    crate::assistant::with_fallback(&instances, harness, account, cwd)
 }

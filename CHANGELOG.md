@@ -23,7 +23,224 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.30] - 2026-12-24
+
+### Added
+
+- **Work started from a chat runs under tight limits, in repos you let
+  in.** Run `gruntas trust --chat` at a terminal, in a repo's clone, to
+  let chat messages start sessions there. The setting is kept on this
+  machine, never in the repo, and a clone doesn't carry it;
+  `gruntas trust --chat --revoke` takes it back, and `gruntas trust
+  --list` marks the repos that take sessions from a chat. A session
+  started from a chat runs on the safe profile only, never the repo's
+  allow rules, and only on a machine with an OS sandbox (Linux today).
+  It can't start more sessions, and at most 20 start from a chat each
+  day. The Telegram assistant can now start work this way, from your
+  message's own words. `gruntas config set start ask|go` sets whether a
+  start asks first; Go ahead can only be set at a terminal.
+
+- **Codex runs gruntas's own hooks as soon as the plugin is installed or
+  updated, with nothing to approve.** Setup, `gruntas upgrade` and the
+  auto-upgrade now trust the gruntas plugin's hooks through Codex's own
+  config write, so Codex sessions register with gruntas without a
+  `/hooks` trip, per account and after each update. Only hooks Codex
+  reports as the gruntas plugin's are trusted: another plugin's, your
+  own, and one you disabled keep their state. Setup's Codex line says
+  `hooks approved`, or, when Codex can't be asked or lists none of them,
+  `hooks not approved: type /hooks in Codex`, and setup goes on. A build
+  from source updates the plugin from whichever marketplace is named
+  `gruntas`, so its `gruntas upgrade` leaves the hooks to `/hooks`. Asking
+  Codex starts its app-server, which creates Codex's own state files in
+  that home on first start, as `codex` itself does. A launch still writes
+  nothing into an account.
+
+- **A started session that ends with changes opens its PR.** gruntas
+  pushes the session's own branch to origin and opens a PR titled with
+  the session's title, with your `gh` sign-in on that machine. With no
+  sign-in, Done gives the branch and the one command that opens it. It
+  never pushes to the default branch and never merges.
+
+- **A started session's question waits for you, and its outcome comes
+  back where you asked.** The question no longer gives up after 60
+  seconds. It rings you with its options as buttons, rings once more at
+  30 minutes, and waits at the top of `gruntas status` with its age.
+  Answer it from the chat, with `gruntas decide`, or at the terminal.
+  Done (with the PR, or why there is none) or failed goes back to the
+  chat, the agent or the terminal that asked, and a reply to Done carries
+  on in the same session. With two machines and no phone, the first
+  question that waits two minutes offers `gruntas telegram`, once.
+
+- **Work started from another machine gets its own worktree, rollover
+  and an account with room.** `gruntas sessions new --on` now starts in
+  a fresh worktree on its own branch from the project's default branch
+  as `origin` has it now, with rollover on, on that machine's own ready
+  account with the most usage left and on the model you asked for, never
+  an account at its limit. Its questions wait for you however long you
+  take, instead of being refused after a minute. `gruntas config set
+  harness claude|codex|pi` names the harness sessions started from a
+  sentence run on.
+
+- **`gruntas providers` gains `share` and `copy --from <machine>`, the
+  two commands that will hand your Claude Code and Codex logins to
+  another of your own machines.** This release lands what they stand on
+  and not yet the copy itself: both commands are listed in help, and each
+  says it is not built yet. Underneath, machines know a new `logins`
+  request, which only another machine on your own verified list may send
+  (a browser device is refused), and whose answer is sealed a second
+  time to that one machine's device key, so no browser device, teammate,
+  removed machine or gruntas's servers can read a login. A machine older
+  than this release answers that it needs updating. `docs/security`
+  describes the format and the accepted risks.
+
+- **`gruntas providers copy --from <machine>` fetches the Claude Code
+  and Codex accounts another of your machines has and this one lacks.**
+  It makes each missing account as `providers add` would, fills one
+  that isn't signed in here, refreshes a Claude account an earlier copy
+  installed, and never touches one you signed in here yourself, one
+  whose sign-in check doesn't answer, or one whose vendor CLI isn't
+  found here. A Claude account comes across once it has been shared on
+  the other machine; a Codex account's login file is copied as is,
+  0600, and once it reads as signed in a later copy leaves it alone.
+  The other machine answers without asking, and only another machine
+  on your own verified list: never a browser device or a removed
+  machine. It waits up to a minute, then says the other machine didn't
+  answer; an answer that doesn't check out writes nothing; an account
+  that can't be installed is named, with nothing of it left behind; and
+  when there are more logins than fit one answer, running it again
+  fetches the rest.
+
+- **Adding a machine offers to copy your accounts to it.** Joining with
+  a code (`gruntas setup`, or bare `gruntas`) ends by asking "Copy your
+  accounts from <machine> to this machine? [Y/n]", and on a yes, or
+  Enter, runs `gruntas providers copy --from` the machine that added it
+  and prints what came across. `gruntas machines add <host>` asks on the
+  machine you run it on, once the new machine has joined, and runs the
+  copy there over the same ssh; its joining lines are as they were. With
+  no terminal (an agent's `gruntas setup --code-stdin`, or way A run by
+  an agent) the copy runs without the question. A Claude account that
+  isn't shared on the other machine is named with the hint to run
+  `gruntas providers share` there, and its Codex accounts come across
+  all the same. A copy that fails never undoes the add: the machine
+  stays added, and the lines say to run `gruntas providers copy --from
+  <machine>` to try again (over ssh on the new machine, after `gruntas
+  machines add`). A machine with no logins to share says so, as no
+  failure.
+
+- **`gruntas providers share` makes your Claude Code accounts ones your
+  other machines can copy.** For each Claude account with no shared
+  token (or each one you name, which gets a new one), it says which
+  account is signing in, then runs Claude's own `claude setup-token`
+  with that account's config directory: one browser approval each. The
+  sign-in URL and its prompts reach your terminal. On macOS and Linux
+  the token is kept off it, except when no pseudo-terminal can be
+  opened: then, as on Windows, Claude shows the token and you paste it
+  at a prompt that doesn't echo. gruntas keeps it in its credentials
+  file, and an account whose sign-in fails or is cancelled keeps what
+  it had and is named in the summary; when none became shareable the
+  command exits 1. Sharing again an account whose token came from
+  another machine keeps it running on the new token. A machine that
+  copies a shared account runs it on that token, the designated
+  assistant's runs included; one whose token Claude refuses says to
+  share it again on the machine it came from. Every other Claude Code
+  launch clears Claude Code's token variable, so one exported in your
+  shell never applies to an account. It needs a terminal, and says so
+  without one.
+
+- **`gruntas machines` says which machines are too old to upgrade
+  themselves.** A machine that runs a release older than 2026.12.18, the
+  first release with auto-upgrade, can't switch it on by itself. It now
+  gets one line under it: older than auto-upgrade, and what to run on it,
+  `gruntas upgrade` and then `gruntas server restart`. After that,
+  auto-upgrade keeps it current. `--json` is unchanged: such a machine
+  still reads `autoUpgrade: null`.
+
+- **The gruntas skill tells agents to share diagrams as Mermaid.** A
+  `.mmd` or `.mermaid` file, or a ```` ```mermaid ```` block in a markdown
+  file, is drawn as a diagram on its card page, so an agent pushes the
+  diagram's text rather than a screenshot of it.
+
+- **Any machine of yours that takes work can route your Telegram chat
+  while the assistant's machine is away.** It is on by default; turn it
+  off on a machine with `gruntas server chats off`. Telegram now edits one
+  message per request in place, keeps a pinned count of your sessions,
+  and asks the assistant only about what gruntas can't place on its own.
+
+### Changed
+
+- **`gruntas project share` on Free says that Free is for one person.** Free
+  no longer shares a project with its workspace, so the first share is now
+  refused before anything is signed, with the way to Pro. Projects a Free
+  workspace shared before stay shared.
+
+- **T3 Code runs on your gruntas accounts by itself.** Open T3 Code on a
+  machine with gruntas, whichever came first, and its own Claude and
+  Codex entries run through gruntas on the accounts plain `claude` and
+  `codex` use, with your other Claude Code and Codex accounts beside them
+  by name. They follow `gruntas connect`, `gruntas providers rename` and
+  `gruntas providers remove`. What you change in T3 Code stays yours: an
+  entry with a binary path of its own is left alone, and one you delete,
+  disable or rename stays that way. `gruntas setup status` says how it
+  stands, and `gruntas setup remove` puts T3 Code back as it was. Without
+  gruntas, its entries start plain Claude Code and Codex.
+- **`gruntas t3` is now an older name for `gruntas setup`.** It no longer
+  prints values to copy into T3 Code, and entries you added from them are
+  moved over.
+- **`gruntas run --passthrough` starts an account that isn't signed in.**
+  The harness answers for itself, so T3 Code's own sign-in works through
+  gruntas. An API-key account whose key isn't set is still refused, with
+  the variable to set.
+
+- **`gruntas telegram`'s consent text says how to withdraw in plain
+  words.** Its last sentence names the command without quoting marks.
+  The substance is unchanged, so a phone already paired keeps working.
+  The new wording is recorded as `telegram-transfer/2026-12-20`; a
+  server that doesn't know it yet pairs nothing and says it has to
+  update.
+
 ### Fixed
+
+- **The assistant keeps running when its account's login expires.** A
+  brief, triage or chat run whose account turns out to be signed out now
+  runs on your next ready account of the same kind (in `rolloverOrder`'s
+  order when you set one), instead of failing until you notice. When no
+  account can run it, the error names the account and the command that
+  signs it in again (`gruntas connect <account>`), not Claude Code's own
+  `claude auth login`, which signs in a different account.
+
+- **`gruntas providers copy --from` no longer holds back a re-shared
+  Claude token after an answer too large for one record.** The note that
+  leaves copied Claude accounts out of the next request is kept only
+  while it helps, so a Codex login too large to ever fit, or a Codex
+  account that never reads as signed in here, no longer keeps it for
+  good. `gruntas providers share` off a terminal now says what to do
+  next: run it at a terminal.
+
+- **`gruntas providers share` ends at once when it is told to while
+  Claude's sign-in runs on your own terminal.** Where no pseudo-terminal
+  can be opened, a SIGTERM or SIGHUP used to wait until Claude Code
+  exited; it is now passed on to it. The warning that a token may have
+  been shown no longer misses one printed right after a URL, nor takes a
+  line of dashes for one.
+
+- **Sandboxed commands find a mise-managed Rust toolchain.** mise's shim
+  directories are taken off the sandbox's search path, since mise cannot
+  read its config from the home the sandbox replaces. When only the shims
+  led to `cargo`, the cargo home's `bin` takes their place, ahead of a
+  distribution's `cargo` in `/usr/bin`, so `cargo` resolves to rustup's;
+  `RUSTUP_TOOLCHAIN`, which mise pins the toolchain with, now reaches the
+  command. Other tools reached only through mise's shims (node, python, …)
+  are not on the sandbox's path.
+
+- **The sleep watcher's `gdbus monitor` no longer outlives the daemon on
+  Linux.** It is killed when the daemon ends, however it ends, and no
+  longer inherits the daemon's open files, so a lock the daemon held is
+  not held on after it by a left-over `gdbus` process.
+
+- **`gruntas status` says refused list records in one line.** A store
+  holding list records this machine cannot open printed a line for each
+  one, 24 on one machine; it now prints one line with the count and the
+  first one's reason.
 
 - **A turn that ends just as gruntas reconnects to the host daemon answers
   its result.** When the connection dropped mid-turn and the turn finished
