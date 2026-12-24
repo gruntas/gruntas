@@ -23,7 +23,10 @@ impl Sandbox {
     }
 
     fn without_t3(name: &str) -> Sandbox {
-        let root = std::env::temp_dir().join(format!("gruntas-t3-{name}-{}", std::process::id()));
+        // Under /tmp, not the temporary directory: the server's socket,
+        // `run/gruntas/<home>/host.sock` in it, must fit `sun_path` (103
+        // bytes), which macOS's /private/var/folders/… leaves no room for.
+        let root = PathBuf::from(format!("/tmp/gruntas-t3-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["home/.gruntas", "data", "bin", "run", "accounts/claude-work", "accounts/codex-team"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
