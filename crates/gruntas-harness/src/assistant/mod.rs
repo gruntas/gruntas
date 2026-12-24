@@ -497,6 +497,104 @@ pub fn adapter(harness: Harness, account: &Resolved, cwd: PathBuf) -> Result<Box
     }
 }
 
+/// Whether a failed run's reason says its account is signed out: Claude
+/// Code's or pi's own report of a login it could not use, never the
+/// model's words (a run that failed never answered).
+pub fn signed_out(why: &str) -> bool {
+    let w = why.to_lowercase();
+    ["failed to authenticate", "authentication_error", "not logged in", "/login", "invalid api key", "oauth token has expired", "api error: 401", "401 unauthorized"].iter().any(|s| w.contains(s))
+}
+
+/// The assistant's runs on more than one account: the designated one
+/// first, then the others the person could have given it. A run that
+/// fails because its account is signed out, before it called any tool,
+/// runs again on the next, so one expired login does not stop the brief
+/// while other accounts are ready. A run that called a tool is never run
+/// again (its calls would be made twice), and any other failure ends it.
+pub struct Fallback {
+    /// Each account's name and adapter, in the order they are tried.
+    accounts: Vec<(String, Box<dyn Adapter>)>,
+    /// How the account a run fell back from is fixed: the connect command
+    /// for `accounts[0]`.
+    fix: String,
+}
+
+impl Fallback {
+    /// `accounts` in the order they are tried, the first the designated
+    /// one; `fix` is how a person signs it in again.
+    pub fn new(accounts: Vec<(String, Box<dyn Adapter>)>, fix: String) -> Fallback {
+        Fallback { accounts, fix }
+    }
+}
+
+/// `Tools` that remember whether any call was made.
+struct Counted<'a> {
+    tools: &'a dyn Tools,
+    called: std::sync::atomic::AtomicBool,
+}
+
+impl Tools for Counted<'_> {
+    fn call<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+        self.called.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.tools.call(name, arguments)
+    }
+}
+
+impl Adapter for Fallback {
+    fn harness(&self) -> &'static str {
+        self.accounts.first().map_or("Claude Code", |(_, a)| a.harness())
+    }
+
+    fn model(&self, kind: RunKind) -> Option<String> {
+        self.accounts.first().and_then(|(_, a)| a.model(kind))
+    }
+
+    fn run<'a>(&'a self, run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
+        Box::pin(async move {
+            let Some(((first, _), _)) = self.accounts.split_first() else {
+                return Err(RunError::Failed("the assistant has no account to run on".into()));
+            };
+            let mut out: Vec<&str> = Vec::new();
+            for (name, adapter) in &self.accounts {
+                let counted = Counted { tools, called: false.into() };
+                match adapter.run(run, &counted).await {
+                    Err(RunError::Failed(why)) if signed_out(&why) && !counted.called.load(std::sync::atomic::Ordering::SeqCst) => {
+                        out.push(name);
+                    }
+                    Ok(end) => {
+                        if !out.is_empty() {
+                            eprintln!("gruntas: the assistant ran on {name}: {} signed out. Sign in again with {}", out.join(", "), self.fix);
+                        }
+                        return Ok(end);
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+            let and_others = if self.accounts.len() > 1 { ", and no other account this machine has could run it either" } else { "" };
+            Err(RunError::Failed(format!("the {first} account is signed out{and_others}. Sign it in again with {}", self.fix)))
+        })
+    }
+}
+
+/// The adapter for the assistant's runs on `account` with `harness`,
+/// falling back to the machine's other accounts of its kind, in
+/// rolloverOrder's order when it has one (`Fallback`). The designated
+/// account's own refusal is the answer; another account the harness can't
+/// run on is left out.
+pub fn with_fallback(instances: &crate::instances::Registry, harness: Harness, account: &Resolved, cwd: PathBuf) -> Result<Box<dyn Adapter>, RunError> {
+    let first = adapter(harness, account, cwd.clone())?;
+    let from = crate::protocol::ModelRef { instance: account.name.clone(), model: String::new() };
+    let mut accounts = vec![(account.name.clone(), first)];
+    for other in instances.rollover_candidates(&from, &[], &Default::default()) {
+        if let Ok(r) = instances.get(&other.instance)
+            && let Ok(a) = adapter(harness, r, cwd.clone())
+        {
+            accounts.push((other.instance, a));
+        }
+    }
+    Ok(Box::new(Fallback::new(accounts, crate::connect::connect_command(&account.name, account.kind))))
+}
+
 /// The designated daemon's runs: one at a time, the rest waiting their
 /// turn in order; each stopped after its limit.
 pub struct Runner<A: Adapter> {
@@ -608,6 +706,92 @@ fn model_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// What Claude Code said when the assistant's login had expired.
+    const EXPIRED: &str = "Claude Code reported an error: Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again";
+
+    /// An account's harness: fails with `fails` (after a tool call when
+    /// `calls`), or answers with its name; each run noted in `ran`.
+    struct Account {
+        name: &'static str,
+        fails: Option<RunError>,
+        calls: bool,
+        ran: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Adapter for Account {
+        fn harness(&self) -> &'static str {
+            "Claude Code"
+        }
+        fn model(&self, _kind: RunKind) -> Option<String> {
+            None
+        }
+        fn run<'a>(&'a self, _run: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
+            Box::pin(async move {
+                self.ran.lock().unwrap().push(self.name);
+                if self.calls {
+                    let _ = tools.call("gruntas_status", &Value::Null).await;
+                }
+                match &self.fails {
+                    Some(e) => Err(e.clone()),
+                    None => Ok(RunEnd { tools: Vec::new(), output: self.name.into() }),
+                }
+            })
+        }
+    }
+
+    struct NoTools;
+    impl Tools for NoTools {
+        fn call<'a>(&'a self, _name: &'a str, _arguments: &'a Value) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(async { Ok(Value::Null) })
+        }
+    }
+
+    async fn fall_back(accounts: Vec<(&'static str, Option<RunError>, bool)>) -> (Result<RunEnd, RunError>, Vec<&'static str>) {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let adapters = accounts.into_iter().map(|(name, fails, calls)| (name.to_string(), Box::new(Account { name, fails, calls, ran: ran.clone() }) as Box<dyn Adapter>)).collect();
+        let f = Fallback::new(adapters, "gruntas connect claude:primevise".into());
+        let run = Run { kind: RunKind::Brief, model: None, prompt: String::new() };
+        let ended = f.run(&run, &NoTools).await;
+        let ran = ran.lock().unwrap().clone();
+        (ended, ran)
+    }
+
+    #[test]
+    fn an_expired_login_reads_as_signed_out_and_other_failures_do_not() {
+        assert!(signed_out(EXPIRED));
+        assert!(signed_out("Claude Code reported an error: Invalid API key · Please run /login"));
+        assert!(signed_out("pi reported an error: 401 Unauthorized"));
+        assert!(!signed_out("Claude Code exited before the run ended"));
+        assert!(!signed_out("Claude Code reported an error: usage limit reached"));
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_account_hands_the_run_to_the_next() {
+        let (ended, ran) = fall_back(vec![("claude:primevise", Some(RunError::Failed(EXPIRED.into())), false), ("claude:trip1", None, false), ("claude:work", None, false)]).await;
+        assert_eq!(ended.unwrap().output, "claude:trip1");
+        assert_eq!(ran, ["claude:primevise", "claude:trip1"], "the first ready one, and no further");
+    }
+
+    #[tokio::test]
+    async fn every_account_signed_out_names_the_designated_one_and_its_fix() {
+        let (ended, ran) = fall_back(vec![("claude:primevise", Some(RunError::Failed(EXPIRED.into())), false), ("claude:trip1", Some(RunError::Failed(EXPIRED.into())), false)]).await;
+        let Err(RunError::Failed(why)) = ended else { panic!("{ended:?}") };
+        assert!(why.contains("claude:primevise account is signed out") && why.contains("gruntas connect claude:primevise"), "{why}");
+        assert!(!why.contains("claude auth login"), "not Claude Code's own advice: {why}");
+        assert_eq!(ran, ["claude:primevise", "claude:trip1"]);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_called_a_tool_or_failed_otherwise_is_not_run_again() {
+        let (ended, ran) = fall_back(vec![("claude:primevise", Some(RunError::Failed(EXPIRED.into())), true), ("claude:trip1", None, false)]).await;
+        assert!(matches!(ended, Err(RunError::Failed(_))), "{ended:?}");
+        assert_eq!(ran, ["claude:primevise"], "its calls would be made twice");
+        let (ended, ran) = fall_back(vec![("claude:primevise", Some(RunError::TimedOut), false), ("claude:trip1", None, false)]).await;
+        assert_eq!(ended, Err(RunError::TimedOut));
+        assert_eq!(ran, ["claude:primevise"]);
+    }
 
     #[test]
     fn model_text_keeps_lines_and_drops_controls_and_bidi() {
