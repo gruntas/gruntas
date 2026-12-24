@@ -3878,8 +3878,10 @@ fn r_onb2_1_ci_starts_nothing() {
 #[test]
 fn r_onb2_1_no_unattended_path_runs_sudo() {
     let (_r, api) = registry(Default::default());
-    for marker in [("CLAUDECODE", "1"), ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22")] {
-        let b = Sandbox::new("a02-sudo");
+    for (i, marker) in [("CLAUDECODE", "1"), ("SSH_CONNECTION", "10.0.0.2 4000 10.0.0.1 22")].into_iter().enumerate() {
+        // A sandbox of its own each: the one before's server may still be
+        // writing into its directory as it is removed.
+        let b = Sandbox::new(&format!("a02-sudo-{i}"));
         setup_off_terminal(&b, &api, &["setup", "--format", "human"], &[marker]);
         assert_eq!(b.sudo_log(), "", "{marker:?}");
     }
