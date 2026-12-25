@@ -2188,10 +2188,13 @@ pub fn mirror_activity(days: &[(&str, &LedgerRecord)]) {
 
 /// A session's status line mirrored to its shared project's store, when
 /// its project is one this machine publishes to; best effort, said once.
-pub fn mirror_status(record: &SessionRecord) {
-    let Some(scopes) = installed() else { return };
+/// Whether it was tried: a write more against the registry's limit.
+pub fn mirror_status(record: &SessionRecord) -> bool {
+    let Some(scopes) = installed() else { return false };
+    let shared = record.task.metadata.gruntas.project.as_ref().is_some_and(|f| scopes.find(&f.value).is_some());
     if let Err(e) = scopes.mirror(record) {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| eprintln!("gruntas: a status line could not be published to the shared project ({e})"));
     }
+    shared
 }

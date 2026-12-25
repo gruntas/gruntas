@@ -79,7 +79,18 @@ pub struct Config {
     /// The most synced sessions a workspace holds; 0 is the registry's
     /// 10,000.
     pub max_sessions: usize,
+    /// Sees each request's method and path before it is routed, and may
+    /// refuse it, or hold it by taking its time.
+    pub asked: Option<Asked>,
+    /// Sees each request's method, path and the status it was answered.
+    pub answered: Option<Answered>,
 }
+
+/// `Config::asked`: a refusal is its status, its code and its Retry-After
+/// in seconds (0: none).
+pub type Asked = Arc<dyn Fn(&str, &str) -> Option<(u16, &'static str, u32)> + Send + Sync>;
+/// `Config::answered`.
+pub type Answered = Arc<dyn Fn(&str, &str, u16) + Send + Sync>;
 
 /// A clock that runs `shift_ms` milliseconds ahead of the real one, for a
 /// test to let a lease lapse without waiting it out.
@@ -132,26 +143,43 @@ fn app(config: Config) -> Arc<App> {
 }
 
 /// A thread a connection (conn.rs says why), each request on it routed.
-fn handler(app: Arc<App>) -> Arc<conn::Handler> {
-    Arc::new(move |head: &conn::Head, body: &mut dyn Read| respond(&app, head, body))
+fn handler(app: Arc<App>, asked: Option<Asked>, answered: Option<Answered>) -> Arc<conn::Handler> {
+    Arc::new(move |head: &conn::Head, body: &mut dyn Read| {
+        let path = head.target.split('?').next().unwrap_or_default();
+        let answer = match asked.as_ref().and_then(|asked| asked(&head.method, path)) {
+            Some((status, code, wait)) => {
+                let mut r = errors::error(status, code, "refused by the test", None);
+                if wait > 0 {
+                    r.headers.push(("Retry-After", wait.to_string()));
+                }
+                conn::Answer { status: r.status, headers: r.headers, body: r.body, undo: r.undo }
+            }
+            None => respond(&app, head, body),
+        };
+        if let Some(answered) = &answered {
+            answered(&head.method, path, answer.status);
+        }
+        answer
+    })
 }
 
 /// Serves on an already-bound listener from a background thread.
 pub fn start(listener: TcpListener, config: Config) -> io::Result<Running> {
-    spawn(listener, app(config))
+    let (asked, answered) = (config.asked.clone(), config.answered.clone());
+    spawn(listener, handler(app(config), asked, answered))
 }
 
-fn spawn(listener: TcpListener, app: Arc<App>) -> io::Result<Running> {
+fn spawn(listener: TcpListener, handler: Arc<conn::Handler>) -> io::Result<Running> {
     let addr = listener.local_addr()?;
     let open = Arc::new(conn::Open::default());
     let o = Arc::clone(&open);
-    let thread = thread::spawn(move || conn::accept(&listener, &o, &handler(app)));
+    let thread = thread::spawn(move || conn::accept(&listener, &o, &handler));
     Ok(Running { addr, open, thread: Some(thread) })
 }
 
 /// Serves on an already-bound listener until accepting fails, and returns why.
 pub fn serve(listener: TcpListener, config: Config) -> io::Error {
-    conn::accept(&listener, &Arc::new(conn::Open::default()), &handler(app(config)))
+    conn::accept(&listener, &Arc::new(conn::Open::default()), &handler(app(config), None, None))
 }
 
 fn respond(app: &Arc<App>, rq: &conn::Head, body: &mut dyn Read) -> conn::Answer {
@@ -519,7 +547,7 @@ mod tests {
     #[test]
     fn a_browser_login_shows_its_machine_and_refuses_one_the_registry_would() {
         let app = app(Config::default());
-        let running = spawn(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::clone(&app)).unwrap();
+        let running = spawn(TcpListener::bind("127.0.0.1:0").unwrap(), handler(Arc::clone(&app), None, None)).unwrap();
         let opened = call(running.addr(), "POST", "/v1/cli/authorizations?action=login&machine=elvinas-arch%20%3Cb%3E");
         assert!(opened.starts_with("HTTP/1.1 201"), "{opened}");
         let page = call(running.addr(), "GET", &format!("/_approve/cli/authorizations/new?code={}", field(&opened, "code")));
@@ -544,7 +572,7 @@ mod tests {
     #[test]
     fn a_browser_login_keeps_its_key_when_the_response_never_lands() {
         let app = app(Config::default());
-        let running = spawn(TcpListener::bind("127.0.0.1:0").unwrap(), Arc::clone(&app)).unwrap();
+        let running = spawn(TcpListener::bind("127.0.0.1:0").unwrap(), handler(Arc::clone(&app), None, None)).unwrap();
         let opened = call(running.addr(), "POST", "/v1/cli/authorizations");
         let (slug, code) = (field(&opened, "slug"), field(&opened, "code"));
         assert!(call(running.addr(), "POST", &format!("/_approve/cli/authorizations/{code}/approval")).starts_with("HTTP/1.1 200"));

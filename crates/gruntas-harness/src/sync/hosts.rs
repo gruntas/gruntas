@@ -1,8 +1,9 @@
 //! `gruntas machines` (R-NET-4): the machines of yours that host synced
 //! sessions, found with no step in the Tailscale admin console. The
-//! registry's sessions say which of your devices host — each sealed index
-//! names the machine that last took its session up, and the lease which one
-//! holds it now — your verified device list says which devices are yours
+//! registry's sessions say which of your devices host — the lease names the
+//! machine that holds a session now, its record the one that signed it, and
+//! the sealed index the one that last took it up, read for a few sessions a
+//! machine and no more (`survey`) — your verified device list says which devices are yours
 //! and what they are called, and the tailnet says which are reachable.
 //! Nothing here reads a tag: a tagged machine is the tag's in Tailscale's
 //! eyes, not yours, so the same-user check could never pass it.
@@ -22,6 +23,64 @@ use super::tailscale::{Node, Status, Tailnet};
 use super::viewer::Listed;
 use gruntas_client::device_chain::{Chain, Kind};
 use gruntas_client::presence::{Announcement, NotAccepting};
+use gruntas_client::sync::store::{self, HostedOn, Index};
+use gruntas_client::user_key::UserKeys;
+
+/// How many pages of 100 sessions `survey` reads at most.
+pub const SURVEY_PAGES: usize = 20;
+/// How many sessions' indexes `survey` reads at most to find one machine's
+/// tailnet node.
+pub const SURVEY_INDEXES: usize = 3;
+
+/// The sessions `hosts` counts, as `survey` found them.
+#[derive(Debug, Default)]
+pub struct Survey {
+    /// Most recently written first.
+    pub listed: Vec<Listed>,
+    /// There are older sessions past `SURVEY_PAGES`, not counted.
+    pub more: bool,
+}
+
+/// What `hosts` needs of the registry's sessions, for a number of calls
+/// that does not grow with theirs: at most `SURVEY_PAGES` pages of the
+/// listing, each row verified as `viewer::list` verifies a session, and at
+/// most `SURVEY_INDEXES` indexes for each machine on `chain`, its newest
+/// sessions', until one gives the machine's tailnet node. A session whose
+/// index is not read is its lease holder's, else the machine's that signed
+/// its record: the one that made it, or last sealed its key again. One
+/// whose full record does not verify is left out.
+pub fn survey(api: &gruntas_api::Client, keys: &UserKeys, chain: &Chain) -> Result<Survey, gruntas_api::Error> {
+    let machines: Vec<String> = chain.devices().iter().filter(|d| d.kind == Kind::Device).map(|d| d.id().to_string()).collect();
+    let (rows, more) = store::rows(api, keys, chain, SURVEY_PAGES)?;
+    // Whether its index was read, and the session; none once refused.
+    let mut found: Vec<(bool, Option<Listed>)> = rows
+        .into_iter()
+        .filter(|r| machines.contains(&r.signer))
+        .map(|r| {
+            let index = Index { host: Some(HostedOn { device: r.signer.clone(), tailnet: None }), ..Index::default() };
+            (false, Some(Listed { id: r.id, index, holder: r.holder, signer: r.signer }))
+        })
+        .collect();
+    for _ in 0..SURVEY_INDEXES {
+        let mut next: Vec<usize> = Vec::new();
+        for m in &machines {
+            let theirs = |s: &Listed| s.holder.as_ref().or_else(|| s.index.host.as_ref().map(|h| &h.device)) == Some(m);
+            let known = |s: &Listed| theirs(s) && s.index.host.as_ref().is_some_and(|h| h.device == *m && h.tailnet.is_some());
+            if found.iter().any(|(_, s)| s.as_ref().is_some_and(known)) {
+                continue;
+            }
+            next.extend(found.iter().position(|(read, s)| !read && s.as_ref().is_some_and(theirs)));
+        }
+        if next.is_empty() {
+            break;
+        }
+        let ids: Vec<String> = next.iter().filter_map(|i| found[*i].1.as_ref().map(|s| s.id.clone())).collect();
+        for (i, read) in next.into_iter().zip(store::read_listed(api, keys, chain, &ids)?) {
+            found[i] = (true, read);
+        }
+    }
+    Ok(Survey { listed: found.into_iter().filter_map(|(_, s)| s).collect(), more })
+}
 
 /// A host's announcement, opened, as the registry lists it.
 #[derive(Debug, Clone)]
@@ -46,7 +105,8 @@ pub struct Host {
     pub this_machine: bool,
     /// It holds the lease of one of its sessions now: hosting.
     pub hosting: bool,
-    /// How many synced sessions are its: held now, else last taken up.
+    /// How many synced sessions are its: held now, else last taken up, as
+    /// far as `survey` read.
     pub sessions: usize,
     /// Its tailnet node, as it last kept it in a session's index: none
     /// when it hosted with Tailscale down, or before it kept one.
@@ -75,7 +135,7 @@ impl Host {
 }
 
 /// The hosts among `listed` (most recently written first, as
-/// `viewer::list` gives them): each session under the lease's holder while
+/// `survey` gives them): each session under the lease's holder while
 /// one hosts it, else under the machine its index names; a session with
 /// neither hosts nowhere. A session counts only when a device on the list
 /// now signed its record, so one a removed device made — under a key
@@ -277,7 +337,6 @@ mod tests {
             assert_eq!(without_credentials(url), shown);
         }
     }
-    use crate::sync::store::{HostedOn, Index};
     use gruntas_client::device_chain::{Change, Subject};
     use gruntas_client::e2e::{DeviceKey, SigningKey};
 

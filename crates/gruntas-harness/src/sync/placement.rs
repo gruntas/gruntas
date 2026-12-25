@@ -1015,10 +1015,14 @@ fn answers(c: &Candidate, n: &str) -> bool {
 /// with D8's words, never guessed. Any other pin is left as it is.
 pub fn resolve_pin(named: &super::machine_names::Named, pin: HostPin, teammates: &[Candidate]) -> Result<HostPin, String> {
     let HostPin::Machine(reference) = &pin else { return Ok(pin) };
-    match named.resolve(reference) {
-        Ok(m) => Ok(HostPin::Machine(m.device.clone())),
+    let theirs = || teammates.iter().any(|c| c.announcement.name.eq_ignore_ascii_case(reference));
+    match named.resolve_how(reference) {
+        // The table's short name is no name of the machine's own: a
+        // teammate's machine that announces it whole comes first.
+        Ok((_, gruntas_client::machine_names::Matched::Shown)) if theirs() => Ok(pin),
+        Ok((m, _)) => Ok(HostPin::Machine(m.device.clone())),
         Err(e @ gruntas_client::machine_names::ResolveError::Ambiguous { .. }) => Err(e.to_string()),
-        Err(_) if teammates.iter().any(|c| c.announcement.name.eq_ignore_ascii_case(reference)) => Ok(pin),
+        Err(_) if theirs() => Ok(pin),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -1029,9 +1033,9 @@ fn resolved(f: &dyn Fleet, mut spec: TaskSpec) -> Result<TaskSpec, String> {
     let (Some(pin @ HostPin::Machine(_)), Some(named)) = (spec.host.clone(), f.named()) else { return Ok(spec) };
     // Only the teammates' machines `choose_with` would pick by name: in
     // the repository's workspace.
-    let teammates = match named.resolve(&pin.written()) {
-        Ok(_) => Vec::new(),
-        Err(_) => {
+    let teammates = match named.resolve_how(&pin.written()) {
+        Ok((_, how)) if how != gruntas_client::machine_names::Matched::Shown => Vec::new(),
+        _ => {
             let (team, theirs) = f.team(&spec.cwd);
             theirs.into_iter().filter(|c| c.teammate.as_ref().is_some_and(|t| team.workspace.as_deref() == Some(t.workspace.as_str()))).collect()
         }

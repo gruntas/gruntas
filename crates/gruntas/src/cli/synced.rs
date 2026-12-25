@@ -244,7 +244,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         Err(e) if e.status == 404 => Vec::new(),
         Err(e) => return Err(e),
     };
-    let (listed, _) = viewer::list(&api, &k.user, &k.chain)?;
+    let survey = gruntas_harness::sync::hosts::survey(&api, &k.user, &k.chain)?;
     let mut unopened = 0;
     let announced: Vec<Announced> = presences
         .into_iter()
@@ -260,7 +260,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         })
         .collect();
     let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
-    let hosts = gruntas_harness::sync::hosts::hosts(&listed, &announced, &k.chain, &k.device.to_string(), status.as_ref());
+    let hosts = gruntas_harness::sync::hosts::hosts(&survey.listed, &announced, &k.chain, &k.device.to_string(), status.as_ref());
     let named = hosts_named(ctx, &k, &api, &hosts, status.as_ref());
     let views: Vec<_> = hosts.iter().map(|h| named.view(&h.device)).collect();
     let shown = |i: usize| views[i].as_ref().map_or_else(|| hosts[i].name.clone(), machine_names::label);
@@ -340,6 +340,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             };
             detail.push(("Reach".into(), reach.into()));
             let n = if h.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", h.sessions) };
+            let n = if survey.more && h.sessions > 0 { format!("at least {n}") } else { n };
             detail.push(("Hosts".into(), if h.hosting { format!("{n}, hosting one now") } else { n }));
             // An offline machine's last figures are no figures now.
             let c = c.filter(|_| *online && !h.silent());
@@ -401,6 +402,10 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         let now_ms = now.as_millisecond();
         for (row, h) in json_rows.iter_mut().zip(&hosts) {
             row["silent"] = json!(h.silent());
+            // Older sessions there are were not counted.
+            if survey.more {
+                row["sessionsAtLeast"] = json!(true);
+            }
             let a = h.announced.as_ref();
             let why = gruntas_harness::sync::hosts::unready(a.map(|a| &a.announcement), a.is_some_and(|a| a.online), now_ms);
             row["ready"] = json!(why.is_none());

@@ -20,7 +20,7 @@
 
 use crate::sync::hosts::Host;
 use crate::sync::tailscale::{Status, Tailnet};
-use gruntas_client::machine_names::{ResolveError, View};
+use gruntas_client::machine_names::{Matched, ResolveError, View};
 use std::collections::BTreeMap;
 use gruntas_client::assistant::RecordStore;
 use gruntas_client::device_chain::{Chain, Kind};
@@ -265,10 +265,7 @@ pub fn roster_of(chain: &Chain, me: &str, nodes: &BTreeMap<String, Tailnet>, sta
 /// handle beside it, `Elvinas' Arch (elvinas-arch)`; the name alone when
 /// it is its own handle.
 pub fn label(v: &View) -> String {
-    match v.handle.as_deref() {
-        Some(h) if h != v.name => format!("{} ({h})", v.name),
-        _ => v.name.clone(),
-    }
+    v.label()
 }
 
 /// What every surface shows and resolves machines by: the names record as
@@ -315,9 +312,15 @@ impl Named {
     }
 
     /// The machine `reference` names (D8, R-NAME-5): by handle, alias,
-    /// chain name or Tailscale default, or D8's refusal.
+    /// chain name or Tailscale default, else as `gruntas machines` prints
+    /// it, or D8's refusal.
     pub fn resolve(&self, reference: &str) -> Result<&Machine, ResolveError> {
-        self.names.resolve(reference, &self.machines, self.now).map(|(m, _)| m)
+        self.resolve_how(reference).map(|(m, _)| m)
+    }
+
+    /// `resolve`, and how it matched.
+    pub fn resolve_how(&self, reference: &str) -> Result<(&Machine, Matched), ResolveError> {
+        self.names.resolve(reference, &self.machines, self.now)
     }
 }
 

@@ -73,7 +73,12 @@ pub(super) fn remove(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     #[cfg(unix)]
     let named = super::synced::keys(ctx).ok().and_then(|k| Some(super::synced::named(ctx, &k, &super::synced::signed(ctx, &k, "gruntas machines remove").ok()?)));
     #[cfg(unix)]
-    let resolution = named.as_ref().map(|n| n.resolve(&wanted));
+    let resolution = named.as_ref().map(|n| match n.resolve_how(&wanted) {
+        // Another device on the list called exactly that comes before the
+        // table's short name for a machine.
+        Ok((_, gruntas_client::machine_names::Matched::Shown)) if v.chain.devices().iter().any(|d| gruntas_client::device_chain::same_name(&d.name, &wanted)) => Err(gruntas_client::machine_names::ResolveError::Unknown { reference: wanted.clone(), valid: Vec::new() }),
+        r => r.map(|(m, _)| m),
+    });
     #[cfg(not(unix))]
     let resolution: Option<Result<&gruntas_client::machine_names::Machine, gruntas_client::machine_names::ResolveError>> = None;
     let (resolved, unknown) = match resolution {

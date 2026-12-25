@@ -2,6 +2,7 @@
 //! language D10): pure functions from what was gathered to lines, so the
 //! screens are goldens. The JSON is `synced::machines`'s, unchanged.
 
+use gruntas_client::machine_names::shared_prefix;
 use crate::output::ui::{self, Align, Block, Glyph, Row as TableRow, Table};
 
 /// One machine, as the table and its `!` lines say it.
@@ -28,23 +29,6 @@ pub(crate) struct Machine {
     pub detail: Vec<(String, String)>,
     /// The other names it answers to: its handle, aliases, own name.
     pub answers_to: Vec<String>,
-}
-
-/// The prefix every name shares, up to a `-`: `primevise-` of
-/// `primevise-arch` and `primevise-mbp-m3`. None for one name.
-fn shared_prefix(names: &[&str]) -> usize {
-    let [first, rest @ ..] = names else { return 0 };
-    if rest.is_empty() {
-        return 0;
-    }
-    // Matching characters, so a cut never falls inside one.
-    let mut n = first.len();
-    for name in rest {
-        n = n.min(first.char_indices().zip(name.chars()).take_while(|((_, a), b)| a == b).last().map_or(0, |((i, c), _)| i + c.len_utf8()));
-    }
-    // Back to the last `-` within it, and never the whole of a name.
-    let cut = first[..n].rfind('-').map_or(0, |i| i + 1);
-    if names.iter().any(|name| name.len() <= cut) { 0 } else { cut }
 }
 
 /// `gruntas machines` (D10): line 1 the count and how many are online, the

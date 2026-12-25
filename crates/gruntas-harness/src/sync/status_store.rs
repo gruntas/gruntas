@@ -16,6 +16,13 @@
 //! the old host, finding the record verifiably signed by another device
 //! while its own Task for the session is over, leaves it to that machine.
 //!
+//! The registry takes `MINUTE` record writes a minute from a key, the
+//! sessions' beside the ledger's (`Pace`): what people see, the sessions
+//! and the head, goes first and the ledger keeps to a share, so a new key
+//! generation's reseal of it goes on over several minutes, each record
+//! once, and holds up neither. A refusal (429) ends the pass, and nothing is
+//! written until its Retry-After has passed.
+//!
 //! **Reading** (`read`) catches up on the feed from the cursor this device
 //! last read to, into a local cache of the sealed records and the pin of
 //! each (`CACHE_FILE`, D7, D20): every session and head record is opened
@@ -48,8 +55,10 @@ use gruntas_client::store::session::{open_session, seal_session, SessionRecord};
 use gruntas_client::store::{self, id_key, IdKey, Kind, Pin, RecordId, Refusal, Stored};
 use gruntas_client::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a head stays fresh after it was received, by the reader's
@@ -75,6 +84,13 @@ pub struct Publisher {
     /// After a failure other than a conflict, nothing is tried before
     /// then: a registry without the store is not asked every second.
     rest_until: Option<Instant>,
+    /// The registry's write limit, kept to.
+    pace: Pace,
+    /// The registry's limit was said, and not yet that it was caught up
+    /// with.
+    limit_said: bool,
+    /// Where a line for host.log goes.
+    say: Box<dyn Fn(String) + Send>,
     /// The change log's segments to publish (D21), by number, and what
     /// they were cut from: its length and its first and last change's
     /// times.
@@ -90,8 +106,9 @@ pub struct Publisher {
     /// The sessions on the board found ended at the last ledger write: one
     /// that ends since writes the ledger at once (D21).
     ended: BTreeSet<String>,
-    /// The generation the ledger was last tried under: a new one writes
-    /// it at once, a failure then waits for the ledger's next turn.
+    /// The generation the ledger was last tried whole under: a new one
+    /// writes it at once, and goes on past a limit; another failure then
+    /// waits for the ledger's next turn.
     ledger_tried: Option<u32>,
 }
 
@@ -103,6 +120,108 @@ pub const LEDGER: &str = "ledger_";
 /// How long a failed publish rests before it is tried again: a presence
 /// refresh, so a passing failure costs a head no more than one refresh.
 pub const REST: Duration = super::announce::EVERY;
+
+/// The record writes the registry takes from one key in a minute; past it,
+/// 429 with a Retry-After.
+pub const MINUTE: usize = 120;
+/// How long one pass writes sessions, changes and the ledger before the
+/// head goes and the next tick takes up the rest.
+const PASS: Duration = Duration::from_secs(5);
+/// How many writes the ledger waits to have room for, so its days are not
+/// read again for each.
+const LEDGER_BATCH: usize = 10;
+
+/// What a write is for: who may spend how much of a minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Share {
+    Sessions,
+    Log,
+    Head,
+    Ledger,
+}
+
+/// The writes of the last minute, held under the registry's `MINUTE` with a
+/// few left for what else writes with this key (the lists), and where a
+/// pass stops.
+#[derive(Default)]
+struct Pace {
+    /// When each write of the last minute went, and whether the ledger's.
+    sent: VecDeque<(Instant, bool)>,
+    /// The pass under way: the time it was given, and when it began.
+    pass: Option<(Instant, Instant)>,
+    /// The ledger has records to write: the rest leaves it some room.
+    beside_ledger: bool,
+    /// The registry refused a write: none goes before then.
+    limited: Option<Instant>,
+    /// This pass left something unwritten for want of room or time.
+    cut: bool,
+    /// The publisher is told to end.
+    stopping: Option<Arc<AtomicBool>>,
+}
+
+impl Pace {
+    fn begin(&mut self, now: Instant) {
+        self.pass = Some((now, Instant::now()));
+        self.cut = false;
+        self.limited = self.limited.filter(|until| now < *until);
+    }
+
+    /// The time by the clock the pass was given, and how long it has run.
+    fn now(&self) -> (Instant, Duration) {
+        let (given, began) = self.pass.unwrap_or_else(|| (Instant::now(), Instant::now()));
+        let ran = began.elapsed();
+        (given + ran, ran)
+    }
+
+    /// How many more writes `share` may make now.
+    fn room(&mut self, share: Share) -> usize {
+        let (now, _) = self.now();
+        while self.sent.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= Duration::from_secs(60)) {
+            self.sent.pop_front();
+        }
+        let all = self.sent.len();
+        let ledger = self.sent.iter().filter(|(_, l)| *l).count();
+        let of = |most: usize, used: usize| most.saturating_sub(used);
+        // A head goes with each refresh, 6 a minute, up to 30 while quick
+        // (`Responsive`): always some of the minute is left for it.
+        match share {
+            Share::Sessions if self.beside_ledger => of(MINUTE - 20, all).min(of(MINUTE - 40, all - ledger)),
+            Share::Sessions => of(MINUTE - 20, all),
+            Share::Log => of(MINUTE - 15, all),
+            Share::Head => of(MINUTE - 5, all),
+            Share::Ledger => of(MINUTE - 10, all).min(of(MINUTE / 2, ledger)),
+        }
+    }
+
+    /// Whether `share` may write one more record now; when not, the pass
+    /// is `cut`.
+    fn may(&mut self, share: Share) -> bool {
+        let over = share != Share::Head && self.now().1 >= PASS;
+        let stopped = self.stopping.as_ref().is_some_and(|s| s.load(Ordering::SeqCst));
+        let may = self.limited.is_none() && !over && !stopped && self.room(share) > 0;
+        self.cut |= !may;
+        may
+    }
+
+    /// A write goes.
+    fn sends(&mut self, share: Share) {
+        let (now, _) = self.now();
+        self.sent.push_back((now, share == Share::Ledger));
+    }
+
+    /// `e` as this publisher says it; the registry's limit kept to.
+    fn failed(&mut self, e: &gruntas_api::Error) -> Failed {
+        if e.status == 429 || e.code() == TOO_MANY {
+            let (now, _) = self.now();
+            self.limited = Some(now + gruntas_api::client::retry_after_for(e).unwrap_or(Duration::from_secs(60)));
+            self.cut = true;
+        }
+        api_failed(e)
+    }
+}
+
+/// The registry's code for a key past its limit.
+const TOO_MANY: &str = "too_many_requests";
 
 /// One device's writing state: who writes, and what the store holds.
 struct Mine {
@@ -138,9 +257,9 @@ struct Mine {
     /// (projects D21): what a write compares its figures with, and what
     /// retention removes.
     ledger: BTreeMap<RecordId, LedgerRecord>,
-    /// The generation those were sealed under: after a new one, each is
-    /// written again.
-    ledger_generation: u32,
+    /// Those of `ledger` still sealed under an older generation: each is
+    /// written again, once, over as many passes as the limit makes it.
+    ledger_stale: BTreeSet<RecordId>,
     /// Ledger records the registry says this device wrote that are sealed
     /// under an older generation than this daemon can still open (a key
     /// rotated while it was down): no reader opens them either, so they
@@ -181,13 +300,27 @@ impl Publisher {
     /// A publisher whose signing key is in `home`'s keystore (gruntas's
     /// home, `~/.gruntas`).
     pub fn new(home: Option<PathBuf>) -> Publisher {
-        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false, ledger: None, ledger_at: None, ended: BTreeSet::new(), ledger_tried: None }
+        Publisher { home, signing: None, mine: None, head_owed: true, said: HashSet::new(), rest_until: None, log: Vec::new(), log_of: None, recorded: false, ledger: None, ledger_at: None, ended: BTreeSet::new(), ledger_tried: None, pace: Pace::default(), limit_said: false, say: Box::new(|line| eprintln!("{line}")) }
     }
 
     /// The publisher writing this machine's ledger too, its days read from
     /// `source` (projects D21).
     pub fn with_ledger(mut self, source: Box<dyn super::ledger::Source>) -> Publisher {
         self.ledger = Some(source);
+        self
+    }
+
+    /// The publisher writing nothing more once `stopping` is set, a pass
+    /// under way included.
+    pub fn until(mut self, stopping: Arc<AtomicBool>) -> Publisher {
+        self.pace.stopping = Some(stopping);
+        self
+    }
+
+    /// The publisher's lines for host.log given to `say`, not written to
+    /// stderr.
+    pub fn saying(mut self, say: impl Fn(String) + Send + 'static) -> Publisher {
+        self.say = Box::new(say);
         self
     }
 
@@ -214,15 +347,26 @@ impl Publisher {
 
     /// One tick: `board`'s sessions written as their records, as due, and
     /// the head when owed; a failure said once per code in host.log, and
-    /// tried again at the next tick.
+    /// tried again at the next tick. The registry's limit is waited out,
+    /// said once, and once more when all it held up is written.
     pub fn tick(&mut self, board: &Board, a: &Announcer, now: Instant) {
         if self.rest_until.is_some_and(|until| now < until) {
             return;
         }
-        match self.publish(board, a, now) {
+        let published = self.publish(board, a, now);
+        self.rest_until = self.pace.limited;
+        if self.pace.limited.is_some() {
+            if !std::mem::replace(&mut self.limit_said, true) {
+                (self.say)(format!("gruntas: your store takes no more writes from this machine for a moment ({TOO_MANY}); it waits, then goes on, its sessions' status first"));
+            }
+            return;
+        }
+        match published {
             Ok(()) => {
                 self.said.clear();
-                self.rest_until = None;
+                if !self.pace.cut && std::mem::take(&mut self.limit_said) {
+                    (self.say)("gruntas: this machine has caught up: all its sessions' status and its projects' ledger are in your store".to_string());
+                }
             }
             Err((code, message)) => {
                 if code != wire::CONFLICT && !code.starts_with(LEDGER) {
@@ -230,7 +374,7 @@ impl Publisher {
                 }
                 if self.said.insert(code.clone()) {
                     let what = if code.starts_with(LEDGER) { "its projects' ledger" } else { "its sessions' status" };
-                    eprintln!("gruntas: this machine could not publish {what} to your store: {message} ({code}); it tries again shortly");
+                    (self.say)(format!("gruntas: this machine could not publish {what} to your store: {message} ({code}); it tries again shortly"));
                 }
             }
         }
@@ -239,6 +383,7 @@ impl Publisher {
     /// `tick`, its error returned: the ledger's, last, under a code
     /// starting `LEDGER`.
     pub fn publish(&mut self, board: &Board, a: &Announcer, now: Instant) -> Result<(), Failed> {
+        self.pace.begin(now);
         if self.mine.as_ref().is_none_or(|m| m.device != a.device) {
             self.mine = Some(self.setup(a)?);
             self.head_owed = true;
@@ -250,14 +395,21 @@ impl Publisher {
             mine.generation = a.chain.generation();
             mine.written.values_mut().for_each(|w| *w = (None, None));
             mine.segments.values_mut().for_each(|w| (w.1, w.2) = (None, None));
+            mine.ledger_stale = mine.ledger.keys().copied().collect();
             self.head_owed = true;
         }
         if !mine.synced {
-            mine.sync(a)?;
+            mine.sync(a, &mut self.pace)?;
         }
+        // The ledger at most every `ledger::EVERY`, and at once when a
+        // session ended (D21) or a new generation left it to reseal; one
+        // the limit cut short is due still.
+        let ended: BTreeSet<String> = board.tasks.iter().filter(|t| t.status.state.is_terminal()).map(|t| t.id.clone()).collect();
+        let due = self.ledger.is_some() && (self.ledger_at.is_none_or(|at| now.saturating_duration_since(at) >= super::ledger::EVERY) || !ended.is_subset(&self.ended) || (!mine.ledger_stale.is_empty() && self.ledger_tried != Some(mine.generation)));
+        self.pace.beside_ledger = due;
         let owed = self.head_owed;
         mine.conflicted = false;
-        let sessions = mine.write_sessions(board, a, now);
+        let sessions = mine.write_sessions(board, a, now, &mut self.pace);
         // The first session this machine publishes is kept on disk: the
         // recovery-kit reminder waits for it (R-ONB-10).
         if !self.recorded
@@ -266,30 +418,36 @@ impl Publisher {
         {
             self.recorded = record_first_publish(home);
         }
-        let log = mine.write_log(&self.log, a, now);
-        let head = if owed || mine.head_stale() { mine.write_head(a) } else { Ok(()) };
-        if head.is_ok() {
-            self.head_owed = false;
+        let log = mine.write_log(&self.log, a, now, &mut self.pace);
+        let mut head = Ok(());
+        if (owed || mine.head_stale()) && self.pace.may(Share::Head) {
+            head = mine.write_head(a, &mut self.pace);
+            self.head_owed = head.is_err();
         }
-        // The ledger at most every `ledger::EVERY`, and at once when a
-        // session ended (D21).
-        let ended: BTreeSet<String> = board.tasks.iter().filter(|t| t.status.state.is_terminal()).map(|t| t.id.clone()).collect();
-        let due = self.ledger_at.is_none_or(|at| now.saturating_duration_since(at) >= super::ledger::EVERY) || !ended.is_subset(&self.ended) || (mine.ledger_generation != mine.generation && self.ledger_tried != Some(mine.generation));
         let ledger = match &self.ledger {
+            // Not for a few: the days are read again for each pass. What
+            // people see has gone first, and nothing goes past a limit.
+            Some(_) if due && (!self.pace.may(Share::Ledger) || self.pace.room(Share::Ledger) < LEDGER_BATCH) => {
+                self.pace.cut = true;
+                Ok(())
+            }
             Some(source) if due => {
                 let today = source.today();
                 let written = source
                     .days(&today)
                     .map_err(|e| ("unread".to_string(), format!("this machine's session store could not be read for its ledger: {e}")))
-                    .and_then(|days| mine.write_ledger(&days, &today, a))
+                    .and_then(|days| mine.write_ledger(&days, &today, a, &mut self.pace))
                     // Its own codes: a ledger that fails waits for its own
                     // next turn, and holds up no session's status (`tick`).
                     .map_err(|(code, message)| (format!("{LEDGER}{code}"), message));
                 match &written {
+                    // Cut short: it goes on at the next tick there is room.
+                    Ok(false) => {}
+                    Err(_) if self.pace.limited.is_some() => {}
                     Err((code, _)) if code == &format!("{LEDGER}{}", wire::CONFLICT) => {}
                     _ => (self.ledger_at, self.ended, self.ledger_tried) = (Some(now), ended, Some(mine.generation)),
                 }
-                written
+                written.map(|_| ())
             }
             _ => Ok(()),
         };
@@ -310,7 +468,7 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, ledger: BTreeMap::new(), ledger_generation: a.chain.generation(), ledger_unreadable: BTreeSet::new() })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, ledger: BTreeMap::new(), ledger_stale: BTreeSet::new(), ledger_unreadable: BTreeSet::new() })
     }
 }
 
@@ -318,8 +476,11 @@ impl Mine {
     /// The store's session, head and change-log records read whole: their
     /// versions and bytes, which session records this device wrote last,
     /// and the segments it wrote, with what they hold.
-    fn sync(&mut self, a: &Announcer) -> Result<(), Failed> {
-        let (feed, whole) = snapshot(&a.api).map_err(|e| api_failed(&e))?;
+    fn sync(&mut self, a: &Announcer, pace: &mut Pace) -> Result<(), Failed> {
+        let (feed, whole) = snapshot(&a.api).map_err(|e| pace.failed(&e))?;
+        // The ledger records a reseal has yet to reach: known still, though
+        // the snapshot's do not open under the new generation.
+        let mut unsealed: BTreeMap<RecordId, (LedgerRecord, Vec<u8>)> = self.ledger_stale.iter().filter_map(|id| Some((*id, (self.ledger.get(id)?.clone(), self.stored.get(id)?.1.clone())))).collect();
         // A tombstone learnt from a conflict stays: the snapshot does not
         // carry it.
         self.stored.retain(|_, (_, bytes)| bytes.is_empty());
@@ -330,6 +491,7 @@ impl Mine {
         if whole {
             self.segments.clear();
             self.ledger.clear();
+            self.ledger_stale.clear();
             self.ledger_unreadable.clear();
         }
         for r in feed.records {
@@ -345,8 +507,13 @@ impl Mine {
                 match open_ledger(&stored, None, &self.ids, &reader) {
                     Ok((record, o)) if o.signer == self.device => {
                         self.ledger.insert(id, record);
+                        self.ledger_stale.remove(&id);
                     }
                     Ok(_) => continue,
+                    Err(Refusal::OlderGeneration { .. }) if unsealed.get(&id).is_some_and(|(_, bytes)| *bytes == r.sealed) => {
+                        self.ledger.extend(unsealed.remove(&id).map(|(record, _)| (id, record)));
+                        self.ledger_stale.insert(id);
+                    }
                     Err(Refusal::OlderGeneration { .. }) if r.device.eq_ignore_ascii_case(&self.device.to_string()) => {
                         self.ledger_unreadable.insert(id);
                     }
@@ -406,11 +573,15 @@ impl Mine {
 
     /// The sessions on `board` written as due, and the records of those
     /// that left it removed: each on its own, so one that fails holds up
-    /// no other, nor the head. The first failure is returned.
-    fn write_sessions(&mut self, board: &Board, a: &Announcer, now: Instant) -> Result<(), Failed> {
+    /// no other, nor the head, but for the registry's limit, which ends the
+    /// pass. Those never written under this generation go first, the live
+    /// ones before the ended, then the longest unwritten, so none waits on
+    /// the rest. The first failure is returned.
+    fn write_sessions(&mut self, board: &Board, a: &Announcer, now: Instant, pace: &mut Pace) -> Result<(), Failed> {
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
         let mut first: Option<Failed> = None;
         let mut wanted = BTreeSet::new();
+        let mut due: Vec<((Option<Instant>, bool), &Task)> = Vec::new();
         for t in &board.tasks {
             let id = self.ids.session(&t.id);
             wanted.insert(id);
@@ -426,16 +597,27 @@ impl Mine {
             if last.as_ref() == Some(t) || at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) {
                 continue;
             }
+            due.push(((at, !live), t));
+        }
+        due.sort_by_key(|(order, _)| *order);
+        for (_, t) in due {
+            if !pace.may(Share::Sessions) {
+                break;
+            }
+            let id = self.ids.session(&t.id);
+            let last = self.written.get(&id).and_then(|(last, _)| last.clone());
             let record = SessionRecord { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), task: t.clone() };
             // Finished once, as this daemon sees it finish: a rewrite of a
             // finished session (a reseal, a restart) pushes nothing (D10).
             let finished = t.status.state == TaskState::Completed && t.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing) && last.as_ref().is_some_and(|l| l.status.state != TaskState::Completed);
             let hint = if finished { wire::Hint::Finished } else { wire::Hint::None };
             let ids = &self.ids;
-            match put(&mut self.stored, a, wire::Kind::Session, id, hint, |version, previous| seal_session(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
+            match put(&mut self.stored, a, (pace, Share::Sessions), wire::Kind::Session, id, hint, |version, previous| seal_session(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
                     // A shared project's readers see its status line (D27).
-                    super::project_share::mirror_status(&record);
+                    if super::project_share::mirror_status(&record) {
+                        pace.sends(Share::Sessions);
+                    }
                     self.taken.remove(&id);
                     self.written.insert(id, (Some(t.clone()), Some(now)));
                 }
@@ -447,6 +629,9 @@ impl Mine {
         }
         let gone: Vec<RecordId> = self.written.keys().filter(|id| !wanted.contains(id)).copied().collect();
         for id in gone {
+            if !pace.may(Share::Sessions) {
+                break;
+            }
             if let Some((Some(task), _)) = self.written.get(&id) {
                 super::project_share::withdraw_status(task);
             }
@@ -454,7 +639,7 @@ impl Mine {
                 self.written.remove(&id);
                 continue;
             };
-            match a.api.remove_state_record(&id.to_string(), version) {
+            match remove(a, (pace, Share::Sessions), id, version) {
                 Ok(t) => {
                     self.written.remove(&id);
                     self.stored.insert(id, (t.version.max(version.saturating_add(1)), Vec::new()));
@@ -467,7 +652,7 @@ impl Mine {
                 }
                 // Kept, so the removal is tried again next tick.
                 Err(e) => {
-                    first.get_or_insert(api_failed(&e));
+                    first.get_or_insert(pace.failed(&e));
                 }
             }
         }
@@ -480,7 +665,7 @@ impl Mine {
     /// reader is served a later change while an earlier one is unwritten
     /// and reads past it. Those past the log (older than it keeps) are
     /// removed. The first failure is returned.
-    fn write_log(&mut self, log: &[(u64, Vec<Change>)], a: &Announcer, now: Instant) -> Result<(), Failed> {
+    fn write_log(&mut self, log: &[(u64, Vec<Change>)], a: &Announcer, now: Instant, pace: &mut Pace) -> Result<(), Failed> {
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
         let mut first: Option<Failed> = None;
         for (n, changes) in log {
@@ -489,12 +674,12 @@ impl Mine {
             if last == Some(changes) {
                 continue;
             }
-            if at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) {
+            if at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) || !pace.may(Share::Log) {
                 break;
             }
             let segment = Segment { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), segment: *n, changes: changes.clone() };
             let ids = &self.ids;
-            match put(&mut self.stored, a, wire::Kind::Changes, id, wire::Hint::None, |version, previous| seal_segment(&segment, version, previous, ids, &writer).map(|(_, s)| s)) {
+            match put(&mut self.stored, a, (pace, Share::Log), wire::Kind::Changes, id, wire::Hint::None, |version, previous| seal_segment(&segment, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
                     self.segments.insert(*n, (id, Some(changes.clone()), Some(now)));
                 }
@@ -507,12 +692,15 @@ impl Mine {
         }
         let gone: Vec<u64> = self.segments.keys().filter(|n| !log.iter().any(|(m, _)| m == *n)).copied().collect();
         for n in gone {
+            if !pace.may(Share::Log) {
+                break;
+            }
             let id = self.segments[&n].0;
             let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
                 self.segments.remove(&n);
                 continue;
             };
-            match a.api.remove_state_record(&id.to_string(), version) {
+            match remove(a, (pace, Share::Log), id, version) {
                 Ok(t) => {
                     self.segments.remove(&n);
                     self.stored.insert(id, (t.version.max(version.saturating_add(1)), Vec::new()));
@@ -523,7 +711,7 @@ impl Mine {
                     self.stored.remove(&id);
                 }
                 Err(e) => {
-                    first.get_or_insert(api_failed(&e));
+                    first.get_or_insert(pace.failed(&e));
                 }
             }
         }
@@ -537,11 +725,12 @@ impl Mine {
     /// a generation no one opens any more, removed. A record's
     /// `written_at` moves only when its activity does — a new price or a
     /// reseal keeps it — so "last active" is never one a write made up.
-    /// Each on its own, so one that fails holds up no other; the first
-    /// failure is returned.
-    fn write_ledger(&mut self, days: &[super::ledger::Day], today: &str, a: &Announcer) -> Result<(), Failed> {
+    /// Newest days first, and each on its own, so one that fails holds up
+    /// no other; the first failure is returned. The registry's limit, and
+    /// the ledger's share of it, end the pass: false, and the next goes on
+    /// from there.
+    fn write_ledger(&mut self, days: &[super::ledger::Day], today: &str, a: &Announcer, pace: &mut Pace) -> Result<bool, Failed> {
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
-        let reseal = self.ledger_generation != self.generation;
         let now = jiff::Timestamp::now().to_string();
         let mut first: Option<Failed> = None;
         let mut due: BTreeMap<RecordId, LedgerRecord> = BTreeMap::new();
@@ -549,25 +738,29 @@ impl Mine {
             let project = d.project.as_deref().map_or(LedgerProject::Unattributed, |origin| LedgerProject::Project(self.ids.canonical_project(origin)));
             let id = self.ids.ledger(&self.device, &project, &d.day);
             let before = self.ledger.get(&id);
-            if !reseal && before.is_some_and(|r| r.activity == d.activity && r.cost == d.cost) {
+            if !self.ledger_stale.contains(&id) && before.is_some_and(|r| r.activity == d.activity && r.cost == d.cost) {
                 continue;
             }
             let written_at = before.filter(|r| r.activity == d.activity).map_or_else(|| now.clone(), |r| r.written_at.clone());
             due.insert(id, LedgerRecord { device: self.device.to_string(), project, day: d.day.clone(), written_at, activity: d.activity, cost: d.cost.clone() });
         }
-        if reseal {
-            for (id, r) in &self.ledger {
-                if !day_ledger::expired(&r.day, today) {
-                    due.entry(*id).or_insert_with(|| r.clone());
-                }
+        for id in &self.ledger_stale {
+            if let Some(r) = self.ledger.get(id).filter(|r| !day_ledger::expired(&r.day, today)) {
+                due.entry(*id).or_insert_with(|| r.clone());
             }
         }
+        let mut due: Vec<(RecordId, LedgerRecord)> = due.into_iter().collect();
+        due.sort_by(|(_, a), (_, b)| b.day.cmp(&a.day));
         for (id, record) in due {
+            if !pace.may(Share::Ledger) {
+                return first.map_or(Ok(false), Err);
+            }
             let ids = &self.ids;
-            match put(&mut self.stored, a, wire::Kind::Ledger, id, wire::Hint::None, |version, previous| seal_ledger(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
+            match put(&mut self.stored, a, (pace, Share::Ledger), wire::Kind::Ledger, id, wire::Hint::None, |version, previous| seal_ledger(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
                 Ok(()) => {
                     // Written again, readable: no longer one to remove.
                     self.ledger_unreadable.remove(&id);
+                    self.ledger_stale.remove(&id);
                     self.ledger.insert(id, record);
                 }
                 Err(e) => {
@@ -575,6 +768,9 @@ impl Mine {
                     first.get_or_insert(e);
                 }
             }
+        }
+        if pace.limited.is_some() {
+            return first.map_or(Ok(false), Err);
         }
         // Today's and yesterday's records, as last written, by origin: their
         // activity part goes to a shared project's store too (D27). Never
@@ -591,17 +787,18 @@ impl Mine {
             })
             .collect();
         super::project_share::mirror_activity(&recorded);
-        if first.is_none() {
-            self.ledger_generation = self.generation;
-        }
         let gone: Vec<RecordId> = self.ledger.iter().filter(|(_, r)| day_ledger::expired(&r.day, today)).map(|(id, _)| *id).chain(self.ledger_unreadable.iter().copied()).collect();
         for id in gone {
+            if !pace.may(Share::Ledger) {
+                return first.map_or(Ok(false), Err);
+            }
+            self.ledger_stale.remove(&id);
             let Some((version, _)) = self.stored.get(&id).cloned().filter(|(_, b)| !b.is_empty()) else {
                 self.ledger.remove(&id);
                 self.ledger_unreadable.remove(&id);
                 continue;
             };
-            match a.api.remove_state_record(&id.to_string(), version) {
+            match remove(a, (pace, Share::Ledger), id, version) {
                 Ok(t) => {
                     self.ledger.remove(&id);
                     self.ledger_unreadable.remove(&id);
@@ -614,21 +811,21 @@ impl Mine {
                     self.stored.remove(&id);
                 }
                 Err(e) => {
-                    first.get_or_insert(api_failed(&e));
+                    first.get_or_insert(pace.failed(&e));
                 }
             }
         }
-        first.map_or(Ok(()), Err)
+        first.map_or(Ok(true), Err)
     }
 
     /// The head, naming every session record this daemon writes at its
     /// version, with its publish time (D8).
-    fn write_head(&mut self, a: &Announcer) -> Result<(), Failed> {
+    fn write_head(&mut self, a: &Announcer, pace: &mut Pace) -> Result<(), Failed> {
         let records = self.live();
         let head = Head { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), records: records.clone() };
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
         let ids = &self.ids;
-        put(&mut self.stored, a, wire::Kind::Head, ids.head(&self.device), wire::Hint::None, |version, previous| seal_head(&head, version, previous, ids, &writer).map(|(_, s)| s))?;
+        put(&mut self.stored, a, (pace, Share::Head), wire::Kind::Head, ids.head(&self.device), wire::Hint::None, |version, previous| seal_head(&head, version, previous, ids, &writer).map(|(_, s)| s))?;
         self.named = Some(records);
         Ok(())
     }
@@ -637,14 +834,15 @@ impl Mine {
 /// Record `id` of `kind` written over what `stored` holds of it, sealed by
 /// `seal` at its next version over the bytes it replaces. A conflict with
 /// a record `stored` does not hold is a tombstone, whose version is kept
-/// so the next write goes over it.
-fn put(stored: &mut BTreeMap<RecordId, (u64, Vec<u8>)>, a: &Announcer, kind: wire::Kind, id: RecordId, hint: wire::Hint, seal: impl FnOnce(u64, Option<&[u8]>) -> Result<store::Sealed, Refusal>) -> Result<(), Failed> {
+/// so the next write goes over it. Counted against `pace`.
+fn put(stored: &mut BTreeMap<RecordId, (u64, Vec<u8>)>, a: &Announcer, (pace, share): (&mut Pace, Share), kind: wire::Kind, id: RecordId, hint: wire::Hint, seal: impl FnOnce(u64, Option<&[u8]>) -> Result<store::Sealed, Refusal>) -> Result<(), Failed> {
     let (version, replaces) = match stored.get(&id) {
         Some((v, _)) => (v.checked_add(1).ok_or_else(|| ("version_exhausted".to_string(), "the record's version has no next".to_string()))?, *v),
         None => (store::FIRST_VERSION, 0),
     };
     let sealed = seal(version, stored.get(&id).map(|(_, b)| b.as_slice())).map_err(|r| refused(&r))?;
     let put = Put { id: &id.to_string(), kind, version, replaces, hint, sealed: &sealed.bytes };
+    pace.sends(share);
     match a.api.put_state_record(&put) {
         Ok(_) => {
             stored.insert(id, (version, sealed.bytes));
@@ -656,9 +854,15 @@ fn put(stored: &mut BTreeMap<RecordId, (u64, Vec<u8>)>, a: &Announcer, kind: wir
             {
                 stored.insert(id, (at, Vec::new()));
             }
-            Err(api_failed(&e))
+            Err(pace.failed(&e))
         }
     }
+}
+
+/// The record `id` removed at `version`, counted against `pace`.
+fn remove(a: &Announcer, (pace, share): (&mut Pace, Share), id: RecordId, version: u64) -> Result<wire::Stored, gruntas_api::Error> {
+    pace.sends(share);
+    a.api.remove_state_record(&id.to_string(), version)
 }
 
 /// The store's snapshot (`since=0`), every page up to `PAGES`, and whether

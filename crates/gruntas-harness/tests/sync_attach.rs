@@ -115,6 +115,10 @@ struct World {
     /// The same requests, each with when it was handed on and the status
     /// its answer gave.
     reg_times: RegTimes,
+    /// How long each write of a state record takes, in ms.
+    slow_store: Arc<AtomicUsize>,
+    /// When each presence refresh reached the registry.
+    presences: Arc<Mutex<Vec<Instant>>>,
     /// The registry's clock's lead over the real one, in ms (`advance`).
     skew: Arc<std::sync::atomic::AtomicI64>,
     /// Connections and requests the registry proxy dropped while `CUT`.
@@ -217,7 +221,18 @@ impl World {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         let skew = Arc::new(std::sync::atomic::AtomicI64::new(0));
-        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(skew.clone())), ..Default::default() }).unwrap();
+        let (slow_store, presences) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (slow, put) = (slow_store.clone(), presences.clone());
+        let asked: gruntas_devregistry::Asked = Arc::new(move |method, path| {
+            if method == "PUT" && path.ends_with("/key/device/presence") {
+                put.lock().unwrap().push(Instant::now());
+            }
+            if path.contains("/state/records/") {
+                std::thread::sleep(Duration::from_millis(slow.load(Ordering::SeqCst) as u64));
+            }
+            None
+        });
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(skew.clone())), asked: Some(asked), ..Default::default() }).unwrap();
         let api = format!("{}/v1", registry.url());
         let relay_addr = relay(limits);
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -233,7 +248,7 @@ impl World {
         let reg_times: RegTimes = Arc::default();
         let reg_refused = Arc::new(AtomicUsize::new(0));
         let reg_a = format!("http://{}/v1", registry_proxy(registry.addr(), reg_mode.clone(), reg_log.clone(), reg_times.clone(), reg_refused.clone()));
-        World { root, registry, api, list: Mutex::new(None), first: Mutex::new(None), seen, cut, a_mode, a_conns, a_live, relay_a: format!("ws://{relay_a}"), relay_b: format!("ws://{relay_b}"), reg_a, reg_mode, reg_log, reg_times, skew, reg_refused, late: Arc::default(), b_mode, b_batches, b_drop, token: TOKEN }
+        World { root, registry, api, list: Mutex::new(None), first: Mutex::new(None), seen, cut, a_mode, a_conns, a_live, relay_a: format!("ws://{relay_a}"), relay_b: format!("ws://{relay_b}"), reg_a, reg_mode, reg_log, reg_times, skew, reg_refused, slow_store, presences, late: Arc::default(), b_mode, b_batches, b_drop, token: TOKEN }
     }
 
     /// A's instances: the fake `claude` playing `scenario`, signed in, as
@@ -4886,6 +4901,25 @@ async fn d20_a_command_delivered_by_the_feed_and_the_refresh_runs_once() {
     // A moment for a second start, were one to come.
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(daemon_sessions(&w).await.into_iter().collect::<BTreeSet<_>>(), started);
+    auto.stop(Duration::from_secs(10)).await;
+}
+
+/// R-HOST-3, central state D8: a store that is slow to take a record holds
+/// up no presence refresh. Each record's write takes 2 s here, a head owed
+/// with each refresh, and the refreshes still go out at their pace.
+#[tokio::test]
+async fn r_host_3_a_slow_store_never_delays_a_presence_refresh() {
+    let w = World::new("slow-store");
+    let (a, b) = (w.device("slow-a"), w.device("slow-b"));
+    w.slow_store.store(2_000, Ordering::SeqCst);
+    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let from = Instant::now();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let went: Vec<Instant> = w.presences.lock().unwrap().iter().copied().filter(|at| *at >= from).collect();
+    let longest = went.windows(2).map(|p| p[1] - p[0]).max().unwrap_or(Duration::MAX);
+    assert!(went.len() >= 6 && longest < Duration::from_millis(1_800), "{} refreshes in 6 s, {longest:?} at most between two", went.len());
+    w.slow_store.store(0, Ordering::SeqCst);
     auto.stop(Duration::from_secs(10)).await;
 }
 

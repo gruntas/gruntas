@@ -862,16 +862,19 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
         super::fetchable::spawn(home, stopping.clone());
     }
     let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None };
-    let mut last: Option<Announcer> = None;
-    // The status board (R-STA-5) is checked every `boards::POLL` between
-    // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
-            let publisher = super::status_store::Publisher::new(c.gruntas_home.clone());
+    let mut last: Option<Arc<Announcer>> = None;
+    // The status board (R-STA-5) is checked every `boards::POLL`, and owed
+    // with each refresh, on a thread of its own: a hundred records to
+    // write, or a registry that limits them, never holds up a refresh, which
+    // past `TTL` would show this machine offline.
+    let board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
+            let publisher = super::status_store::Publisher::new(c.gruntas_home.clone()).until(t.stop.clone());
             match &o.ledger {
                 Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore { pricer: pricer.clone() })),
                 None => publisher,
             }
         } };
+    let board = board.spawn(c.socket.clone(), t.stop.clone());
     // The assistant's records (D3) are asked for with each refresh, and
     // downloaded only when they changed.
     let mut records = Records::default();
@@ -899,19 +902,14 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
             if let Some(said) = owed.take() {
                 let _ = said.send(t.refreshes != refreshes);
             }
-            if t.refreshes != refreshes {
-                board.due.refreshed();
-                board.store.refreshed();
-                if let Some(a) = &last {
-                    records.refresh(c, a);
-                    joins.look(&a.api, &a.keys, &a.chain, a.device);
-                }
+            let up = last.as_ref().filter(|_| t.published && t.paused.is_none());
+            let _ = board.send(up.map(|a| Refreshed { a: a.clone(), refreshes: t.refreshes, load: t.load.samples().to_vec() }));
+            if t.refreshes != refreshes
+                && let Some(a) = &last
+            {
+                records.refresh(c, a);
+                joins.look(&a.api, &a.keys, &a.chain, a.device);
             }
-        }
-        if t.published && t.paused.is_none() && !t.stopping()
-            && let Some(a) = &last
-        {
-            board.tick(&c.socket, a, t.load.samples());
         }
         if !t.stopping()
             && let Some(a) = &last
@@ -975,7 +973,7 @@ fn lan(stopping: &Arc<std::sync::atomic::AtomicBool>, wire: Arc<dyn crate::wake:
 
 /// One refresh: the policy and the setup read, the record gathered, sealed
 /// and sent, and the commands its answer carries taken (`commands`).
-fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Announcer>, commands: &Arc<Commands>) -> Next {
+fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Ticks, last: &mut Option<Arc<Announcer>>, commands: &Arc<Commands>) -> Next {
     // A debug build's stand-in for a release whose server never announces
     // (D16's trial): silent, with nothing recorded, when it is this version.
     if cfg!(debug_assertions) && std::env::var(SILENT_VERSION).is_ok_and(|v| v == c.version) {
@@ -1035,7 +1033,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     };
     let Some(sessions) = daemon_sessions(c, rt, &mut t.daemon) else {
         // A daemon that has gone is not announced; one starting is soon.
-        *last = Some(a);
+        *last = Some(Arc::new(a));
         return Next::After(o.every.min(DAEMON_WAIT));
     };
     let directories = offered(c, o, &policy);
@@ -1090,7 +1088,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     // Told to stop while it gathered: nothing more is put, so the stop's
     // take-down is the last word.
     if t.stopping() {
-        *last = Some(a);
+        *last = Some(Arc::new(a));
         return Next::After(Duration::ZERO);
     }
     let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| Refusal::new("announcement_unsealed", e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| Refusal::from(&e)));
@@ -1143,7 +1141,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     {
         super::fleet_view::refresh(dir, &a);
     }
-    *last = Some(a);
+    *last = Some(Arc::new(a));
     match sent {
         Ok(_) => {
             if let Some(at) = &t.announced {
@@ -1209,7 +1207,51 @@ struct Boards {
     upgrade: Option<super::upgrades::Source>,
 }
 
+/// What the board's thread publishes as: the last refresh's announcer, how
+/// many went out, and the processor load to show.
+struct Refreshed {
+    a: Arc<Announcer>,
+    refreshes: u64,
+    load: Vec<gruntas_client::status::LoadSample>,
+}
+
 impl Boards {
+    /// The board's thread: a tick every `boards::POLL` as the last word
+    /// sent says, none while that is none (nothing announced), until
+    /// `stopping` or the sender is dropped.
+    fn spawn(mut self, socket: std::path::PathBuf, stopping: Arc<std::sync::atomic::AtomicBool>) -> Sender<Option<Refreshed>> {
+        let (tell, told) = std::sync::mpsc::channel::<Option<Refreshed>>();
+        let run = move || {
+            let (mut now, mut seen) = (None, 0);
+            loop {
+                match told.recv_timeout(boards::POLL) {
+                    Ok(word) => now = told.try_iter().last().unwrap_or(word),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                if stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let Some(r) = &now else { continue };
+                if r.refreshes != seen {
+                    seen = r.refreshes;
+                    self.due.refreshed();
+                    self.store.refreshed();
+                }
+                self.tick(&socket, &r.a, &r.load);
+            }
+        };
+        let spawned = std::thread::Builder::new().name("gruntas-status".into()).spawn(move || {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+                eprintln!("gruntas: this machine stopped publishing its sessions' status until the server restarts: its publisher panicked");
+            }
+        });
+        if spawned.is_err() {
+            eprintln!("gruntas: this machine cannot publish its sessions' status: no thread for it");
+        }
+        tell
+    }
+
     /// One check of the board, beside the socket's registrations; a
     /// refusal said once per code in host.log.
     fn tick(&mut self, socket: &Path, a: &Announcer, load: &[gruntas_client::status::LoadSample]) {
@@ -1485,7 +1527,7 @@ impl Records {
 }
 
 /// The announcement taken down, if one is up.
-fn take_down(t: &mut Ticks, last: &Option<Announcer>) {
+fn take_down(t: &mut Ticks, last: &Option<Arc<Announcer>>) {
     t.live.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Some(at) = &t.announced {
         at.store(0, std::sync::atomic::Ordering::Relaxed);

@@ -116,7 +116,8 @@ pub enum Chunk {
     Checkpoint(Checkpoint),
 }
 
-/// How many chunks are read from storage at once.
+/// How many chunks are read from storage, or sessions from the registry, at
+/// once.
 const FETCH: usize = 8;
 
 /// Why reading a session's chunks failed (`catch_up`), and whether reading
@@ -415,20 +416,20 @@ pub struct Listed {
 /// keys this device holds — one sealed under a generation newer than it
 /// has, say — is left out and counted, never an error: what fails it is a
 /// registry call, and its error is that call's. Blocking: a page of
-/// the listing and then one `show` a session, since a listing leaves the
-/// sealed index out.
+/// the listing and then one `show` a session, `FETCH` at a time, since a
+/// listing leaves the sealed index out. A caller that needs no more than
+/// which device made or holds each session asks `rows`.
 pub fn list(api: &Client, keys: &UserKeys, chain: &Chain) -> Result<(Vec<Listed>, usize), gruntas_api::Error> {
     let mut out = Vec::new();
     let mut unreadable = 0;
     let mut before = String::new();
     loop {
         let page = api.list_sync_sessions(&before, 100)?;
-        for s in &page.sessions {
-            // A listing leaves the index out; `show` has it.
-            let full = api.show_sync_session(&s.id)?;
-            match open_session_key(&full, &s.id, keys, chain, session_record::Signer::EverHeld).and_then(|k| open_index(&k, &s.id, &full.sealed_index)) {
-                Ok(index) => out.push(Listed { id: s.id.clone(), index, holder: full.lease.map(|l| l.device), signer: full.signer.clone() }),
-                Err(_) => unreadable += 1,
+        let ids: Vec<String> = page.sessions.into_iter().map(|s| s.id).collect();
+        for read in read_listed(api, keys, chain, &ids)? {
+            match read {
+                Some(s) => out.push(s),
+                None => unreadable += 1,
             }
         }
         if page.next.is_empty() {
@@ -436,6 +437,57 @@ pub fn list(api: &Client, keys: &UserKeys, chain: &Chain) -> Result<(Vec<Listed>
         }
         before = page.next;
     }
+}
+
+/// The sessions `ids`, each with its sealed index, in their order; none for
+/// one that does not verify or open, as `list` counts it. `FETCH` calls at
+/// once, and the next `FETCH` only when those are answered: a registry that
+/// limits them is waited for by all (`gruntas_api::Client` waits out its
+/// Retry-After), never asked by the rest meanwhile. The first call that
+/// fails, in order, is the error, and nothing after its group is asked.
+pub fn read_listed(api: &Client, keys: &UserKeys, chain: &Chain, ids: &[String]) -> Result<Vec<Option<Listed>>, gruntas_api::Error> {
+    let mut out = Vec::with_capacity(ids.len());
+    for group in ids.chunks(FETCH) {
+        let got: Vec<_> = std::thread::scope(|s| group.iter().map(|id| s.spawn(move || api.show_sync_session(id))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap_or_else(|_| Err(gruntas_api::fail("read_failed", "a session read panicked")))).collect());
+        for (id, full) in group.iter().zip(got) {
+            let full = full?;
+            let index = open_session_key(&full, id, keys, chain, session_record::Signer::EverHeld).and_then(|k| open_index(&k, id, &full.sealed_index));
+            out.push(index.ok().map(|index| Listed { id: id.clone(), index, holder: full.lease.map(|l| l.device), signer: full.signer }));
+        }
+    }
+    Ok(out)
+}
+
+/// A synced session as the listing alone has it: verified as `list`
+/// verifies it, its index not read.
+#[derive(Debug, Clone)]
+pub struct Row {
+    pub id: String,
+    /// The device holding the session's lease, when one does.
+    pub holder: Option<String>,
+    /// The device whose signature the session's record carries.
+    pub signer: String,
+}
+
+/// The sessions of the listing's first `pages` pages of 100 that this
+/// device verifies and opens the key of, most recently written first, and
+/// whether there are more past them: a call a page and none a session.
+pub fn rows(api: &Client, keys: &UserKeys, chain: &Chain, pages: usize) -> Result<(Vec<Row>, bool), gruntas_api::Error> {
+    let mut out = Vec::new();
+    let mut before = String::new();
+    for _ in 0..pages {
+        let page = api.list_sync_sessions(&before, 100)?;
+        for s in page.sessions {
+            if open_session_key(&s, &s.id, keys, chain, session_record::Signer::EverHeld).is_ok() {
+                out.push(Row { id: s.id, holder: s.lease.map(|l| l.device), signer: s.signer });
+            }
+        }
+        if page.next.is_empty() {
+            return Ok((out, false));
+        }
+        before = page.next;
+    }
+    Ok((out, true))
 }
 
 /// Opens a session's sealed index: under the current key, or an older

@@ -129,6 +129,21 @@ mod mn03 {
         assert_eq!(named.shown(&mac).as_deref(), Some("MacBook-Pro.local (macbook-pro-local)"));
     }
 
+    /// A task is pinned by the name `gruntas machines` prints, the prefix
+    /// every machine's shares dropped; a teammate's machine announcing that
+    /// name whole comes first.
+    #[test]
+    fn a_host_is_named_as_the_machines_table_prints_it() {
+        let p = Person::new("u_1", &["primevise-arch", "primevise-mbp-m3", "primevise-mbp-x86"]);
+        let named = Named::new(Default::default(), roster(&p));
+        let candidates: Vec<Candidate> = p.devices.iter().map(|d| candidate(&d.id().to_string(), &d.name)).collect();
+        assert_eq!(placed(&named, "arch", &candidates), Ok(p.device("primevise-arch").id().to_string()));
+        assert_eq!(placed(&named, "mbp-x86", &candidates), Ok(p.device("primevise-mbp-x86").id().to_string()));
+        assert_eq!(placed(&named, "mbp", &candidates).unwrap_err(), "No machine answers to \"mbp\". Name one of: primevise-arch, primevise-mbp-m3, primevise-mbp-x86.");
+        let theirs = candidate("ffffffffffffffffffffffffffffffff", "arch");
+        assert_eq!(resolve_pin(&named, HostPin::parse("arch").unwrap(), &[theirs]).unwrap().written(), "arch", "left for the teammate's");
+    }
+
     /// R-NAME-5, D8: a task pinned by the handle, an alias or the chain
     /// name goes to the same machine; a reference two machines answer to
     /// and one none does are refused with D8's words.

@@ -217,7 +217,7 @@ impl fmt::Display for NameRefusal {
             NameRefusal::EmptyHandle { given } => write!(f, "\"{}\" leaves no handle to type: use some letters or digits.", given.escape_debug()),
             NameRefusal::Reserved { handle } => write!(f, "\"{handle}\" is reserved: gruntas uses it for itself (any, any-…, desktop)."),
             NameRefusal::TooManyAliases { machine } => write!(f, "{machine} already has {MAX_ALIASES} aliases, the most a machine takes: remove one first."),
-            NameRefusal::Taken { handle, machine, how: Matched::Handle } => write!(f, "\"{handle}\" is already the name of {machine}."),
+            NameRefusal::Taken { handle, machine, how: Matched::Handle | Matched::Shown } => write!(f, "\"{handle}\" is already the name of {machine}."),
             NameRefusal::Taken { handle, machine, how: Matched::Alias } => write!(f, "\"{handle}\" is already an alias of {machine}."),
             NameRefusal::Taken { handle, machine, how: Matched::ChainName } => write!(f, "\"{handle}\" is already the name {machine} joined with."),
             NameRefusal::Taken { handle, machine, how: Matched::Tailscale } => write!(f, "\"{handle}\" is already the Tailscale name of {machine}."),
@@ -354,6 +354,9 @@ pub enum Matched {
     Alias,
     ChainName,
     Tailscale,
+    /// The name `gruntas machines` prints it by, the prefix every
+    /// machine's shares dropped (`shared_prefix`).
+    Shown,
 }
 
 impl Matched {
@@ -363,8 +366,27 @@ impl Matched {
             Matched::Alias => "alias",
             Matched::ChainName => "chainName",
             Matched::Tailscale => "tailscale",
+            Matched::Shown => "shown",
         }
     }
+}
+
+/// The prefix every name shares, up to a `-`: `primevise-` of
+/// `primevise-arch` and `primevise-mbp-m3`, which `gruntas machines` drops.
+/// None for one name.
+pub fn shared_prefix(names: &[&str]) -> usize {
+    let [first, rest @ ..] = names else { return 0 };
+    if rest.is_empty() {
+        return 0;
+    }
+    // Matching characters, so a cut never falls inside one.
+    let mut n = first.len();
+    for name in rest {
+        n = n.min(first.char_indices().zip(name.chars()).take_while(|((_, a), b)| a == b).last().map_or(0, |((i, c), _)| i + c.len_utf8()));
+    }
+    // Back to the last `-` within it, and never the whole of a name.
+    let cut = first[..n].rfind('-').map_or(0, |i| i + 1);
+    if names.iter().any(|name| name.len() <= cut) { 0 } else { cut }
 }
 
 /// A machine as every surface shows it (R-NAME-4, R-NAME-6).
@@ -398,10 +420,34 @@ impl View {
         all
     }
 
+    /// The machine as a person reads it (R-NAME-4): its shown name with its
+    /// handle beside it, `Elvinas' Arch (elvinas-arch)`; the name alone when
+    /// it is its own handle.
+    pub fn label(&self) -> String {
+        match self.handle.as_deref() {
+            Some(h) if h != self.name => format!("{} ({h})", self.name),
+            _ => self.name.clone(),
+        }
+    }
+
     /// What a person types to reach it: its handle, else its chain name.
     pub fn typed(&self) -> &str {
         self.handle.as_deref().unwrap_or(&self.chain_name)
     }
+}
+
+/// The one machine of `views` that `gruntas machines` prints as `wanted`,
+/// with or without the handle beside its name; none when no prefix is
+/// dropped, or two print so.
+fn shown_as(views: &[View], wanted: &str) -> Option<usize> {
+    let labels: Vec<String> = views.iter().map(View::label).collect();
+    let cut = shared_prefix(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+    if cut == 0 {
+        return None;
+    }
+    let is = |s: Option<&str>| s.is_some_and(|s| same(s, wanted));
+    let mut hits = views.iter().zip(&labels).enumerate().filter(|(_, (v, l))| is(l.get(cut..)) || is(v.name.get(cut..))).map(|(i, _)| i);
+    hits.next().filter(|_| hits.next().is_none())
 }
 
 fn live(r: &Retired, now: Timestamp) -> bool {
@@ -431,8 +477,11 @@ impl Names {
 
     /// The machine `reference` names among `machines` (D8, R-NAME-5), and
     /// how it matched: by handle, alias, chain name or Tailscale default,
-    /// case-insensitively. Refused when none answers to it, listing what
-    /// does, or when two do, naming both.
+    /// case-insensitively. When none answers to it, the one machine
+    /// `gruntas machines` prints under it, its table dropping the prefix
+    /// every name shares (`Matched::Shown`). Refused when that is none
+    /// either, listing what each answers to, or when two answer to it,
+    /// naming both.
     pub fn resolve<'m>(&self, reference: &str, machines: &'m [Machine], now: Timestamp) -> Result<(&'m Machine, Matched), ResolveError> {
         let wanted = reference.trim();
         let views: Vec<View> = machines.iter().map(|m| self.view(m, now)).collect();
@@ -445,6 +494,7 @@ impl Names {
         hits.sort_by_key(|(i, how)| (*how, *i));
         match hits.as_slice() {
             [(i, how)] => Ok((&machines[*i], *how)),
+            [] if let Some(i) = shown_as(&views, wanted) => Ok((&machines[i], Matched::Shown)),
             [] => Err(ResolveError::Unknown { reference: wanted.to_owned(), valid: views.iter().map(|v| v.typed().to_owned()).collect() }),
             many => {
                 // Each by its shown name, unless two show alike: then by

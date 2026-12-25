@@ -425,3 +425,33 @@ fn mn01_a_change_that_changes_nothing_writes_nothing() {
     assert_eq!(h3, h2, "nothing written");
     assert_eq!(h3.names.machines[&w.ms[0].device].previous.as_ref().unwrap().aliases, Vec::<String>::new(), "the undo of the alias add stays");
 }
+
+/// The name `gruntas machines` prints, the prefix every machine's shares
+/// dropped, names its machine: only when nothing answers to it whole, and
+/// never when two print so. What is refused is refused as before.
+#[test]
+fn the_name_the_table_prints_resolves_when_one_machine_prints_so() {
+    let now: Timestamp = "2026-12-24T12:00:00Z".parse().unwrap();
+    let m = |device: &str, chain: &str| Machine { device: device.into(), chain_name: chain.into(), tailscale: None };
+    let ms = [m("d1", "primevise-arch"), m("d2", "primevise-mbp-m3"), m("d3", "primevise-mbp-x86")];
+    let r = Names::default();
+    let got = |ms: &[Machine], name: &str| r.resolve(name, ms, now).map(|(m, how)| (m.device.clone(), how.code()));
+    assert_eq!(got(&ms, "arch"), Ok(("d1".into(), "shown")));
+    assert_eq!(got(&ms, " MBP-m3 "), Ok(("d2".into(), "shown")));
+    assert_eq!(got(&ms, "primevise-arch"), Ok(("d1".into(), "handle")));
+    for unknown in ["mbp", "m3", "primevise", ""] {
+        assert_eq!(got(&ms, unknown).unwrap_err().to_string(), format!("No machine answers to \"{unknown}\". Name one of: primevise-arch, primevise-mbp-m3, primevise-mbp-x86."));
+    }
+    // No shared prefix, nothing dropped.
+    assert_eq!(got(&[m("d1", "primevise-arch"), m("d2", "studio")], "arch").unwrap_err().code(), "unknown_machine");
+    assert_eq!(got(&ms[..1], "arch").unwrap_err().code(), "unknown_machine");
+    // A chosen name shows with its handle beside it; either finds it.
+    let mut named = Names::default();
+    let by = ChangedBy::Person { device: "d1".into() };
+    let ms = [m("d1", "one"), m("d2", "two")];
+    named.apply("d1", &Change::Rename { name: "Lab-Big Box".into() }, &by, now, &ms).unwrap();
+    named.apply("d2", &Change::Rename { name: "Lab-Small Box".into() }, &by, now, &ms).unwrap();
+    for shown in ["Big Box (lab-big-box)", "big box"] {
+        assert_eq!(named.resolve(shown, &ms, now).unwrap().0.device, "d1", "{shown}");
+    }
+}

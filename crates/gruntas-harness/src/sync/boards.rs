@@ -1,7 +1,7 @@
 //! The status board, published and read (R-STA-5, D6, D8, D9).
 //!
-//! **Publishing** rides on the presence publisher's thread
-//! (`announce`): it reads the daemon's status and registrations as the
+//! **Publishing** runs beside the presence publisher, on a thread of its
+//! own so it never holds up a refresh (`announce`): it reads the daemon's status and registrations as the
 //! daemon last wrote them (`tasks::Tasks::read`, `registry::Registry::read`,
 //! beside the socket), so the daemon's own thread does nothing more for it. Whenever the board's Tasks
 //! change, and at least with every presence refresh, the board is sealed

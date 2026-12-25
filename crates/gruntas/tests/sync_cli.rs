@@ -139,6 +139,8 @@ struct World {
     /// How far the registry's clock runs ahead: a test lets a lease lapse
     /// without waiting it out.
     shift: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// How many times the registry was asked for sessions, or for one.
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     _registry: gruntas_devregistry::Running,
 }
 
@@ -160,7 +162,14 @@ impl World {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let shift = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
-        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(shift.clone())), ..Default::default() }).unwrap();
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        let answered: gruntas_devregistry::Answered = std::sync::Arc::new(move |method, path, _| {
+            if method == "GET" && path.starts_with("/v1/sessions") {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config { clock: Some(gruntas_devregistry::shifted_clock(shift.clone())), answered: Some(answered), ..Default::default() }).unwrap();
         let api = format!("{}/v1", registry.url());
         let relay = TcpListener::bind("127.0.0.1:0").unwrap();
         let relay_url = format!("ws://{}", relay.local_addr().unwrap());
@@ -170,7 +179,7 @@ impl World {
         let root = root.canonicalize().unwrap();
         let scenario = root.join("scenario.jsonl");
         std::fs::write(&scenario, scenario_text()).unwrap();
-        World { name: name.into(), root, api, relay: relay_url, scenario, account: AccountKey::generate(), people: Default::default(), shift, _registry: registry }
+        World { name: name.into(), root, api, relay: relay_url, scenario, account: AccountKey::generate(), people: Default::default(), shift, reads, _registry: registry }
     }
 
     /// The environment that gives a machine's home Claude Code — the fake,
@@ -823,6 +832,43 @@ fn r_net_4_hosts_lists_your_machines_that_host_with_no_tailscale_tags() {
     assert_eq!(v["tailscale"], false);
     // Tailscale off here, A's node as `gruntas machines` kept it names it.
     assert_eq!((v["machines"][0]["name"].as_str(), v["machines"][0]["direct"].as_bool()), (Some("a-box"), Some(false)), "{v}");
+}
+
+/// `gruntas machines` and `gruntas machines show` ask the registry for the
+/// listing's pages and a few sessions of each machine's, not for every
+/// session: 250 of them here, counted all the same.
+#[test]
+fn machines_asks_the_registry_for_a_few_sessions_whatever_their_number() {
+    let w = World::new("hosts-many");
+    let (a, b) = (w.machine("a"), w.machine("b"));
+    let (user, generation) = {
+        let people = w.people.lock().unwrap();
+        (people.user().clone(), people.chain().generation())
+    };
+    let keys = gruntas_client::user_key::UserKeys::new(user.clone(), []).unwrap();
+    let ks = Keystore::new(&a.home.join(".gruntas"));
+    let (device, signing) = (ks.device().unwrap().unwrap().id().to_string(), ks.signing_key().unwrap());
+    for n in 0..250 {
+        w.shift.fetch_add(600, std::sync::atomic::Ordering::SeqCst);
+        let id = format!("01a0ec7b-3333-7000-8000-{n:012x}");
+        let (raw, key) = (gruntas_client::sync::uuid(&id), e2e::SessionKey::generate());
+        let index = gruntas_client::sync::store::Index { title: format!("s{n}"), host: Some(gruntas_client::sync::store::HostedOn { device: device.clone(), tailnet: None }), ..Default::default() };
+        let sealed = e2e::seal_session_index(&key, &raw, &serde_json::to_vec(&index).unwrap());
+        let wrapped = e2e::seal_session_key(&key, &raw, &keys, generation).unwrap();
+        let signature = gruntas_client::session_record::sign(&raw, &wrapped, gruntas_client::session_record::SEAL_USER, &user, &signing).unwrap();
+        a.api.put_sync_session(&id, &e2e::hex(&wrapped), Some((&e2e::hex(&signature), &device)), Some(&e2e::hex(&sealed)), None).unwrap();
+    }
+    for args in [&["machines", "--json"][..], &["machines", "show", "a", "--json"]] {
+        w.reads.store(0, std::sync::atomic::Ordering::SeqCst);
+        let out = b.command(args).stdin(Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = v["machines"].as_array().map_or(&v["machine"], |m| m.iter().find(|m| m["chainName"] == "a").unwrap());
+        assert_eq!(row["sessions"], 250, "{row}");
+        let asked = w.reads.load(std::sync::atomic::Ordering::SeqCst);
+        println!("{args:?}: {asked} calls");
+        assert!(asked <= 3 + 2 * gruntas_harness::sync::hosts::SURVEY_INDEXES, "{args:?} asked {asked} times");
+    }
 }
 
 /// A tailscaled on a unix socket in `dir`, answering `status` for a node
