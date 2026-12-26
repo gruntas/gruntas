@@ -22,6 +22,54 @@ use super::tailscale::{Node, Status, Tailnet};
 use super::viewer::Listed;
 use gruntas_client::device_chain::{Chain, Kind};
 use gruntas_client::presence::{Announcement, NotAccepting};
+use gruntas_client::sync::store::{self, HostedOn, Index};
+use gruntas_client::user_key::UserKeys;
+
+/// What `hosts` counts, in calls that grow with machines, not sessions:
+/// the listing's pages, each row verified as `store::list` verifies it and
+/// taken as its lease holder's, else its signer's; then each machine's
+/// newest session's index alone, all at once, for its tailnet node. A
+/// session whose record does not verify is left out.
+pub fn listed(api: &gruntas_api::Client, keys: &UserKeys, chain: &Chain) -> Result<Vec<Listed>, gruntas_api::Error> {
+    let mut out: Vec<Listed> = Vec::new();
+    let mut before = String::new();
+    loop {
+        let page = api.list_sync_sessions(&before, 100)?;
+        for s in page.sessions {
+            if store::open_session_key(&s, &s.id, keys, chain, gruntas_client::session_record::Signer::EverHeld).is_ok() {
+                let index = Index { host: Some(HostedOn { device: s.signer.clone(), tailnet: None }), ..Index::default() };
+                out.push(Listed { id: s.id, index, holder: s.lease.map(|l| l.device), signer: s.signer });
+            }
+        }
+        if page.next.is_empty() {
+            break;
+        }
+        before = page.next;
+    }
+    // Each machine's newest session, whose index names its tailnet node.
+    let mut newest: Vec<usize> = Vec::new();
+    for (i, s) in out.iter().enumerate() {
+        let of = |s: &Listed| s.holder.clone().unwrap_or_else(|| s.signer.clone());
+        if !newest.iter().any(|&j| of(&out[j]) == of(s)) {
+            newest.push(i);
+        }
+    }
+    let read: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = newest.iter().map(|&i| (i, scope.spawn({ let id = &out[i].id; move || api.show_sync_session(id) }))).collect();
+        handles.into_iter().map(|(i, h)| (i, h.join().ok().and_then(Result::ok))).collect()
+    });
+    for (i, full) in read {
+        let s = &mut out[i];
+        let id = s.id.clone();
+        let Some(index) = full.and_then(|f| store::open_session_key(&f, &id, keys, chain, gruntas_client::session_record::Signer::EverHeld).and_then(|k| store::open_index(&k, &id, &f.sealed_index)).ok()) else { continue };
+        // Its node only when it names the machine the session counts for.
+        let device = s.holder.clone().unwrap_or_else(|| s.signer.clone());
+        if let Some(kept) = index.host.filter(|h| h.device == device) {
+            s.index.host = Some(kept);
+        }
+    }
+    Ok(out)
+}
 
 /// A host's announcement, opened, as the registry lists it.
 #[derive(Debug, Clone)]

@@ -139,13 +139,13 @@ fn act(ctx: &mut Ctx, reference: &str, change: &Change) -> Result<(String, Value
 /// The person's machines as the resolver and the collision check know
 /// them (`machine_names::roster`): the hosts `gruntas machines` lists.
 fn roster(ctx: &Ctx, k: &super::synced::Keys, api: &gruntas_api::Client) -> Result<Vec<Machine>, Error> {
-    use gruntas_harness::sync::{hosts::Announced, tailscale, viewer};
+    use gruntas_harness::sync::{hosts::Announced, tailscale};
     let presences = match api.list_presences() {
         Ok(p) => p,
         Err(e) if e.status == 404 => Vec::new(),
         Err(e) => return Err(e),
     };
-    let (listed, _) = viewer::list(api, &k.user, &k.chain)?;
+    let listed = gruntas_harness::sync::hosts::listed(api, &k.user, &k.chain)?;
     let announced: Vec<Announced> = presences
         .into_iter()
         .filter_map(|p| {

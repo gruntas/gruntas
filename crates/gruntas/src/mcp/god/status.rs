@@ -55,7 +55,7 @@ type Row = (String, String, String);
 /// `machines`' tree, `only` the project asked, page `page` of it as the
 /// tool says it, as of `now`.
 fn told_status(machines: &[Machine], only: Option<&[String]>, page: usize, now: jiff::Timestamp) -> (String, Value) {
-    let (tree, _) = crate::cli::tree(machines, only, now);
+    let (tree, hidden) = crate::cli::tree(machines, only, now);
     let mut rows: Vec<Row> = Vec::new();
     for p in &tree {
         let project = one_line(p["project"].as_str().unwrap_or_default());
@@ -88,13 +88,16 @@ fn told_status(machines: &[Machine], only: Option<&[String]>, page: usize, now: 
             None => "No agents on any of your machines yet.".into(),
         });
     }
+    if hidden > 0 {
+        lines.push(format!("{hidden} older sessions not shown: last active over a week ago."));
+    }
     if pages > 1 {
         lines.push(format!("Page {page} of {pages} ({} sessions); pass page {} for more.", rows.len(), if page < pages { page + 1 } else { 1 }));
     }
     let since = token(machines.iter().map(|m| (m.device.as_str(), m.board.published_at.as_str())));
     lines.push(format!("since: {since}"));
     let shown: Vec<Value> = shown.iter().map(|(p, m, l)| json!({ "project": p, "machine": m.trim(), "line": l.trim() })).collect();
-    (lines.join("\n"), json!({ "rows": shown, "page": page, "pages": pages, "sessions": rows.len(), "since": since }))
+    (lines.join("\n"), json!({ "rows": shown, "page": page, "pages": pages, "sessions": rows.len(), "hidden": hidden, "since": since }))
 }
 
 /// `s` and its children, depth first, one line each: id, state, health,

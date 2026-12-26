@@ -244,7 +244,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         Err(e) if e.status == 404 => Vec::new(),
         Err(e) => return Err(e),
     };
-    let (listed, _) = viewer::list(&api, &k.user, &k.chain)?;
+    let listed = gruntas_harness::sync::hosts::listed(&api, &k.user, &k.chain)?;
     let mut unopened = 0;
     let announced: Vec<Announced> = presences
         .into_iter()

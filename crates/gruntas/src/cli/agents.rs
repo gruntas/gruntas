@@ -531,14 +531,14 @@ pub(super) fn agents(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     b.only(named.as_ref().map(|k| &k.origins[..]));
     super::say_notices(ctx);
     let defaulted = named.as_ref().filter(|_| here.is_some());
-    let (tree, _) = tree(&b.machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
+    let (tree, hidden) = tree(&b.machines, named.as_ref().map(|k| &k.origins[..]), jiff::Timestamp::now());
     let unopened_json: Vec<Value> = b.unopened.iter().map(|(d, n, e)| json!({"device": d, "name": n, "error": e})).collect();
     // The assistant's line and the cluster nudge are the person's and the
     // machine's, not a project's: shown unless a project was named.
     let assistant = if asked.is_none() { super::assistant::status_line(ctx) } else { None };
     let said = said(&b.machines, &b.notes);
     if ctx.format != Format::Human {
-        let mut data = json!({"projects": tree, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "board": b.view, "attention": b.attention, "notVisible": b.not_visible});
+        let mut data = json!({"projects": tree, "hidden": hidden, "unopened": unopened_json, "said": said, "assistant": assistant.map(|(_, v)| v), "joined": joined, "board": b.view, "attention": b.attention, "notVisible": b.not_visible});
         if let Some(k) = defaulted {
             data["defaulted"] = super::default_json(k);
         }
@@ -626,7 +626,8 @@ pub(crate) fn projects_of(machines: &[Machine]) -> Vec<String> {
 
 /// `machines`' sessions as `gruntas status --json` gives them: by project,
 /// `only` that one when given, then machine, then parent session; and how
-/// many sessions that is. "Quiet for" is as of `now`.
+/// many sessions the board hides by age (`board::group_of`) were left out.
+/// "Quiet for" is as of `now`.
 pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Timestamp) -> (Vec<Value>, usize) {
     // Project → machine (by its place in `machines`) → its Tasks.
     let mut projects: BTreeMap<String, BTreeMap<usize, Vec<&Task>>> = BTreeMap::new();
@@ -655,6 +656,10 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
         }
         v
     };
+    // Past the board's windows: the board hides it, so does this. Its
+    // machine stays listed, and a chain still names it.
+    let aged = |m: &Machine, t: &Task| gruntas_client::board::group_of(&gruntas_client::board::Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now), now).is_none();
+    let mut hidden = 0;
     let tree: Vec<Value> = projects
         .iter()
         .map(|(p, by_machine)| {
@@ -664,7 +669,10 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
                     let m = &machines[i];
                     // A session continued on the other harness is one chain,
                     // shown as its newest session's row.
-                    let shown: Vec<&Task> = tasks.iter().copied().filter(|t| !tasks.iter().any(|o| o.id != t.id && continued_from(o) == Some(t.id.as_str()))).collect();
+                    let mut shown: Vec<&Task> = tasks.iter().copied().filter(|t| !tasks.iter().any(|o| o.id != t.id && continued_from(o) == Some(t.id.as_str()))).collect();
+                    let all = shown.len();
+                    shown.retain(|t| !aged(m, t));
+                    hidden += all - shown.len();
                     let row = |t: &Task| {
                         let mut v = session(m, t);
                         v["continuedFrom"] = json!(chain(t, tasks));
@@ -677,8 +685,7 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
             json!({"project": p, "machines": ms})
         })
         .collect();
-    let n: usize = projects.values().flat_map(|m| m.values()).map(Vec::len).sum();
-    (tree, n)
+    (tree, hidden)
 }
 
 /// How long `t` has been quiet as of `now`: from its board's publish time
@@ -1117,6 +1124,24 @@ mod tests {
         let headings: Vec<String> = groups.iter().map(|g| project_heading(g)).collect();
         assert_eq!(headings, ["not a repo", "unresolved, pick a remote: gruntas project remote <name>", "github.com/acme/app"]);
         assert!(headings.iter().all(|h| !h.contains("(no project)") && h != "local"));
+    }
+
+    /// `gruntas status --json` and gruntas_status hide what the board hides
+    /// by age (W1 D2): a session quiet past a week is left out and counted,
+    /// one quiet a few days still shows.
+    #[test]
+    fn status_tree_leaves_out_sessions_past_the_boards_week() {
+        let mut old = task("old", TaskState::Completed, "claude", None, "done long ago");
+        old.metadata.gruntas.last_activity = Some(Field::harness("2026-11-10T12:00:00Z".into()));
+        let mut days = task("days", TaskState::Completed, "claude", None, "done this week");
+        days.metadata.gruntas.last_activity = Some(Field::harness("2026-11-21T12:00:00Z".into()));
+        let tasks = vec![old, days, task("now", TaskState::Working, "claude", None, "working")];
+        let board = Board { device: "aa".into(), published_at: "2026-11-24T12:00:00Z".into(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
+        let now: jiff::Timestamp = "2026-11-24T12:00:00Z".parse().unwrap();
+        let machines = [Machine { device: "aa".into(), name: "laptop".into(), handle: None, health: Health::Serving, board, received_at: now, live: None, needs_update: false, reports: Vec::new(), changes: None }];
+        let (tree, hidden) = tree(&machines, None, now);
+        let ids: Vec<&str> = tree[0]["machines"][0]["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        assert_eq!((ids, hidden), (vec!["days", "now"], 1));
     }
 
     /// RL04 (D6): a session continued on the other harness, twice, is one
