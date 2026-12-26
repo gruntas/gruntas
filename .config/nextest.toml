@@ -36,7 +36,7 @@ priority = 100
 # The assistant across two machines (AS17) waits on its designated daemon's
 # runs as the person would, on D2's schedule shortened to 8 s
 # (GRUNTAS_TEST_COLLECT_SECS): about 40 seconds. Started first, beside the
-# rest; `quick` leaves it out.
+# rest; `quick` and `ci` leave it out.
 [[profile.default.overrides]]
 filter = "binary(assistant_two_machines)"
 priority = 90
@@ -73,6 +73,10 @@ threads-required = "num-test-threads"
 [profile.ci]
 fail-fast = false
 failure-output = "immediate-final"
+# AS17 across two machines is left out until its race is fixed: about one run
+# in four finds its decisions "no longer on this machine", so it stopped
+# signoffs of changes that never touched it. `make test` still runs it.
+default-filter = "not test(=as17_the_assistant_across_two_machines)"
 
 [[profile.ci.overrides]]
 filter = """
