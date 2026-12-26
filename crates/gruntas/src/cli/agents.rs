@@ -631,16 +631,10 @@ pub(crate) fn projects_of(machines: &[Machine]) -> Vec<String> {
 pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Timestamp) -> (Vec<Value>, usize) {
     // Project → machine (by its place in `machines`) → its Tasks.
     let mut projects: BTreeMap<String, BTreeMap<usize, Vec<&Task>>> = BTreeMap::new();
-    let mut hidden = 0;
     for (i, m) in machines.iter().enumerate() {
         for t in &m.board.tasks {
             let p = project_of(t);
             if only.is_none_or(|o| o.contains(&p)) {
-                // Past the board's windows: the board hides it, so does this.
-                if gruntas_client::board::group_of(&gruntas_client::board::Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now), now).is_none() {
-                    hidden += 1;
-                    continue;
-                }
                 projects.entry(p).or_default().entry(i).or_default().push(t);
             }
         }
@@ -662,6 +656,10 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
         }
         v
     };
+    // Past the board's windows: the board hides it, so does this. Its
+    // machine stays listed, and a chain still names it.
+    let aged = |m: &Machine, t: &Task| gruntas_client::board::group_of(&gruntas_client::board::Session::of_task(t, &m.device, &m.name, quiet(m, t, now), now), now).is_none();
+    let mut hidden = 0;
     let tree: Vec<Value> = projects
         .iter()
         .map(|(p, by_machine)| {
@@ -671,7 +669,10 @@ pub(crate) fn tree(machines: &[Machine], only: Option<&[String]>, now: jiff::Tim
                     let m = &machines[i];
                     // A session continued on the other harness is one chain,
                     // shown as its newest session's row.
-                    let shown: Vec<&Task> = tasks.iter().copied().filter(|t| !tasks.iter().any(|o| o.id != t.id && continued_from(o) == Some(t.id.as_str()))).collect();
+                    let mut shown: Vec<&Task> = tasks.iter().copied().filter(|t| !tasks.iter().any(|o| o.id != t.id && continued_from(o) == Some(t.id.as_str()))).collect();
+                    let all = shown.len();
+                    shown.retain(|t| !aged(m, t));
+                    hidden += all - shown.len();
                     let row = |t: &Task| {
                         let mut v = session(m, t);
                         v["continuedFrom"] = json!(chain(t, tasks));

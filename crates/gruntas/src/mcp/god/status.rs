@@ -89,7 +89,7 @@ fn told_status(machines: &[Machine], only: Option<&[String]>, page: usize, now: 
         });
     }
     if hidden > 0 {
-        lines.push(format!("{hidden} older sessions not shown: past the board's week, or finished and quiet."));
+        lines.push(format!("{hidden} older sessions not shown: last active over a week ago."));
     }
     if pages > 1 {
         lines.push(format!("Page {page} of {pages} ({} sessions); pass page {} for more.", rows.len(), if page < pages { page + 1 } else { 1 }));
