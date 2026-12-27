@@ -1380,6 +1380,19 @@ mod cs06 {
         assert_eq!(p.status(&sent.answer).line(), "Accepted by laptop");
     }
 
+    /// D12, D16: a session ended on the desk a moment ago is still named by
+    /// the desk's own head: the desk judges answers to its list all the
+    /// same. Once another machine's fresh head names it, it does not.
+    #[test]
+    fn cs06_a_machines_own_head_lagging_an_ended_session_does_not_stop_it_judging() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let judges = || shared_lists::judges_with(&desk, |_| None, &p.desk.dir, &p.decision, |_| false, |s| s == HOLDER, now());
+        assert!(judges(), "its own head only lags");
+        p.head(&p.laptop, &laptop, &[HOLDER], now());
+        assert!(!judges(), "the laptop has the holder now");
+    }
+
     /// D13, D16: a refusal by an old host is not the new host's word: the
     /// laptop, now hosting the holder and pinning the phone's key, applies
     /// the phone's answer the desk refused as unproved.

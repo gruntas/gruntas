@@ -73,9 +73,9 @@ threads-required = "num-test-threads"
 [profile.ci]
 fail-fast = false
 failure-output = "immediate-final"
-# AS17 across two machines is left out until its race is fixed: about one run
-# in four finds its decisions "no longer on this machine", so it stopped
-# signoffs of changes that never touched it. `make test` still runs it.
+# AS17 across two machines is left out: two daemons for about a minute, too
+# much for every signoff. Its races are held by fast tests now (cs06's own
+# head lagging, r_e2e_2's replays running). `make test` still runs it.
 default-filter = "not test(=as17_the_assistant_across_two_machines)"
 
 [[profile.ci.overrides]]
