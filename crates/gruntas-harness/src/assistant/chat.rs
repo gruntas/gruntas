@@ -138,6 +138,9 @@ impl Context {
     /// `text` written by `who` at `now` kept; lines older than 24 hours
     /// dropped with it.
     pub fn record(&self, now: Timestamp, who: Who, text: &str) {
+        // The chat's desk and its answers each record, on threads of their own.
+        static RECORDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = RECORDING.lock().unwrap_or_else(|p| p.into_inner());
         let mut lines = self.lines(now);
         lines.push(Line { at: now.to_string(), who, text: text.to_string() });
         let _ = serde_json::to_vec(&lines).map(|b| crate::daemon::registry::write_private(&self.dir, HISTORY, &b));

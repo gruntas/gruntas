@@ -493,6 +493,27 @@ pub fn unpin(dir: &Path, now: Timestamp) -> std::io::Result<()> {
     std::fs::remove_file(dir.join(PIN))
 }
 
+/// Whether a route line was said for the person's chat message `message`.
+pub fn said_for(dir: &Path, message: i64, now: Timestamp) -> bool {
+    Lines::load(dir, now).lines.iter().any(|l| l.message == message)
+}
+
+/// When this machine's chat last started or messaged `held`, by its lines.
+/// A session placed on another machine may have begun under another id than
+/// its line has: its title and project say it then.
+pub fn asked_at(dir: &Path, held: &HeldSession, now: Timestamp) -> Option<Timestamp> {
+    let same = |l: &&Line| l.session.as_deref() == Some(held.session.as_str()) || (l.session.is_some() && l.title.as_deref() == Some(held.title.as_str()) && l.project.as_deref() == Some(held.project.as_str()));
+    Lines::load(dir, now).lines.iter().filter(same).filter_map(|l| l.at.parse().ok()).max()
+}
+
+/// What `session`'s outcomes said here: whether any changed files, and the
+/// latest PR's link.
+pub fn ended_with(dir: &Path, session: &str, now: Timestamp) -> (bool, Option<String>) {
+    let lines = Lines::load(dir, now).lines;
+    let outcomes = || lines.iter().filter(|l| l.session.as_deref() == Some(session)).filter_map(|l| l.outcome.as_ref());
+    (outcomes().any(|o| o.ended.changed), outcomes().filter_map(telegram::pr_link).next_back())
+}
+
 fn uuid() -> String {
     let h = gruntas_client::e2e::hex(&gruntas_client::e2e::random::<16>());
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])

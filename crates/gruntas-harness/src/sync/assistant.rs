@@ -180,6 +180,27 @@ const LEAST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// turn is refused `busy`, uncounted, to be asked again.
 const LEAST_RUN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
+/// How long a chat request's run may take (OC03): a person waits for it on
+/// a phone, and the next question behind it.
+pub const CHAT_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// How long a chat request waits for its turn: a whole scheduled run
+/// (`RUN_LIMIT`), which it is next after, and room. No registry holds it,
+/// so `REQUEST_BUDGET` does not bound it.
+const CHAT_TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(crate::assistant::RUN_LIMIT.as_secs() + 2 * 60);
+
+/// `CHAT_RUN_LIMIT`, unless a debug build's test set a shorter one in
+/// `GRUNTAS_TEST_CHAT_RUN_SECS`; a release build reads nothing.
+fn chat_run_limit() -> std::time::Duration {
+    let secs = std::env::var("GRUNTAS_TEST_CHAT_RUN_SECS").ok().filter(|_| cfg!(debug_assertions)).and_then(|s| s.parse().ok());
+    secs.map_or(CHAT_RUN_LIMIT, |s| CHAT_RUN_LIMIT.min(std::time::Duration::from_secs(s)))
+}
+
+/// What the chat says of a run stopped at `limit`.
+fn out_of_time(limit: std::time::Duration) -> String {
+    format!("Gruntas ran out of time on that and stopped after {} seconds. Anything it already did stays done", limit.as_secs())
+}
+
 /// This machine as the assistant's, judged now for a request: the keys,
 /// the person, the record re-read from the registry, held by `keeper`.
 struct Designated {
@@ -324,8 +345,10 @@ pub(crate) type Take<'a> = dyn Fn() -> Result<(), String> + Sync + 'a;
 /// does not apply; `remote` was judged by the caller (`ChatAct::admit`).
 /// `take` counts it against the chat's cap once its run is sure to start.
 /// `message` is the chat message's id, which the run's acts cite (D14).
+/// Its run is stopped after `CHAT_RUN_LIMIT`, however long it waited for
+/// its turn (`CHAT_TURN_WAIT`).
 pub(crate) fn chat_request(c: &Config, text: &str, message: i64, take: &Take<'_>) -> HostAnswer {
-    start(c, std::time::Instant::now() + REQUEST_BUDGET, text, Lane::Chat(take, message))
+    start(c, std::time::Instant::now() + CHAT_TURN_WAIT + LEAST_RUN, text, Lane::Chat(take, message))
 }
 
 fn start(c: &Config, until: std::time::Instant, text: &str, lane: Lane<'_>) -> HostAnswer {
@@ -347,7 +370,8 @@ fn busy() -> HostAnswer {
     HostAnswer::refused("busy", "too little of this request's time is left to run it, after the requests before it: ask again in a few minutes (this one was not counted)")
 }
 
-/// The request's run, ending by `until` with `ANSWER_ROOM` left, on
+/// The request's run, ending by `until` with `ANSWER_ROOM` left (a chat
+/// request's, within `CHAT_RUN_LIMIT` of its start instead), on
 /// inputs read now under the record judged again, and what it kept: the
 /// brief, or the plan it proposed (one at most), and the ledger's head,
 /// written in the notebook; the reply. Counted once its inputs are read,
@@ -372,7 +396,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         Err(e) => return failed(format!("this machine's ledger could not be opened: {e}")),
     };
     let left = || until.saturating_duration_since(std::time::Instant::now()).saturating_sub(ANSWER_ROOM);
-    if left() < LEAST_LIMIT {
+    if matches!(lane, Lane::Person) && left() < LEAST_LIMIT {
         return busy();
     }
     let tz = jiff::tz::TimeZone::system();
@@ -444,7 +468,10 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         Lane::Person => format!("request-{}", id()),
     };
     let ledgered = ledger::Ledgered { ledger: &book, run, tools: inner };
-    let limit = left();
+    let limit = match lane {
+        Lane::Person => left(),
+        Lane::Chat(..) => chat_run_limit(),
+    };
     let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
         Err(e) => return failed(format!("the request's run could not start: {e}")),
@@ -452,6 +479,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
     let end = match ended {
         Ok(end) => end,
         Err(e @ RunError::Refused(_)) => return HostAnswer::refused("harness_refused", e.to_string()),
+        Err(RunError::TimedOut) if matches!(lane, Lane::Chat(..)) => return HostAnswer::refused("run_timed_out", out_of_time(limit)),
         Err(e @ RunError::TimedOut) => return HostAnswer::refused("run_timed_out", e.to_string()),
         Err(e @ RunError::Failed(_)) => return HostAnswer::refused("run_failed", e.to_string()),
     };
@@ -668,6 +696,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         // Which variable carries it is `claude/shared_login.rs`'s alone to say.
         assert_eq!(env.lines().filter(|l| l.ends_with(&format!("={TOKEN}"))).count(), 1, "the run carries the token once");
+    }
+
+    /// OC03: a chat request's run is stopped at 90 seconds, whatever it
+    /// does, and the chat says so in one line.
+    #[tokio::test(start_paused = true)]
+    async fn oc03_a_chat_requests_run_is_stopped_at_90_seconds_and_says_so() {
+        use crate::assistant::{Adapter, Inputs, Run, RunEnd, RunError, RunKind, Runner, Tools};
+        struct Hangs;
+        impl Adapter for Hangs {
+            fn harness(&self) -> &'static str {
+                "Claude Code"
+            }
+            fn model(&self, _: RunKind) -> Option<String> {
+                None
+            }
+            fn run<'a>(&'a self, _: &'a Run, _: &'a dyn Tools) -> crate::engine::BoxFuture<'a, Result<RunEnd, RunError>> {
+                Box::pin(std::future::pending())
+            }
+        }
+        struct NoTools;
+        impl Tools for NoTools {
+            fn call<'a>(&'a self, _: &'a str, _: &'a serde_json::Value) -> crate::engine::BoxFuture<'a, Result<serde_json::Value, String>> {
+                Box::pin(async { Ok(serde_json::json!({})) })
+            }
+        }
+        let limit = super::chat_run_limit();
+        let started = tokio::time::Instant::now();
+        let ended = Runner::limited(Hangs, limit).run(RunKind::Request, &Inputs::default(), &NoTools).await;
+        assert_eq!((ended, started.elapsed().as_secs()), (Err(RunError::TimedOut), 90));
+        let line = super::out_of_time(limit);
+        assert!(line.contains("after 90 seconds") && !line.contains('\n'), "{line}");
     }
 
     use gruntas_client::e2e::{DeviceKey, SigningKey};
