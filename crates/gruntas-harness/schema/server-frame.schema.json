@@ -4605,7 +4605,7 @@
           "const": "safeAllow"
         },
         {
-          "description": "Started from a chat (D13): the safe profile's rules only, never the\nallow profile; runs inside the OS sandbox; it starts\nno further work; it ends as a PR and never merges; a risky Allow\nneeds Face ID. No third, narrower rule set.",
+          "description": "Started from a chat (D13): never the allow profile; runs inside the\nOS sandbox, any command there while the project's authorization\nstands and the harness can be held to it, else the safe profile's\nrules only; it starts\nno further work; it ends as a PR and never merges; a risky Allow\nneeds Face ID. No third, narrower rule set.",
           "type": "string",
           "const": "chat"
         },

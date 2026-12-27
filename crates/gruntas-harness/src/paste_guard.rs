@@ -93,9 +93,15 @@ pub fn guard(command: &str, cwd: &Path) -> Option<String> {
 /// (`tooling_guard::unread`), an ask where the hook's harness asks
 /// (`asks`: Claude Code) and a deny where it may not; or nothing to say.
 pub fn pre_tool_use(input: &Value, asks: bool) -> Value {
+    pre_tool_use_in(input, None, asks)
+}
+
+/// `pre_tool_use`, in a session whose worktree is `own`
+/// (`tooling_guard::unread_in`).
+pub fn pre_tool_use_in(input: &Value, own: Option<&Path>, asks: bool) -> Value {
     let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or(".");
     let answer = match input.get("tool_name").and_then(Value::as_str) {
-        Some("Bash") => input.pointer("/tool_input/command").and_then(Value::as_str).and_then(|c| bash_answer(c, Path::new(cwd), true, asks)),
+        Some("Bash") => input.pointer("/tool_input/command").and_then(Value::as_str).and_then(|c| bash_answer(c, Path::new(cwd), own, true, asks)),
         Some(tool) => crate::tooling_guard::tool_refusal(tool, input.get("tool_input").unwrap_or(&Value::Null)).map(deny),
         None => None,
     };
@@ -105,14 +111,15 @@ pub fn pre_tool_use(input: &Value, asks: bool) -> Value {
 /// What a `PreToolUse` hook answers a bash call `command` with: a deny
 /// with the guards' refusal (`guard`, or `plugin_guard` without
 /// `worktrees`); where the tooling guard cannot read the line, an ask when
-/// the harness asks (`asks`), else a deny, so it never runs unasked.
-pub fn bash_answer(command: &str, cwd: &Path, worktrees: bool, asks: bool) -> Option<Value> {
+/// the harness asks (`asks`), else a deny, so it never runs unasked. `own`
+/// as in `tooling_guard::unread_in`.
+pub fn bash_answer(command: &str, cwd: &Path, own: Option<&Path>, worktrees: bool, asks: bool) -> Option<Value> {
     let why = if worktrees { guard(command, cwd) } else { plugin_guard(command, cwd) };
     if let Some(why) = why {
         return Some(deny(&why));
     }
     let unread = crate::tooling_guard::UNREAD;
-    crate::tooling_guard::unread(command, worktrees).then(|| if asks { ask(unread) } else { deny(&format!("gruntas did not run this: {unread}")) })
+    crate::tooling_guard::unread_in(command, own, worktrees).then(|| if asks { ask(unread) } else { deny(&format!("gruntas did not run this: {unread}")) })
 }
 
 /// The deny a `PreToolUse` hook answers with: Claude Code's shape, which

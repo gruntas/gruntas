@@ -436,7 +436,7 @@ pub fn sandbox(gruntas_home: &Path, home: Option<&Path>, env: &dyn Fn(&str) -> S
         .filter(|t| !roots.iter().any(|r| Some(r.as_path()) != home && (r.starts_with(t) || t.starts_with(r))))
         .collect();
     let tools = spellings(&tools, &roots);
-    crate::launch::Fence { hidden, open, gits, tools }
+    crate::launch::Fence { hidden, open, gits, tools, ..Default::default() }
 }
 
 /// Each of `paths` as given and as it leads; and, under each of `roots`

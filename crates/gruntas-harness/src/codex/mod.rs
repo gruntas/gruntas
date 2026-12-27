@@ -1177,7 +1177,15 @@ impl Proc {
         let guard = crate::daemon::own_exe().ok().map(|exe| paste_guard_command(&exe));
         #[cfg(not(unix))]
         let guard: Option<String> = None;
-        let argv = fenced_args(b.args.clone(), fence.as_ref(), cwd);
+        // Held to a chat's limits (`confine`): the whole fence, and none of a
+        // teammate's.
+        let chat_held = !foreign && fence.as_ref().is_some_and(|(f, _)| f.allow_list());
+        let mut argv = fenced_args(b.args.clone(), fence.as_ref(), cwd);
+        // Its commands get the plain variables alone (the path, the home):
+        // one that names a login no list knows is not theirs to read.
+        if chat_held {
+            argv.extend(["-c".into(), "shell_environment_policy.inherit=\"core\"".into()]);
+        }
         let argv = match &guard {
             Some(command) => args(&with_paste_guard(argv, command)),
             None => args(&argv),
@@ -1187,11 +1195,16 @@ impl Proc {
         for k in remove {
             cmd.env_remove(k);
         }
-        // A teammate's session holds no credential the environment carries.
-        if foreign {
+        // A teammate's session, or one held to a chat's limits, holds no
+        // credential the environment carries.
+        if foreign || fence.as_ref().is_some_and(|(f, _)| f.allow_list()) {
             for k in launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
                 cmd.env_remove(k);
             }
+        }
+        // Codex's sandbox leaves the kernel's key store to its commands.
+        if chat_held {
+            crate::syscalls::refuse(cmd.as_std_mut(), crate::syscalls::Ipc::Own);
         }
         cmd.envs(set);
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
@@ -1364,7 +1377,12 @@ impl Proc {
     /// gruntas's mode and with gruntas's tools; a thread Codex reports in a
     /// looser sandbox, or with another reviewer than gruntas, is refused.
     async fn open_thread(&mut self, resume: Option<&str>, path: Option<&str>, ctx: &TurnContext, ask: &Answers, instance: &str) -> Result<(), EngineError> {
-        let pol = policy(ctx.permission_mode);
+        let mut pol = policy(ctx.permission_mode);
+        // Held to a chat's limits: Codex asks about every command but the
+        // plain reads it knows, which its sandbox holds to the project.
+        if !ctx.foreign && self.fence.as_ref().is_some_and(|(f, _)| f.allow_list()) {
+            pol.approval = "untrusted";
+        }
         let cwd = ctx.cwd.display().to_string();
         let (method, mut params) = match resume {
             Some(thread) => ("thread/resume", json!({"threadId": thread, "model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "excludeTurns": true})),

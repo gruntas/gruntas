@@ -10,14 +10,24 @@
 //! is `..`), reads `\` as `/` and drops `?…` and `#…`, so it opens a file
 //! other than the one the URL spells, and no allow rule or grant covers
 //! it (`judge`). A search's glob that climbs out
-//! (`..`) or is absolute is judged by where it reaches too. Any other tool
+//! (`..`) or is absolute is judged by where it reaches too. The engine's
+//! own shell in a sandboxed pi (`pi::SANDBOX_TOOL`) is judged as `bash`;
+//! pi's own `bash`, which no sandbox holds, never runs unasked where only a
+//! confined command does (`Commands::Any`). Any other tool
 //! (an extension's, an MCP server's) is `Other`: asked about unless a rule
 //! says otherwise.
 
+use super::profile::Commands;
 use super::{Access, Call, Gate, Verdict};
 use gruntas_client::direction::pi_gate::CallAsk;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
+
+/// The tool of the engine's sandbox extension (`crate::pi`): a name of its own, since `--tools bash`
+/// would turn pi's own `bash` back on (pi 1.10, seen live) where the
+/// extension did not load. Allowed alone, a name nothing else gives leaves
+/// no shell at all then.
+pub const SANDBOX_TOOL: &str = "gruntas_bash";
 
 /// `ask`, judged by `gate`. An `Ask` is the engine's to put to the
 /// person; the gate runs only on an allow.
@@ -30,9 +40,10 @@ use std::path::{Component, Path, PathBuf};
 /// rest on it.
 pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
     let p = gate.policy();
-    if ask.tool == "bash"
+    let tool = plain(&ask.tool);
+    if tool == "bash"
         && let Some(command) = ask.input.get("command").and_then(Value::as_str)
-        && let Some(answer) = crate::paste_guard::bash_answer(command, &p.cwd, true, true)
+        && let Some(answer) = crate::paste_guard::bash_answer(command, &p.cwd, p.chats_own(), true, true)
     {
         let out = &answer["hookSpecificOutput"];
         let reason = out["permissionDecisionReason"].as_str().unwrap_or("gruntas refused this command").to_string();
@@ -44,7 +55,7 @@ pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
     // can meet it, but a bare `Read`, `Edit` or `Write` allow rule or grant
     // would. So no allow covers it, and nothing is offered to remember: a
     // deny stands, anything else is asked, every time.
-    if matches!(call.access, Access::Other) && matches!(ask.tool.as_str(), "bash" | "read" | "write" | "edit" | "grep" | "find" | "ls") {
+    if matches!(call.access, Access::Other) && matches!(tool, "bash" | "read" | "write" | "edit" | "grep" | "find" | "ls") {
         return match gate.verdict(&call) {
             Verdict::Deny(reason) => Verdict::Deny(reason),
             Verdict::Ask { reason, .. } => Verdict::Ask { reason, remember: Vec::new() },
@@ -61,7 +72,15 @@ pub fn judge(gate: &Gate, ask: &CallAsk) -> Verdict {
     {
         return Verdict::Ask { reason: format!("pi's {} reads a whole directory, and a Read deny or ask rule could hold a file under it", ask.tool), remember: Vec::new() };
     }
-    gate.verdict(&call)
+    match gate.verdict(&call) {
+        Verdict::Allow(_) if ask.tool == "bash" && p.started.as_ref().is_some_and(|s| s.commands == Commands::Any) => Verdict::Ask { reason: "pi's own bash runs outside this session's sandbox".into(), remember: Vec::new() },
+        v => v,
+    }
+}
+
+/// `tool`, the sandbox's shell under the name of the one it stands for.
+fn plain(tool: &str) -> &str {
+    if tool == SANDBOX_TOOL { "bash" } else { tool }
 }
 
 /// pi's call of `tool` with `input`, in `cwd`.
@@ -70,6 +89,7 @@ pub fn call_of(tool: &str, input: &Value, cwd: &Path, home: Option<&Path>) -> Ca
     // A field there but not a string, or one a tool needs missing, is an
     // input gruntas can't say what it reaches: `Other`, so asked about.
     let odd = |k: &str| input.get(k).is_some_and(|v| !v.is_string());
+    let tool = plain(tool);
     let path = field("path").map(|p| resolve(p, cwd, home));
     let access = match tool {
         "bash" | "read" | "write" | "edit" | "grep" | "find" | "ls" if !input.is_object() || ["path", "command", "pattern", "glob"].iter().any(|k| odd(k)) => Access::Other,

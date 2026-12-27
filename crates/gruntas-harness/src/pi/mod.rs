@@ -7,6 +7,7 @@
 //! pi --mode rpc --session-dir <the session's dir>/pi [--session <file>]
 //!    --approve | --no-approve
 //!    [--no-builtin-tools --tools gruntas_bash --no-mcp -e <the sandbox extension>]
+//!    [--no-context-files]
 //!    -e <carried gruntas.js> --model gruntas/<model>
 //!    (GRUNTAS_PI_ACCOUNT=<account>, GRUNTAS_PI_LAUNCHED=<pi's pid>,
 //!     GRUNTAS_PI_GATE_SOCKET=<socket>, GRUNTAS_PI_GATE_NONCE=<nonce>
@@ -16,7 +17,9 @@
 //! - **The person's own setup.** No `--agent-dir`, `--no-skills`,
 //!   `--no-context-files` or `--no-extensions`: pi loads the person's
 //!   settings, skills, extensions and AGENTS.md as it does at their
-//!   terminal. The model is on the gruntas provider the carried extension
+//!   terminal; but for a sandboxed pi whose worktree holds an AGENTS.md or
+//!   CLAUDE.md that leads out of it, which a command could have linked to a
+//!   file it cannot read ([`context_leads_out`]). The model is on the gruntas provider the carried extension
 //!   registers, on the account `GRUNTAS_PI_ACCOUNT` names; the installed
 //!   `@gruntas/pi` loader stands aside (`GRUNTAS_PI_LAUNCHED` is pi's own
 //!   pid, `launch::PI_LAUNCHED`), so gruntas's extension loads once, last
@@ -43,7 +46,10 @@
 //!   (`TurnContext::fence`) or started from a chat (D13) runs with one tool,
 //!   a `bash` named `gruntas_bash`, from the engine's own extension, whose every command runs in
 //!   gruntas's OS sandbox (`sandbox`, the workspace profile: the person's
-//!   home and the gruntas home hidden, the environment an allowlist); pi's
+//!   home and the gruntas home hidden, the environment an allowlist); one
+//!   held to a chat's limits (`Fence::shell`) laid over that allow list
+//!   (`sandbox::Plan::over`), with no network but the public internet
+//!   through gruntas (`egress::public_socket`); pi's
 //!   own file tools, the person's extensions' tools and MCP are not given
 //!   to the model. Where that sandbox cannot run, or for a teammate's
 //!   session (`TurnContext::foreign`), the turn is refused
@@ -115,11 +121,7 @@ const VERSION_WITHIN: Duration = Duration::from_secs(30);
 /// How long pi has to answer a command the engine waits on between turns.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
-/// The sandbox extension's tool: a name of its own, since `--tools bash`
-/// would turn pi's own `bash` back on (pi 1.10, seen live) where the
-/// extension did not load. Allowed alone, a name nothing else gives leaves
-/// no shell at all then.
-pub const SANDBOX_TOOL: &str = "gruntas_bash";
+pub use crate::permissions::pi::SANDBOX_TOOL;
 
 /// The engine's own pi extension for a sandboxed pi: `gruntas_bash`, each command
 /// run as `<the sandbox's command line> -- bash -c <command>`, that line
@@ -143,8 +145,10 @@ export default function (pi) {
     if (!Array.isArray(a) || a.length < 2 || !a.every((x) => typeof x === "string")) throw new Error("gruntas: this session's sandbox is not set, so no command runs");
     return a;
   };
+  // The sandbox's own process, which its commands can look at, gets none of
+  // pi's environment either.
   const bash = createBashTool(process.cwd(), {
-    spawnHook: ({ command, cwd, env }) => ({ command: "exec " + [...line(), "--", "bash", "-c", command].map(quote).join(" "), cwd, env }),
+    spawnHook: ({ command, cwd, env }) => ({ command: "exec " + [...line(), "--", "bash", "-c", command].map(quote).join(" "), cwd, env: { PATH: env.PATH ?? process.env.PATH } }),
   });
   pi.registerTool({ ...bash, name: "gruntas_bash", label: "bash" });
 }
@@ -240,6 +244,21 @@ pub fn args(setup: &Setup, model: &str, extension: &Path, sessions: &Path, resum
     a.extend(["-e".into(), extension.display().to_string()]);
     a.extend(["--model".into(), format!("gruntas/{model}")]);
     a
+}
+
+/// Whether a context file pi would read for itself, outside the sandbox,
+/// from the worktree `cwd` is in is a link that leads out of it. No command
+/// of the session runs as this is asked, or as pi starts after it.
+fn context_leads_out(cwd: &Path) -> bool {
+    let top = cwd.ancestors().find(|d| d.join(".git").symlink_metadata().is_ok()).unwrap_or(cwd);
+    let Ok(real) = top.canonicalize() else { return true };
+    let context = |n: &str| (n.starts_with("agents.") || n.starts_with("claude.")) && n.ends_with(".md");
+    cwd.ancestors().take_while(|d| d.starts_with(top)).any(|d| {
+        std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| {
+            let link = e.file_type().is_ok_and(|t| t.is_symlink());
+            link && context(&e.file_name().to_string_lossy().to_lowercase()) && !e.path().canonicalize().is_ok_and(|to| to.starts_with(&real))
+        })
+    })
 }
 
 /// The sentence as pi takes it as text: pi runs one starting with `/` as
@@ -367,9 +386,14 @@ impl Launch for PiBinary {
             for k in &remove {
                 cmd.env_remove(k);
             }
+            let sandboxed = env.iter().any(|(k, _)| k == SANDBOX_ENV);
             cmd.envs(env).current_dir(cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
             #[cfg(unix)]
             cmd.process_group(0);
+            // The sandbox its commands run in is started by it.
+            if sandboxed {
+                crate::syscalls::refuse(cmd.as_std_mut(), crate::syscalls::Ipc::Own);
+            }
             let mut child = cmd.spawn().map_err(|e| EngineError::new("pi_missing", format!("pi could not be started: {e}")))?;
             let stdin = child.stdin.take().ok_or_else(|| EngineError::new("pi_pipes", "pi's stdin could not be opened"))?;
             let stdout = child.stdout.take().ok_or_else(|| EngineError::new("pi_pipes", "pi's stdout could not be opened"))?;
@@ -516,6 +540,29 @@ fn unsupported(why: impl std::fmt::Display) -> EngineError {
     EngineError::new("fence_unsupported", why.to_string())
 }
 
+/// Where a sandbox with no network of its own finds gruntas's way out: its
+/// socket, and the port `booted` serves it on there.
+const WAY_OUT: &str = "/tmp/gruntas-egress.sock";
+const WAY_OUT_PORT: u16 = 3128;
+
+/// The variables that send a command's network to `WAY_OUT_PORT`.
+fn proxied() -> Vec<(String, String)> {
+    let at = format!("http://127.0.0.1:{WAY_OUT_PORT}");
+    let mut out: Vec<(String, String)> = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].iter().map(|k| (k.to_string(), at.clone())).collect();
+    out.extend(["NO_PROXY", "no_proxy"].iter().map(|k| (k.to_string(), "localhost,127.0.0.1,::1".to_string())));
+    out
+}
+
+/// The end of the sandbox's command line that hands it `socket` and, inside
+/// it, serves it on `WAY_OUT_PORT` before it becomes the command that
+/// follows (`-- bash -c <command>`). What serves it goes with the sandbox.
+fn booted(socket: &Path, socat: &Path) -> Vec<String> {
+    let boot = format!(
+        r#"s=$1; shift 2; "$s" TCP4-LISTEN:{WAY_OUT_PORT},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:{WAY_OUT} </dev/null >/dev/null 2>&1 & n=0; until "$s" -u OPEN:/dev/null TCP4:127.0.0.1:{WAY_OUT_PORT} 2>/dev/null; do n=$((n+1)); [ "$n" -ge 100 ] && break; sleep 0.02; done; exec "$@""#
+    );
+    vec!["--ro-bind".into(), socket.display().to_string(), WAY_OUT.into(), "--".into(), "/bin/sh".into(), "-c".into(), boot, "sh".into(), socat.display().to_string()]
+}
+
 /// The pi engine: one session's pi.
 pub struct PiEngine {
     cfg: PiConfig,
@@ -559,7 +606,10 @@ impl PiEngine {
         // The daemon's runtime directory, where a gate socket may be, too.
         let mut secrets = c.secrets.clone();
         secrets.push(self.cfg.runtime.clone());
-        for h in ctx.fence.iter().flat_map(|f| &f.hidden) {
+        // An allow list hides roots the session's own directories are in: it
+        // is laid under them, not over (`Plan::over`).
+        let over = ctx.fence.as_ref().filter(|f| f.allow_list());
+        for h in ctx.fence.iter().filter(|f| !f.allow_list()).flat_map(|f| &f.hidden) {
             if !secrets.contains(h) {
                 secrets.push(h.clone());
             }
@@ -577,6 +627,17 @@ impl PiEngine {
         if let Some(why) = &plan.refused {
             return Err(unsupported(format!("this session's sandbox cannot be made: {why}")));
         }
+        let (plan, boot) = match over {
+            None => (plan, Vec::new()),
+            Some(f) => {
+                let Some(shell) = &f.shell else { return Err(unsupported("this session runs only in a sandbox that hides all but its project, and that one could not be made")) };
+                let socat = crate::instances::find_binary("socat", &std::env::var("PATH").unwrap_or_default()).ok_or_else(|| unsupported("this session's sandbox needs socat, which is not installed"))?;
+                let socket = crate::egress::public_socket(&self.cfg.runtime).map_err(|e| unsupported(format!("this session's sandbox has no way out to the internet: {e}")))?;
+                let mut env = shell.env.clone();
+                env.extend(proxied());
+                (plan.over(f, env), booted(&socket, &socat))
+            }
+        };
         // The session's directory holds the sandbox's own line and
         // extension: a command that could write it would choose its own.
         let session_dir = canon(&ctx.session_dir);
@@ -588,6 +649,7 @@ impl PiEngine {
         for (k, v) in &ctx.env {
             line.extend(["--setenv".into(), k.clone(), v.clone()]);
         }
+        line.extend(boot);
         Ok(Some((line, plan)))
     }
 
@@ -620,7 +682,11 @@ impl PiEngine {
         // gruntas home the account is found in.
         let set: Vec<String> = env.iter().map(|(k, _)| k.clone()).collect();
         let remove: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().to_string()).filter(|k| k.starts_with("GRUNTAS_") && k != "GRUNTAS_HOME" && !set.contains(k)).collect();
-        let launched = self.launch.launch(args(&self.cfg.setup, model, &self.cfg.extension, &sessions, resume.as_deref(), sandboxed.then_some(ext.as_path())), env, remove, &ctx.cwd).await?;
+        let mut args = args(&self.cfg.setup, model, &self.cfg.extension, &sessions, resume.as_deref(), sandboxed.then_some(ext.as_path()));
+        if sandboxed && context_leads_out(&ctx.cwd) {
+            args.push("--no-context-files".into());
+        }
+        let launched = self.launch.launch(args, env, remove, &ctx.cwd).await?;
         let gate = Arc::new(gate);
         let mut p = Proc { stdin: launched.stdin, lines: BufReader::new(launched.stdout).lines(), held: VecDeque::new(), gate: gate.clone(), child: launched.child, next: 0, session: None, account: account.to_string(), sandboxed, spent: false };
         // No proof, no prompt (D10). pi exiting first is no proof either.
@@ -957,6 +1023,31 @@ mod tests {
         // its commands could have written them.
         let v = args(&setup(Profile::Safe, true), "m", Path::new("/c/gruntas.js"), Path::new("/s/pi"), None, Some(Path::new("/s/pi/gruntas-sandbox.js")));
         assert!(v.contains(&"--no-approve".to_string()) && !v.contains(&"--approve".to_string()), "{v:?}");
+    }
+
+    /// A sandboxed pi reads its context files itself: a link among them that
+    /// leads out of the worktree, wherever it is on the way up, keeps it
+    /// from reading any. One to a file beside it does not.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_a_context_file_linked_out_of_the_worktree_is_found() {
+        let d = std::env::temp_dir().join(format!("gruntas-pi-context-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (top, sub) = (d.join("work"), d.join("work/sub"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for f in [d.join("key"), top.join(".git"), top.join("AGENTS.md")] {
+            std::fs::write(f, "x").unwrap();
+        }
+        std::os::unix::fs::symlink("AGENTS.md", top.join("CLAUDE.md")).unwrap();
+        // Above the worktree is not the session's to write.
+        std::os::unix::fs::symlink("/etc/hostname", d.join("AGENTS.md")).unwrap();
+        assert!(!context_leads_out(&top) && !context_leads_out(&sub));
+        for name in ["CLAUDE.MD", "AGENTS.override.md"] {
+            std::os::unix::fs::symlink(d.join("key"), top.join(name)).unwrap();
+            assert!(context_leads_out(&top) && context_leads_out(&sub), "{name}");
+            std::fs::remove_file(top.join(name)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// pi on `PATH`: only an absolute entry is searched, and only a bare

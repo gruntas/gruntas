@@ -126,6 +126,10 @@ pub(crate) struct Shared {
     /// standing for a slow disk: tests only (`test-hooks`).
     #[cfg(feature = "test-hooks")]
     between_lag: std::time::Duration,
+    /// pi's carried extension, in place of the one written: tests only
+    /// (`test-hooks`).
+    #[cfg(feature = "test-hooks")]
+    pi_extension: Option<PathBuf>,
     /// Approval requests waiting for a client's answer, every session's —
     /// a subagent's included.
     approvals: permissions::Approvals,
@@ -445,6 +449,8 @@ impl Host {
                 backend_idle: BACKEND_IDLE,
                 #[cfg(feature = "test-hooks")]
                 between_lag: std::time::Duration::ZERO,
+                #[cfg(feature = "test-hooks")]
+                pi_extension: None,
                 approvals: permissions::Approvals::default(),
                 grants: Mutex::new(HashMap::new()),
                 watch,
@@ -569,6 +575,14 @@ impl Host {
     #[cfg(feature = "test-hooks")]
     pub fn with_between_lag(mut self, lag: std::time::Duration) -> Host {
         Arc::get_mut(&mut self.shared).expect("a new host is not shared yet").between_lag = lag;
+        self
+    }
+
+    /// For tests (`test-hooks`): pi's carried extension, in place of the one
+    /// this process's binary writes, which a test's does not.
+    #[cfg(feature = "test-hooks")]
+    pub fn with_pi_extension(mut self, extension: PathBuf) -> Host {
+        Arc::get_mut(&mut self.shared).expect("a new host is not shared yet").pi_extension = Some(extension);
         self
     }
 
@@ -1120,7 +1134,14 @@ impl Shared {
     #[cfg(unix)]
     async fn pi_config(&self, started: &crate::sync::start_engine::StartedHere, policy: &permissions::Policy) -> Result<crate::pi::PiConfig, EngineError> {
         let home = self.cfg.permissions.gruntas_dir.clone().ok_or_else(|| EngineError::new("pi_unsupported", "this session runs on pi, and this host does not know the gruntas home its gate is made under"))?;
-        let extension = carried_pi_extension().await?;
+        #[cfg(feature = "test-hooks")]
+        let carried = self.pi_extension.clone();
+        #[cfg(not(feature = "test-hooks"))]
+        let carried = None;
+        let extension = match carried {
+            Some(e) => e,
+            None => carried_pi_extension().await?,
+        };
         let env = gruntas_api::home::process_env;
         Ok(crate::pi::PiConfig {
             setup: crate::pi::Setup { profile: started.profile, started_by: started.started_by, trusted: true },
@@ -1133,6 +1154,50 @@ impl Shared {
             proof_within: crate::pi::PROOF_WITHIN,
             stop_within: crate::pi::STOP_WITHIN,
         })
+    }
+
+    /// The session this machine started whose worktree `cwd` is (Direction
+    /// D4, D13), if any: every turn there is held to its profile, against
+    /// its repository's settings as they were when it started (U04), and
+    /// runs on the harness it started on (U07's pi). A turn a chat holds
+    /// (`chat_held`) runs under the chat's limits (D13), on pi too, its
+    /// commands in the fence that hides all but its project (`confine`), or
+    /// none unasked. A record that does not read refuses the turn: it may
+    /// be a started session's, and would otherwise run with no profile.
+    #[cfg(unix)]
+    async fn started_turn(&self, cwd: &std::path::Path, chat_held: bool, teammates: bool, wire: WireApi) -> Result<(Option<crate::sync::start_engine::StartedHere>, crate::confine::Held), EngineError> {
+        use gruntas_client::direction::{Profile, StartedBy};
+        let started = crate::sync::start_engine::started_in(cwd, self.cfg.permissions.held.as_ref()).map_err(|e| EngineError::new("held_unread", format!("{e}. This machine's started sessions are not known, so nothing runs here until it reads")))?;
+        // One a newer gruntas started some other way is not a chat's: a
+        // chat's own runs the most commands.
+        let from_chat = started.as_ref().is_some_and(|s| s.started_by == StartedBy::Chat);
+        let started = started.map(|s| s.for_turn(chat_held));
+        let held = match started.as_ref().filter(|s| !teammates && s.profile.or_narrowest() == Profile::Chat) {
+            Some(s) => self.confine(s, from_chat, wire, cwd).await?,
+            None => crate::confine::Held::default(),
+        };
+        Ok((started, held))
+    }
+
+    /// `confine::turn` for a turn of `started` at `cwd`, off the runtime's
+    /// thread: it reads the clone's reflogs and runs git.
+    #[cfg(unix)]
+    async fn confine(&self, started: &crate::sync::start_engine::StartedHere, from_chat: bool, wire: WireApi, cwd: &std::path::Path) -> Result<crate::confine::Held, EngineError> {
+        let (Some(gruntas_home), Some(home)) = (self.cfg.permissions.gruntas_dir.clone(), self.cfg.permissions.home.clone()) else {
+            return Ok(crate::confine::Held { fence: None, commands: permissions::profile::Commands::Ask, why: Some("this machine does not know the person's home, so no sandbox can hide it".into()) });
+        };
+        let (cwd, turn_env, harness) = (cwd.to_path_buf(), self.cfg.session.env.clone(), started.harness);
+        let held = tokio::task::spawn_blocking(move || {
+            let user = home.display().to_string();
+            let env = |k: &str| if k == "HOME" { user.clone() } else { gruntas_api::home::process_env(k) };
+            crate::confine::turn(&crate::confine::Place { gruntas_home: &gruntas_home, home: &home, env: &env, cwd: &cwd, turn_env: &turn_env }, harness, wire, from_chat)
+        })
+        .await
+        .map_err(|e| EngineError::new("sandbox_failed", format!("this session's sandbox could not be laid out: {e}")))?;
+        if let Some(why) = &held.why {
+            eprintln!("gruntas: every command of {} is asked about: {why}", started.session);
+        }
+        Ok(held)
     }
 
     /// `Host::route_model`, off the runtime's thread: a vendor check blocks
@@ -1432,6 +1497,12 @@ impl Shared {
         let teammates = hosted.is_some();
         #[cfg(not(unix))]
         let teammates = false;
+        #[cfg(unix)]
+        let (started_here, laid) = self.started_turn(&cwd, begin.fenced || past.fenced, teammates, wire).await.map_err(staying)?;
+        #[cfg(unix)]
+        let confined = laid.fence;
+        #[cfg(not(unix))]
+        let confined: Option<crate::launch::Fence> = None;
         // A prompt that asks for the fence gets it for its turn even on a
         // session begun without one (the Direction spec, D13: a chat-held
         // turn of a session started at a terminal); one begun fenced stays
@@ -1454,6 +1525,8 @@ impl Shared {
                 Some(crate::launch::Fence::of(crate::launch::hidden(&home, &env)))
             }
         };
+        // The narrower one, for a turn held to a chat's limits.
+        let fence = confined.or(fence);
         // A backend runs the repository's own hooks and MCP servers, so it
         // is not started in one nobody trusted; and a binary that is not
         // there, or a login that is not, is named before a session exists
@@ -1464,18 +1537,9 @@ impl Shared {
         // runs. A settings file that does not parse refuses the prompt: a
         // deny rule it held would otherwise silently stop holding.
         let mut policy = permissions::Policy::load(&self.cfg.permissions, &cwd).map_err(|e| EngineError::new("bad_settings", format!("{e}. Fix the file, then send the prompt again")))?;
-        // A session this machine started (Direction D4, D13): every turn in
-        // its worktree is held to its profile, against its repository's
-        // settings as they were when it started (U04), and runs on the
-        // harness it started on (U07's pi).
-        #[cfg(unix)]
-        // A turn a chat holds runs under the chat's limits (D13), on pi too.
-        // A record that does not read refuses the turn: it may be a started
-        // session's, and would otherwise run with no profile.
-        let started_here = crate::sync::start_engine::started_in(&cwd, self.cfg.permissions.held.as_ref()).map_err(|e| staying(EngineError::new("held_unread", format!("{e}. This machine's started sessions are not known, so nothing runs here until it reads"))))?.map(|s| s.for_turn(begin.fenced || past.fenced));
         #[cfg(unix)]
         if let Some(s) = &started_here {
-            policy = policy.started(s.profile, Some(&s.branch), &s.pin);
+            policy = policy.started(s.profile, Some(&s.branch), &s.pin).running(laid.commands).asking(laid.why);
         }
         // R-PERM-3, fail closed: a sandbox this machine cannot enforce, or
         // a backend that runs its own tools outside it, refuses the turn
@@ -1487,9 +1551,8 @@ impl Shared {
         // else a trusted repository's, else the global config's.
         let session_rollover = rollover.or(past.rollover);
         let rollover = session_rollover.or(policy.loaded.rollover).unwrap_or(registry.rollover);
-        // A teammate's session starts no MCP server: one runs outside the
-        // sandbox, as the owner, with the owner's logins.
-        let mut compat = if teammates { compat::Compat { skills: compat::Compat::load(&self.cfg.permissions, &cwd).skills, ..Default::default() } } else { compat::Compat::load(&self.cfg.permissions, &cwd) };
+        let chat = policy.started.as_ref().is_some_and(|s| s.chat());
+        let mut compat = compat::Compat::of_turn(&self.cfg.permissions, &cwd, teammates, chat);
         policy.read_dirs = compat.skills.iter().map(|k| k.dir.clone()).collect();
         #[cfg(unix)]
         let pi = match &started_here {

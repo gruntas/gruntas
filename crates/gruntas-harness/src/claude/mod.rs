@@ -213,7 +213,9 @@ pub struct Launch {
     /// launcher's own sandbox block (`launch::claude_fence`) merged into
     /// the process's settings, failing closed where Claude Code can't
     /// sandbox; and, where it reads anything back, Claude's own file tools
-    /// held to it too (`fence_guard`).
+    /// held to it too (`fence_guard`). One that is an allow list
+    /// (`Fence::allow_list`) also keeps the environment's credentials from
+    /// the process, and it from reading a file an `@` names.
     pub fence: Option<crate::launch::Fence>,
     /// A teammate's session (`TurnContext::foreign`): no settings file
     /// loads (`--setting-sources ""`, as the assistant's), so neither the
@@ -255,6 +257,16 @@ impl Launch {
         self.plan == want.plan && self.effort == want.effort && self.disallowed == want.disallowed && self.mcp == want.mcp && self.fence == want.fence && self.foreign == want.foreign && self.sources == want.sources && self.repo_settings == want.repo_settings
     }
 }
+
+/// What a turn's commands are run through, when it is held to a chat's
+/// limits.
+fn shell(fence: Option<&crate::launch::Fence>) -> Option<&crate::launch::Shell> {
+    fence.and_then(|f| f.shell.as_ref())
+}
+
+/// What a session whose commands are each a shell of their own is told: a
+/// `cd` is not kept, as Claude Code otherwise keeps it.
+const EACH_ALONE: &str = "Each Bash command here runs in a sandbox and starts in the worktree's root: a cd or an export is not kept for the next one, so write cd <dir> && <command>. The sandbox reaches the public internet and this project only, and holds no login: gruntas opens the pull request itself once the work is committed.";
 
 /// The `--mcp-config` that injects gruntas's tools: one in-process (`sdk`)
 /// server, answered over the control protocol.
@@ -299,7 +311,7 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
             let mut fence = crate::launch::claude_fence(f);
             // A teammate's fence names files too (the ssh agent's socket),
             // which `/**` alone misses: each path itself is denied as well.
-            if l.foreign
+            if (l.foreign || shell(Some(f)).is_some())
                 && let Some(deny) = fence["permissions"]["deny"].as_array_mut()
             {
                 let files: Vec<Value> = deny.iter().filter_map(|r| r.as_str()?.strip_suffix("/**)").map(|p| Value::String(format!("{p})")))).collect();
@@ -700,6 +712,17 @@ impl Engine for ClaudeEngine {
     fn run_turn<'a>(&'a self, mut ctx: TurnContext, events: Events) -> BoxFuture<'a, Result<TurnEnd, EngineError>> {
         Box::pin(async move {
             self.wake().await;
+            // What a chat-held turn's commands leave that git or an agent
+            // would later run or write through outside its sandbox goes as
+            // the turn ends, as pi's does.
+            let _left = match shell(ctx.fence.as_ref()) {
+                None => None,
+                Some(_) => {
+                    // It searches the worktree and runs git.
+                    let (cwd, home) = (ctx.cwd.clone(), ctx.gate.policy().home.clone());
+                    Some(tokio::task::spawn_blocking(move || crate::sandbox::Unfenced::by_a_turn(&cwd, home.as_deref())).await.map_err(|e| EngineError::new("sandbox_failed", format!("this session's sandbox could not be laid out: {e}")))?)
+                }
+            };
             // Where between turns ends: what the idle loop said is before
             // this turn's events.
             if let Some(tell) = &self.tell {
@@ -784,6 +807,9 @@ impl Engine for ClaudeEngine {
             if slot.is_none() {
                 // Read now, as the process starts: not part of what it fits.
                 want.instructions = ctx.gate.policy().claude_instructions();
+                if shell(ctx.fence.as_ref()).is_some() {
+                    want.instructions = Some(want.instructions.take().map_or(EACH_ALONE.to_string(), |i| format!("{EACH_ALONE}\n\n{i}")));
+                }
                 let resume = want.resume.clone();
                 *slot = Some(match Proc::spawn(self.backend(), &ctx.cwd, want.clone(), &ask, self.status.clone()).await {
                     Ok(p) => {
@@ -984,7 +1010,7 @@ const READ_TOOLS: [&str; 5] = ["Read", "Glob", "Grep", "LS", "NotebookRead"];
 /// fence guard's work, since it would win over the worktree's reads too.
 fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
     let mut pre = vec![json!({"matcher": "Bash|EnterWorktree|Agent|Task", "hookCallbackIds": [PASTE_GUARD]})];
-    if fence.is_some_and(|f| !f.open.is_empty() || !f.tools.is_empty()) {
+    if fence.is_some_and(crate::launch::Fence::allow_list) {
         pre.push(json!({"matcher": "*", "hookCallbackIds": [FENCE_GUARD]}));
     }
     json!({"PreToolUse": pre})
@@ -1001,7 +1027,8 @@ fn hooks(fence: Option<&crate::launch::Fence>) -> Value {
 /// format character, one starting `~` (it takes that from the home) and a glob
 /// with a `..`, all refused whole; nothing where all are within.
 pub fn fence_guard(fence: &crate::launch::Fence, cwd: &std::path::Path, input: &Value) -> Value {
-    let refuse = |what: &str| crate::paste_guard::deny(&format!("{what} is outside what a teammate's task on this shared machine reaches: its own worktree and repository, and the toolchain"));
+    let whose = if shell(Some(fence)).is_some() { "a session started from a chat" } else { "a teammate's task on this shared machine" };
+    let refuse = |what: &str| crate::paste_guard::deny(&format!("{what} is outside what {whose} reaches: its own worktree and repository, and the toolchain"));
     let args = &input["tool_input"];
     let tool = input["tool_name"].as_str().unwrap_or_default();
     let named: Vec<&str> = ["file_path", "filePath", "notebook_path", "path", "scriptPath"].iter().filter_map(|k| args[k].as_str()).filter(|s| !s.is_empty()).collect();
@@ -1120,7 +1147,7 @@ impl Answers {
     /// - a shell outside the session's worktree is asked about whatever the
     ///   line: neither the profile nor a rule judged where it runs.
     fn shell_guard(&self, input: &Value) -> Value {
-        let answer = crate::paste_guard::pre_tool_use(input, true);
+        let answer = crate::paste_guard::pre_tool_use_in(input, self.gate.policy().chats_own(), true);
         let decided = !answer.as_object().is_some_and(|o| o.is_empty());
         if decided || input.get("tool_name").and_then(Value::as_str) != Some("Bash") || self.gate.policy().started.is_none() {
             return answer;
@@ -1137,10 +1164,39 @@ impl Answers {
         }
         let line = at.as_ref().map_or_else(|| cmd.to_string(), |at| permissions::judged_at(&self.cwd, at, cmd));
         match self.gate.verdict(&Call { tool: "Bash".into(), access: Access::Bash(line), subject: None }) {
-            Verdict::Allow(_) => answer,
+            // Under a chat's limits, allowed only as the line that proves
+            // the sandbox in force before it runs the command.
+            Verdict::Allow(_) => match shell(self.fence.as_ref()) {
+                Some(_) => json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": "it runs in this session's sandbox", "updatedInput": self.confined("Bash", input["tool_input"].clone())}}),
+                None => answer,
+            },
             Verdict::Deny(m) => crate::paste_guard::deny(&m),
             Verdict::Ask { reason, .. } => crate::paste_guard::ask(&reason),
         }
+    }
+
+    /// `tool`'s `input` as Claude Code is to run it: under a chat's limits,
+    /// a Bash line as its sandbox's `Shell::line`, one a person allowed
+    /// too, and never asked to leave the sandbox. Any other as it is.
+    fn confined(&self, tool: &str, mut input: Value) -> Value {
+        if let Some(sh) = shell(self.fence.as_ref()).filter(|_| tool == "Bash")
+            && let Some(command) = input.get("command").and_then(Value::as_str)
+        {
+            input["command"] = Value::String(sh.line(command));
+            input.as_object_mut().map(|o| o.remove("dangerouslyDisableSandbox"));
+        }
+        input
+    }
+
+    /// `confined` undone: the command itself, which is what is judged and
+    /// what a person is shown.
+    fn as_asked(&self, tool: &str, mut input: Value) -> Value {
+        if let Some(sh) = shell(self.fence.as_ref()).filter(|_| tool == "Bash")
+            && let Some(command) = input.get("command").and_then(Value::as_str).and_then(|c| sh.original(c))
+        {
+            input["command"] = Value::String(command);
+        }
+        input
     }
 
     /// Where a Bash call's `PreToolUse` (`input`) says Claude Code's shell
@@ -1182,7 +1238,7 @@ impl Answers {
         match subtype {
             "can_use_tool" => {
                 let tool = req.get("tool_name").and_then(Value::as_str).unwrap_or_default();
-                let input = req.get("input").cloned().unwrap_or_else(|| json!({}));
+                let input = self.as_asked(tool, req.get("input").cloned().unwrap_or_else(|| json!({})));
                 if tool == "AskUserQuestion" {
                     return success(match self.ask_user(&input, asking).await {
                         Ok(input) => json!({"behavior": "allow", "updatedInput": input}),
@@ -1200,7 +1256,7 @@ impl Answers {
                         {
                             self.approved.lock().unwrap_or_else(|e| e.into_inner()).push(id.to_string());
                         }
-                        success(json!({"behavior": "allow", "updatedInput": input}))
+                        success(json!({"behavior": "allow", "updatedInput": self.confined(tool, input)}))
                     }
                     Err(message) => success(json!({"behavior": "deny", "message": message})),
                 }
@@ -1327,6 +1383,13 @@ fn signal_group(pid: Option<u32>, sig: i32) {
     }
 }
 
+/// Whether anything of the group `pid` made still runs.
+#[cfg(unix)]
+fn group_runs(pid: Option<u32>) -> bool {
+    // SAFETY: signal 0 only asks whether the group is there.
+    pid.and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 0).is_some_and(|p| unsafe { libc::kill(-p, 0) } == 0)
+}
+
 impl Drop for Proc {
     /// A process let go of without `shutdown` — a host dropped mid-turn — is
     /// killed with everything it started, never left running.
@@ -1385,16 +1448,28 @@ async fn user_content(text: &str, refs: &[crate::protocol::ImageRef], session_di
 
 impl Proc {
     async fn spawn(b: &Backend, cwd: &Path, launch: Launch, ask: &Answers, status: Arc<Status>) -> Result<Proc, EngineError> {
-        let mut cmd = tokio::process::Command::new(b.path.as_deref().unwrap_or(Path::new(&b.binary)));
+        let binary = b.path.as_deref().unwrap_or(Path::new(&b.binary));
+        // Under a chat's limits, in what holds the clone's git directory.
+        let mut cmd = match shell(launch.fence.as_ref()).and_then(|sh| sh.git.as_ref()) {
+            None => tokio::process::Command::new(binary),
+            Some(hold) => {
+                let (bwrap, around) = hold.command();
+                let mut cmd = tokio::process::Command::new(bwrap);
+                cmd.args(around).arg(binary);
+                cmd
+            }
+        };
         cmd.args(args(&launch, &b.args)).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let (remove, set) = environment(b);
         for k in remove {
             cmd.env_remove(k);
         }
-        // A teammate's session holds no credential the environment carries;
+        // A teammate's session, or one held to a chat's limits, holds no
+        // credential the environment carries;
         // and Claude Code reads no file an `@` in its text names, which it
         // would do itself, outside its sandbox and every hook.
-        if launch.foreign {
+        let apart = launch.foreign || launch.fence.as_ref().is_some_and(crate::launch::Fence::allow_list);
+        if apart {
             for k in crate::launch::secret_env(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
                 cmd.env_remove(k);
             }
@@ -1408,10 +1483,21 @@ impl Proc {
         // (2.1.340's switch; older versions have none but the one for every
         // attachment, plan mode's included, which is not set); and no
         // workflow script it would read itself.
-        if launch.foreign {
+        if apart {
             for k in ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_DISABLE_WORKFLOWS"] {
                 cmd.env(k, "1");
             }
+        }
+        // Its temporary files, its sandbox's sockets among them, where its
+        // commands see them; and never the setting that, asked to clear
+        // their environment, leaves them outside the sandbox (2.1.347).
+        if let Some(sh) = shell(launch.fence.as_ref()) {
+            cmd.env("TMPDIR", &sh.tmp).env("CLAUDE_CODE_TMPDIR", &sh.tmp).env_remove("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB");
+            // No command left running past its call: one could change what
+            // was judged, or swept as the turn ended (`Unfenced`), before
+            // gruntas or Claude Code opens it.
+            cmd.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
+            crate::syscalls::refuse(cmd.as_std_mut(), crate::syscalls::Ipc::Shared);
         }
         // Its own process group: a Ctrl-C at the terminal is gruntas's to turn
         // into an interrupt, not a signal that kills Claude Code mid-write.
@@ -2189,7 +2275,17 @@ impl Proc {
         #[cfg(unix)]
         {
             signal_group(self.pid, libc::SIGTERM);
-            let _ = tokio::time::timeout(TERM_GRACE, self.child.wait()).await;
+            let held = shell(self.launch.fence.as_ref()).is_some_and(|sh| sh.git.is_some());
+            let (child, pid) = (&mut self.child, self.pid);
+            let _ = tokio::time::timeout(TERM_GRACE, async {
+                let _ = child.wait().await;
+                // The child is then the bubblewrap around Claude Code, which
+                // goes at once and leaves it writing.
+                while held && group_runs(pid) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
             signal_group(self.pid, libc::SIGKILL);
         }
         let _ = self.child.kill().await;

@@ -20,8 +20,10 @@
 //!    chat today, counted here, on the machine that runs the work
 //!    (`ChatStarts`).
 //!
-//! It runs under `Profile::Chat`: the safe profile's rules only, never the
-//! repo's allow profile. What else that profile means is held elsewhere:
+//! It runs under `Profile::Chat`: never the repo's allow profile. In a
+//! sandbox that hides all but its project it runs any command, on a harness
+//! that can be held to one, for as long as the authorization stands; else
+//! the safe profile's rules only (the harness's `confine`). What else that profile means is held elsewhere:
 //! the permission check (U04) applies it, the PR (U10) ends it and nothing
 //! merges, and a permission prompt's Allow from a chat already takes Face
 //! ID (the chat-first Telegram spec's D4, `sync::acts`), while a rule never

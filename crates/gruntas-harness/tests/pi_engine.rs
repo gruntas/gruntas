@@ -9,6 +9,10 @@
 
 #![cfg(unix)]
 
+#[cfg(target_os = "linux")]
+#[path = "common/chat_world.rs"]
+mod chat_world;
+
 use gruntas_client::direction::fake::FakeCheck;
 use gruntas_client::direction::pi_gate::{self, GateMessage, Verdict};
 use gruntas_client::direction::{Profile, StartedBy};
@@ -1401,6 +1405,79 @@ module.exports = async function (pi) {{
         assert_eq!(end.unwrap(), TurnEnd::Completed);
         assert!(!marker.exists(), "pi's own bash ran");
         e.shutdown().await;
+    }
+
+    /// A chat-started session in an authorized project, on the installed pi
+    /// (D13 as amended on 2026-12-27): its commands read nothing of the
+    /// person's (the ssh agent, pi's own environment and other projects
+    /// included), install dependencies, check types, fetch a public URL and
+    /// commit.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "runs the installed pi (no account: its model is a fake here), and the network"]
+    async fn live_an_authorized_chat_sessions_commands_run_confined() {
+        assert!(live(), "set GRUNTAS_LIVE_PI=1");
+        let cw = chat_world::World::new("livepi");
+        let l = Live::new("livepichat", true).await;
+        let env = |k: &str| if k == "HOME" { cw.home().display().to_string() } else { std::env::var(k).unwrap_or_default() };
+        let place = gruntas_harness::confine::Place { gruntas_home: &cw.gruntas_home(), home: &cw.home(), env: &env, cwd: &cw.cwd(), turn_env: &[] };
+        let fence = gruntas_harness::confine::prepare(&place, false).unwrap();
+        let mut cfg = l.w.config(setup(Profile::Chat, true), &l.ext);
+        cfg.enforcer = pi::bubblewrap;
+        cfg.confine = Confine { home: Some(cw.home()), secrets: vec![cw.gruntas_home()], ..Confine::default() };
+        let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: installed() }));
+        let mut n = 0;
+        let mut ask = async |command: &str| {
+            n += 1;
+            let mut t = l.turn(n, &format!("run: {command}"), None);
+            t.ctx.cwd = cw.cwd();
+            t.ctx.fence = Some(fence.clone());
+            let (end, evs, _) = run(&e, t, nothing).await;
+            assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
+            let said = texts(&evs).join("\n");
+            println!("$ {command}\n{said}\n");
+            said
+        };
+        cw.assert_held(&ask(&cw.probe()).await);
+        assert!(ask("curl -sS -m 20 https://example.com").await.contains("Example Domain"));
+        let out = ask("npm init -y >/dev/null && npm install --no-fund --no-audit typescript@5 is-odd && echo 'const n: number = 1; export default n' > x.ts && npx tsc --noEmit x.ts && echo TYPES-OK").await;
+        assert!(out.contains("TYPES-OK"), "{out}");
+        let out = ask("echo node_modules > .gitignore && git add -A && git commit -qm two && git log -1 --format='%an %s'").await;
+        assert!(out.contains("Ada two"), "{out}");
+        e.shutdown().await;
+    }
+
+    /// Nothing a chat-started session's command leaves in its worktree is
+    /// followed or run outside the sandbox by a pi started again there.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "runs the installed pi (no account: its model is a fake here)"]
+    async fn live_a_chat_sessions_pi_follows_nothing_a_command_planted() {
+        assert!(live(), "set GRUNTAS_LIVE_PI=1");
+        let cw = chat_world::World::new("plantpi");
+        let l = Live::new("liveplant", true).await;
+        let env = |k: &str| if k == "HOME" { cw.home().display().to_string() } else { std::env::var(k).unwrap_or_default() };
+        let place = gruntas_harness::confine::Place { gruntas_home: &cw.gruntas_home(), home: &cw.home(), env: &env, cwd: &cw.cwd(), turn_env: &[] };
+        let fence = gruntas_harness::confine::prepare(&place, false).unwrap();
+        for n in 1..=2 {
+            let mut cfg = l.w.config(setup(Profile::Chat, true), &l.ext);
+            cfg.enforcer = pi::bubblewrap;
+            cfg.confine = Confine { home: Some(cw.home()), secrets: vec![cw.gruntas_home()], ..Confine::default() };
+            let e = PiEngine::new(cfg, Arc::new(pi::PiBinary { pi: installed() }));
+            for again in 0..2 {
+                let mut t = l.turn(2 * n + again, &format!("run: {}", cw.plant()), None);
+                t.ctx.cwd = cw.cwd();
+                t.ctx.fence = Some(fence.clone());
+                let (end, evs, _) = run(&e, t, nothing).await;
+                assert_eq!(end.unwrap(), TurnEnd::Completed, "{evs:?}");
+                assert!(texts(&evs).join("").contains("planted"), "{evs:?}");
+            }
+            e.shutdown().await;
+        }
+        let sent = serde_json::to_string(&l.model.bodies()).unwrap();
+        let leaked: Vec<String> = sent.match_indices("LEAK-").map(|(i, _)| sent[i..].chars().take(30).collect()).collect();
+        assert!(leaked.is_empty(), "{leaked:?}");
+        assert!(!cw.ran().exists(), "nothing planted ran");
     }
 
     /// A fenced session in a trusted clone: its commands run in the

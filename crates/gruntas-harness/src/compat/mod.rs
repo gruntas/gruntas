@@ -31,4 +31,27 @@ impl Compat {
         let mcp = std::sync::Arc::new(crate::mcp::Mcp::new(servers));
         Compat { skills: skills::discover(cfg, cwd), mcp }
     }
+
+    /// What a turn at `cwd` has. A teammate's session (`teammates`) starts
+    /// no server: one runs outside the sandbox, as the owner, with the
+    /// owner's logins. A turn held to a chat's limits (`chat`) starts none
+    /// that is a program.
+    pub fn of_turn(cfg: &Config, cwd: &Path, teammates: bool, chat: bool) -> Compat {
+        let all = Compat::load(cfg, cwd);
+        match (teammates, chat) {
+            (true, _) => Compat { skills: all.skills, ..Default::default() },
+            (_, true) => all.without_programs(),
+            _ => all,
+        }
+    }
+
+    /// This without the MCP servers gruntas starts as programs, for a turn
+    /// held to a chat's limits (`crate::confine`): each runs outside its
+    /// sandbox, as the person, in a directory its commands write (`npx`
+    /// takes a package there first), and starts before any call is asked
+    /// about. One reached over HTTP runs nothing here, and stays.
+    fn without_programs(self) -> Compat {
+        let servers = self.mcp.servers().iter().filter(|s| s.config.command.is_none()).cloned().collect();
+        Compat { mcp: std::sync::Arc::new(crate::mcp::Mcp::new(servers)), ..self }
+    }
 }

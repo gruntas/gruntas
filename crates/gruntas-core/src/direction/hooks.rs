@@ -42,8 +42,10 @@ pub enum Profile {
     /// The safe profile plus the repo's allow profile (its per-repo
     /// permission rules).
     SafeAllow,
-    /// Started from a chat (D13): the safe profile's rules only, never the
-    /// allow profile; runs inside the OS sandbox; it starts
+    /// Started from a chat (D13): never the allow profile; runs inside the
+    /// OS sandbox, any command there while the project's authorization
+    /// stands and the harness can be held to it, else the safe profile's
+    /// rules only; it starts
     /// no further work; it ends as a PR and never merges; a risky Allow
     /// needs Face ID. No third, narrower rule set.
     Chat,
