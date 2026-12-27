@@ -17,6 +17,7 @@ import { childEnv, launcherArgv, launcherEnv, spawnOnAccount } from './launch.ts
 import { ClaudeSdkProvider } from './provider.ts'
 import { synthesizeSession } from './synth.ts'
 import type { ClaudeSession, SessionSpec } from './session.ts'
+import { bySignal } from './launch.ts'
 import { AsyncQueue } from './util.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -127,6 +128,8 @@ class FakeSession implements ClaudeSession {
   readonly events = new AsyncQueue<any>()
   readonly exited = Promise.resolve()
   readonly stderr = ''
+  /** Its process was killed: a script's `KILLED` ends its stream so. */
+  wasKilled = false
   readonly sent: any[][] = []
   readonly delivered: any[] = []
   closed = false
@@ -142,7 +145,17 @@ class FakeSession implements ClaudeSession {
   }
 
   private respond() {
-    for (const m of this.script.shift() ?? []) this.events.push(m)
+    for (const m of this.script.shift() ?? []) {
+      if (m !== KILLED) {
+        this.events.push(m)
+        continue
+      }
+      this.wasKilled = this.dead = true
+      this.events.close()
+    }
+  }
+  async killed() {
+    return this.wasKilled
   }
   send(content: any[]) {
     this.sent.push(content)
@@ -165,6 +178,8 @@ class FakeSession implements ClaudeSession {
   }
 }
 
+/** In a script: its Claude Code is killed there. */
+const KILLED = { type: 'killed' }
 const se = (event: any) => ({ type: 'stream_event', parent_tool_use_id: null, event })
 const TOOL_TURN = [
   se({ type: 'message_start', message: { id: 'msg_1', model: 'claude-haiku-4-5', usage: { input_tokens: 10 } } }),
@@ -198,9 +213,11 @@ const TOOL = { name: 'bash', description: 'Run a command', parameters: { type: '
 const system = { role: 'system', content: PROMPT, toolsAdded: [TOOL], timestamp: 0 }
 const user = (text: string) => ({ role: 'user', content: text, timestamp: 1 })
 
-function harness(current: () => { name: string; home?: string }, scripts: any[][][]) {
+function harness(current: () => { name: string; home?: string }, scripts: any[][][], opts: { onGoesOn?: () => void; restricted?: boolean } = {}) {
   const sessions: FakeSession[] = []
   const provider = new ClaudeSdkProvider({
+    ...opts,
+    goesOnAfterMs: 1,
     account: async () => current(),
     cwd: () => '/work/repo',
     createSession: (spec, chain, count) => {
@@ -237,6 +254,51 @@ test('a turn with a tool call hands the call to pi, and pi\'s result goes back t
   assert.deepEqual(second.content, [{ type: 'text', text: 'done' }])
   assert.equal(h.sessions.length, 1, 'one Claude Code process for the conversation')
   assert.deepEqual(s!.delivered.map(r => r.toolCallId), ['toolu_1'])
+})
+
+test('oc08: a turn whose Claude Code is killed, twice, goes on by itself with what pi holds, said once', async () => {
+  const home = scratch()
+  try {
+    let said = 0
+    const half = TEXT_TURN('half an ans').slice(0, 3)
+    const h = harness(() => ({ name: 'claude:work', home }), [[TOOL_TURN, [...half, KILLED]], [[KILLED]], [TEXT_TURN('done')]], { onGoesOn: () => said++ })
+    const first = await h.turn([system, user('list files')])
+    const result = { role: 'toolResult', toolCallId: 'toolu_1', toolName: 'bash', content: [{ type: 'text', text: 'a.txt' }], isError: false, timestamp: 2 }
+    const stream = h.provider.streamSimple(MODEL, { messages: [system, user('list files'), first, result] } as never) as unknown as ReturnType<typeof fakeStream>
+    await stream.ended
+    const last = stream.events[stream.events.length - 1]
+    assert.equal(last.type, 'done', JSON.stringify(last))
+    assert.deepEqual(last.message.content, [{ type: 'text', text: 'done' }], 'the half answer is not left in it')
+    assert.equal(stream.events.filter(e => e.type === 'start').length, 1, 'one message to pi')
+    assert.equal(last.message.usage.output, 3)
+    assert.deepEqual([h.sessions.length, said], [3, 1], 'three Claude Codes, one line to the person')
+    // The tool pi ran is handed on, not run again: its result is in what the new one is sent.
+    assert.ok(JSON.stringify(h.sessions[2]!.sent[0]).includes('a.txt'))
+    assert.ok(h.sessions[2]!.spec.resume, 'on the conversation so far')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('oc08: a turn goes on three times at most, never one that failed by itself, was aborted or is the assistant\'s', async () => {
+  const run = async (scripts: any[][][], opts: Parameters<typeof harness>[2] = {}, signal?: AbortSignal) => {
+    const h = harness(() => ({ name: 'claude:work' }), scripts, opts)
+    const stream = h.provider.streamSimple(MODEL, { messages: [system, user('hi')] } as never, { signal } as never) as unknown as ReturnType<typeof fakeStream>
+    await stream.ended
+    const last = stream.events[stream.events.length - 1]
+    return { sessions: h.sessions.length, type: last.type, reason: last.reason, error: last.error?.errorMessage }
+  }
+  const dies = () => [[KILLED]]
+  assert.deepEqual(await run([dies(), dies(), dies(), dies(), dies()]), { sessions: 4, type: 'error', reason: 'error', error: 'Claude Code exited unexpectedly' })
+  assert.equal((await run([[[{ type: 'pi_error', error: 'not signed in' }]], [TEXT_TURN('no')]])).sessions, 1)
+  assert.equal((await run([dies(), [TEXT_TURN('no')]], { restricted: true })).sessions, 1)
+  const stop = new AbortController()
+  const aborted = await run([dies(), [TEXT_TURN('no')]], { onGoesOn: () => stop.abort() }, stop.signal)
+  assert.deepEqual([aborted.sessions, aborted.reason], [1, 'aborted'])
+})
+
+test('oc08: a process ended by a signal was killed, however it is said', () => {
+  assert.deepEqual([bySignal(null, 'SIGKILL'), bySignal(137, null), bySignal(143, null), bySignal(1, null), bySignal(0, null)], [true, true, true, false, false])
 })
 
 test('a move mid-conversation runs the next request on the new account with the conversation pi holds', async () => {

@@ -36,6 +36,10 @@ export interface ProviderOptions {
 	createSession: (spec: SessionSpec, chain: string, count: number) => ClaudeSession;
 	/** pi-ai's stream and cost, handed in so this file loads without pi's packages. */
 	ai: { createAssistantMessageEventStream: () => AssistantMessageEventStream; calculateCost: (model: Model<Api>, usage: AssistantMessage["usage"]) => AssistantMessage["usage"]["cost"] };
+	/** Claude Code was killed under a request, which goes on by itself on a new one: said to the person once a request. */
+	onGoesOn?: () => void;
+	/** How long after a kill the request goes on: what killed Claude Code may still be at it. */
+	goesOnAfterMs?: number;
 	/** Each usage-limit reading Claude Code reports, with the account it is for. */
 	onRateLimit?: (account: Account, info: unknown) => void;
 	/**
@@ -54,6 +58,15 @@ export function contextMessage(systemPrompt: string): TurnMessage {
 	const text = `<system-reminder>\nYou are working in pi, a terminal coding agent, which runs your turns through Claude Code: pi's tools are yours, named mcp__pi__<tool>, and Claude Code's own are off. pi's instructions for this session follow, and take precedence over Claude Code's where they differ.\n\n<pi-instructions>\n${systemPrompt}\n</pi-instructions>\n</system-reminder>`;
 	return { role: "user", content: [{ type: "text", text }], timestamp: 0 };
 }
+
+/**
+ * How many times one request goes on after its Claude Code was killed. Claude Code is started by
+ * gruntas and shares its fate where it runs beside gruntas's server (one control group, stopped or
+ * killed for memory as one), so a server that is killed, or killed twice, takes the turn's Claude
+ * Code along. pi holds the conversation and runs the tools itself, so the same request to a new
+ * Claude Code repeats nothing that was done.
+ */
+const GOES_ON = 3;
 
 /** How a request was attached to Claude Code; exposed for tests and the debug log. */
 export type Route = "live" | "synth" | "fresh";
@@ -141,34 +154,49 @@ export class ClaudeSdkProvider {
 				debug: this.opts.debug,
 			} satisfies SessionSpec;
 
-			const attached = await this.attach(t, spec);
-			session = attached.session;
-			this.lastRoute = attached.route;
-			this.log(`route=${attached.route} account=${account.name} session=${session.sessionId} prefix=${attached.prefix}/${t.messages.length}`);
+			let step: Awaited<ReturnType<ClaudeSdkProvider["readStep"]>>;
+			for (let kills = 1; ; kills++) {
+				const attached = await this.attach(t, spec);
+				session = attached.session;
+				this.lastRoute = attached.route;
+				this.log(`route=${attached.route} account=${account.name} session=${session.sessionId} prefix=${attached.prefix}/${t.messages.length}`);
 
-			const payload = await options?.onPayload?.({ sessionId: session.sessionId, route: attached.route, model: model.id, tail: t.messages.length - attached.prefix }, model);
-			void payload; // The request body is built inside Claude Code; there is nothing to replace.
+				const payload = await options?.onPayload?.({ sessionId: session.sessionId, route: attached.route, model: model.id, tail: t.messages.length - attached.prefix }, model);
+				void payload; // The request body is built inside Claude Code; there is nothing to replace.
 
-			// Hand pi's new messages to Claude Code.
-			const tail = t.messages.slice(attached.prefix);
-			const results = tail.filter((m): m is ToolResultMessage => m.role === "toolResult");
-			const rest = tail.filter((m) => m.role !== "toolResult");
-			if (attached.route === "live" && session.awaiting.size > 0) {
-				// Mid-turn: a message typed while tools ran is queued first so Claude Code adds it at
-				// this tool boundary, then the parked tool calls are released.
-				const extra = userTurnBlocks(rest);
-				if (extra.length > 0) session.send(extra, "next");
-				for (const r of results) session.deliver(r);
-			} else {
-				// A fresh Claude Code session gets pi's instructions with the first turn.
-				session.send(userTurnBlocks(attached.prefix === 0 ? [contextMessage(t.systemPrompt), ...tail] : tail));
+				// Hand pi's new messages to Claude Code.
+				const tail = t.messages.slice(attached.prefix);
+				const results = tail.filter((m): m is ToolResultMessage => m.role === "toolResult");
+				const rest = tail.filter((m) => m.role !== "toolResult");
+				if (attached.route === "live" && session.awaiting.size > 0) {
+					// Mid-turn: a message typed while tools ran is queued first so Claude Code adds it at
+					// this tool boundary, then the parked tool calls are released.
+					const extra = userTurnBlocks(rest);
+					if (extra.length > 0) session.send(extra, "next");
+					for (const r of results) session.deliver(r);
+				} else {
+					// A fresh Claude Code session gets pi's instructions with the first turn.
+					session.send(userTurnBlocks(attached.prefix === 0 ? [contextMessage(t.systemPrompt), ...tail] : tail));
+				}
+				session.chain = t.chain[t.messages.length];
+				session.count = t.messages.length;
+
+				step = await this.readStep(session, model, options, stream, output, started, () => {
+					started = true;
+				});
+				if (step === "aborted" || step.ok || kills > GOES_ON || spec.restricted || !(await session.killed())) break;
+				// Killed under the request, by nobody here: the same request goes on on a new Claude
+				// Code, and what this one had said of the answer is said again.
+				this.log(`killed session=${session.sessionId} kills=${kills}`);
+				if (kills === 1) this.opts.onGoesOn?.();
+				this.drop(session);
+				session.busy = false;
+				this.active.delete(session);
+				output.content.length = 0;
+				Object.assign(output.usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
+				await pause((this.opts.goesOnAfterMs ?? 1_000) * kills, options?.signal);
+				if (options?.signal?.aborted) return fail("aborted", "Request was aborted");
 			}
-			session.chain = t.chain[t.messages.length];
-			session.count = t.messages.length;
-
-			const step = await this.readStep(session, model, options, stream, output, () => {
-				started = true;
-			});
 			if (step === "aborted") return fail("aborted", "Request was aborted");
 			if (!step.ok) {
 				// Claude Code is in an unknown state after a failure; the next call resumes from disk.
@@ -258,7 +286,7 @@ export class ClaudeSdkProvider {
 
 	/**
 	 * Consume Claude Code events until the current API response ends, emitting pi events.
-	 * Returns the API message id, "aborted", or an error.
+	 * Returns the API message id, "aborted", or an error. `begun`: pi was told of the message already.
 	 */
 	private async readStep(
 		session: ClaudeSession,
@@ -266,12 +294,13 @@ export class ClaudeSdkProvider {
 		options: SimpleStreamOptions | undefined,
 		stream: AssistantMessageEventStream,
 		output: AssistantMessage,
+		begun: boolean,
 		onStart: () => void,
 	): Promise<{ ok: true; messageId?: string } | "aborted" | { ok: false; error: string }> {
 		const signal = options?.signal;
 		type Block = (TextContent | ThinkingContent | (ToolCall & { partialJson?: string })) & { index?: number };
 		const blocks = output.content as Block[];
-		let started = false;
+		let started = begun;
 		let messageId: string | undefined;
 		let stopReason: string | undefined;
 		// A turn can span several API responses: Claude Code continues on its own after an output
@@ -488,6 +517,20 @@ export class ClaudeSdkProvider {
 	shutdown(): void {
 		for (const s of new Set([...this.sessions, ...this.all])) this.drop(s);
 	}
+}
+
+/** `ms`, or until `signal` aborts. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(done, ms);
+		function done() {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", done);
+			resolve();
+		}
+		if (signal?.aborted) done();
+		else signal?.addEventListener("abort", done, { once: true });
+	});
 }
 
 function mapStop(reason: string | undefined): StopReason {
