@@ -9,6 +9,8 @@
 
 #[path = "common/fake.rs"]
 mod fake;
+#[path = "common/held.rs"]
+mod held;
 #[path = "common/scratch.rs"]
 mod scratch;
 
@@ -1664,17 +1666,13 @@ fn home_prompt() -> Command {
 /// daemon it ran on: the start path over its real engine
 /// (`start_engine::DaemonEngine`) and store (`direction::Ending`).
 mod oc02 {
+    use super::held::{idle, Held, Told};
     use super::*;
     use gruntas_client::chat::ChatAct;
-    use gruntas_client::direction::fake::{self as direction_fake, FakeHeld, FakeHold, FakePolicy};
-    use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Profile, Route, Starter};
-    use gruntas_client::direction::{Act, Decision, End, Entrance, Harness, Request, SessionState};
+    use gruntas_client::direction::fake::FakeHeld;
+    use gruntas_client::direction::{End, Harness, SessionState};
     use gruntas_harness::instances::InstanceKind;
     use gruntas_harness::protocol::{Origin, OriginKind};
-    use gruntas_harness::sync::direction::Ending;
-    use gruntas_harness::sync::start::{fakes::FakePlace, Placement, StartPath};
-    use gruntas_harness::sync::start_engine::{DaemonEngine, Machine};
-    use std::sync::Mutex;
 
     /// An answer to `start`, and `second` played for `go on`: by its words,
     /// for the held turn has a process of its own.
@@ -1691,13 +1689,15 @@ mod oc02 {
 
     type Harnessed = (Harness, String);
 
-    /// Each end told, with why.
-    type Told = Vec<(End, Option<String>)>;
-
     /// The second turn of a held session, run by a message to it: each end
     /// told, with why, and the state it is left in. `interrupts`: from where
     /// it is interrupted once it runs.
-    fn ends(name: &str, (harness, scenario): Harnessed, interrupts: &[Option<Origin>]) -> (Told, SessionState) {
+    fn ends(name: &str, harnessed: Harnessed, interrupts: &[Option<Origin>]) -> (Told, SessionState) {
+        ends_then(name, harnessed, interrupts, None)
+    }
+
+    /// `ends`, `then` sent once that turn's end was told, and its end too.
+    fn ends_then(name: &str, (harness, scenario): Harnessed, interrupts: &[Option<Origin>], then: Option<&str>) -> (Told, SessionState) {
         let mut home = Home::new(&format!("oc02-{name}"), (harness == Harness::Claude).then_some(scenario.as_str()));
         if harness == Harness::Codex {
             let dir = home.root.join("codex");
@@ -1720,42 +1720,21 @@ mod oc02 {
             assert_eq!(r.status, TurnStatus::Completed, "{:?}", r.error);
             r.session_id
         });
-        let told: Arc<Mutex<Told>> = Arc::default();
-        let t = told.clone();
-        let idle = HeldSession { session: session.clone(), harness, worktree: home.repo().display().to_string(), state: SessionState::Idle, ..direction_fake::held_session() };
-        let held: Arc<dyn HeldSessions> = Arc::new(Ending { store: Arc::new(FakeHeld::with(vec![idle])), on_end: Arc::new(move |e, _| t.lock().unwrap().push((e.end, e.reason))) });
-        let machine = Machine {
-            name: "studio".into(),
-            socket: home.socket(),
-            sessions: log::sessions_dir(&home.env()).unwrap(),
-            version: "test".into(),
-            worktrees: home.root.join("worktrees"),
-            capacity: Box::new(Default::default),
-            sandbox: Box::new(|| false),
-            clone_of: Box::new(|p: &str| panic!("a message needs no clone of {p}")),
-            instances: Box::new(Vec::new),
-            trust: Box::new(|_| Ok(())),
-            untrust: Box::new(|_| {}),
-            mode_for: Box::new(|_| Ok(PermissionMode::Default)),
-            pi: Box::new(|| Err(gruntas_harness::engine::EngineError::new("pi_missing", "no pi in this test"))),
-            pin_for: Box::new(|_| Ok(Default::default())),
-        };
-        let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), Arc::new(FakeHold::default()), held.clone(), Arc::new(DaemonEngine::new(machine, held.clone())), Arc::new(FakePlace::new(Placement::Here)));
-        let d = path.start(&Request::new("go on", Entrance::Terminal), &Route::Continue { session: session.clone(), act: Act::Message });
-        assert!(matches!(d, Decision::Sent(_)), "{d:?}");
+        let store = Arc::new(FakeHeld::with(vec![idle(&session, harness, &home.repo())]));
+        let held = Held::new(store, home.socket(), log::sessions_dir(&home.env()).unwrap());
+        held.send(&session, "go on");
         for origin in interrupts {
             let origin = origin.clone().map(Box::new);
             rt.block_on(async { home.client().await.execute(Command::Interrupt { session_id: session.clone(), origin }, mpsc::channel(16).0).await.unwrap() });
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while told.lock().unwrap().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "{name}: no end was told");
-            std::thread::sleep(Duration::from_millis(10));
+        let mut told = held.told(1);
+        if let Some(text) = then {
+            held.send(&session, text);
+            told = held.told(2);
         }
-        let state = held.get(&session).unwrap().state;
+        let state = held.store.get(&session).unwrap().state;
         drop(rt);
         daemon.join().unwrap().unwrap();
-        let told = told.lock().unwrap().clone();
         (told, state)
     }
 
@@ -1771,8 +1750,10 @@ mod oc02 {
         for (name, h) in [("failed", claude(error)), ("codex-failed", codex(None, "failed", r#"{"message":"the model is overloaded"}"#))] {
             let (told, state) = ends(name, h, &[]);
             assert!(matches!(&told[..], [(End::Failed, Some(why))] if why.contains("the model is overloaded")), "{name}: {told:?}");
-            assert_eq!(state, SessionState::Failed);
+            assert_eq!(state, SessionState::Idle, "{name}: it takes the next message");
         }
+        let (told, state) = ends_then("failed-then", claude(error), &[], Some("start over"));
+        assert_eq!((told.iter().map(|t| t.0).collect::<Vec<_>>(), state), (vec![End::Failed, End::Done], SessionState::Idle), "the next message continued it: {told:?}");
     }
 
     #[test]
@@ -1788,7 +1769,7 @@ mod oc02 {
     #[test]
     fn oc02_an_interrupt_is_a_stop_only_when_the_person_asked() {
         let stopped = || (vec![(End::Stopped, None)], SessionState::Idle);
-        let broke = || (vec![(End::Failed, Some("It was interrupted before it finished".to_string()))], SessionState::Failed);
+        let broke = || (vec![(End::Failed, Some("It was interrupted before it finished".to_string()))], SessionState::Idle);
         let agent = Origin { kind: OriginKind::Agent, session_id: Some("0190f3c2-0000-7000-8000-0000000000aa".into()), via: None, ..ChatAct::origin() };
         let waits = format!("@await-interrupt\n{}", r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"{{SESSION}}"}"#);
         assert_eq!(ends("stopped", claude(&waits), &[None]), stopped());

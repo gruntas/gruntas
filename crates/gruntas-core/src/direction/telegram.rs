@@ -13,8 +13,8 @@
 //!   tap confirms it (D5, rule 2).
 //! - Done: `✓ Done · <title> · <project>`, the PR's link under it, with
 //!   `[Open PR #N] [Follow up]`. Failed and crashed: the same line, why
-//!   under it, and no `[Follow up]`: nothing reads a failed session's
-//!   messages, so a reply is not offered.
+//!   under it, and no `[Follow up]`. A reply to a failed one continues it;
+//!   nothing reads a crashed one's messages, and its fix is attach.
 //! - A question: at most 3 lines, its choices as buttons.
 //! - A failure: one line, the fix's command alone on the next, and one
 //!   button, `[Try again]`. Never a button that runs the fix: a fix is a

@@ -190,7 +190,8 @@ pub trait HeldSessions: Send + Sync {
     }
     /// `put` of the record as its turn ended by `end`, and `reason` when it
     /// failed or crashed: what the states alone do not say (a crash is held
-    /// `Failed`, an interrupted turn leaves its session `Idle`).
+    /// `Failed`; a turn that failed or was interrupted leaves its session
+    /// `Idle`, so it takes the next message).
     fn put_ended(&self, held: HeldSession, end: End, reason: Option<String>) {
         let _ = (end, reason);
         self.put(held)

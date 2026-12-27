@@ -22,8 +22,9 @@
 //! session has not read yet, by their ids: a message to an idle session is
 //! read at once, as its next turn; one to a session running a turn, queued
 //! or cloning waits here until that turn ends, and may be withdrawn until
-//! then (`[Not that one]`). The chat-held turns each session has
-//! outstanding (`HeldSession::chat_turn`).
+//! then (`[Not that one]`). Behind a turn that failed they wait for the
+//! next message, which runs them first, oldest first. The chat-held turns
+//! each session has outstanding (`HeldSession::chat_turn`).
 //!
 //! **Held before it runs.** A start is held (its profile, entrance and
 //! starter; `chat_turn` when a chat-held message waits for it) before its
@@ -284,7 +285,8 @@ impl Events {
     }
 
     /// `session`'s turn ended, by `how`: its next unread message runs, or
-    /// it is idle; or, failed or crashed, it is held as failed.
+    /// it is idle; failed, it is idle with its messages unread; or, its
+    /// harness crashed, it is held as failed.
     pub fn turn_ended(&self, session: &str, how: TurnOver) {
         if let Some(inner) = self.inner.upgrade() {
             inner.turn_ended(session, how);
@@ -752,6 +754,7 @@ impl Inner {
         }
         let m = Message { id: gruntas_store::new_id(), text: request.sentence.clone(), chat };
         let id = m.id.clone();
+        let any_chat = |q: &VecDeque<Message>| q.iter().any(|m| m.chat);
         let mut st = self.lock();
         // Re-read under the lock: the record's one writer is here.
         let mut held = self.held.get(&held.session).unwrap_or(held);
@@ -765,28 +768,43 @@ impl Inner {
             st.inbox.entry(held.session.clone()).or_default().push_back(m);
             return Decision::Sent(SessionRef { message: Some(id), ..session_ref(&held) });
         }
-        // Idle: its next turn, claimed as running under the lock, then run
-        // with the lock let go, so nothing else here waits on the daemon.
-        let was = held.clone();
-        held.chat_turn = held.chat_turn || chat;
+        // Idle: its next turn is its oldest unread message, this one unless
+        // a turn that failed left some waiting. Claimed as running under the
+        // lock, then run with the lock let go, so nothing else here waits on
+        // the daemon.
+        let q = st.inbox.entry(held.session.clone()).or_default();
+        let waited = q.len();
+        let next = match q.pop_front() {
+            Some(first) => {
+                q.push_back(m);
+                first
+            }
+            None => m,
+        };
+        held.chat_turn = next.chat || any_chat(q);
         held.state = SessionState::Running;
         self.held.put(held.clone());
-        if chat {
+        if next.chat {
             st.chat_running.insert(held.session.clone());
         } else {
             st.chat_running.remove(&held.session);
         }
         drop(st);
-        if let Err(r) = self.engine.deliver(&held, &m.text, chat, self.events(&held.title)) {
+        if let Err(r) = self.engine.deliver(&held, &next.text, next.chat, self.events(&held.title)) {
             let mut st = self.lock();
             st.chat_running.remove(&held.session);
             // What came meanwhile is kept: a message queued for this turn
             // (and its chat mark), which no turn reads now, holds it failed,
-            // its fix attach; with none, it is idle as it was.
+            // its fix attach; with none, it is idle as it was, what waited
+            // then waiting still. This message is refused, so never run.
             if let Some(now) = self.held.get(&held.session).filter(|h| h.state == SessionState::Running) {
-                let waiting = st.inbox.get(&held.session).filter(|q| !q.is_empty());
-                let chat_turn = was.chat_turn || waiting.is_some_and(|q| q.iter().any(|m| m.chat));
-                let state = if waiting.is_some() { SessionState::Failed } else { was.state };
+                let q = st.inbox.entry(held.session.clone()).or_default();
+                q.retain(|m| m.id != id);
+                if next.id != id {
+                    q.push_front(next);
+                }
+                let chat_turn = any_chat(q);
+                let state = if q.len() > waited && !super::start_engine::daemon_went(&r) { SessionState::Failed } else { SessionState::Idle };
                 let after = HeldSession { state, chat_turn, ..now };
                 if state == SessionState::Failed {
                     super::direction::failed_because(&after.session, &r.line);
@@ -898,6 +916,13 @@ impl Inner {
         let mut st = self.lock();
         let q = st.inbox.entry(held.session.clone()).or_default();
         let taken = q.iter().position(|m| m.id == message).and_then(|i| q.remove(i));
+        // Idle behind a turn that failed, with no chat-held message left to
+        // read: no turn's end comes to clear its mark (`chat_turn`).
+        if !q.iter().any(|m| m.chat)
+            && let Some(h) = self.held.get(&held.session).filter(|h| h.state == SessionState::Idle && h.chat_turn)
+        {
+            self.held.put(HeldSession { chat_turn: false, ..h });
+        }
         Decision::Sent(SessionRef { act: Act::Withdraw, message: taken.map(|m| m.id), ..session_ref(&held) })
     }
 
@@ -940,10 +965,12 @@ impl Inner {
 
     /// `session`'s turn ended: its next unread message runs as the next
     /// turn, or, with none, it is idle and its chat-turn mark cleared. One
-    /// that failed or crashed is held as failed, what it has not read kept
-    /// unread: the next message's Done would say its work was finished. A
-    /// message that could not be delivered is kept unread, and the session
-    /// held as failed: its fix is attach (`failure::crashed`).
+    /// that failed or crashed keeps what it has not read unread: the next
+    /// message's Done would say its work was finished. Failed, it is idle
+    /// all the same, and the next message continues it; crashed, it is held
+    /// as failed. A message that could not be delivered is kept unread, and
+    /// the session held as failed, its fix attach (`failure::crashed`); or
+    /// idle when the daemon is going, as a restart finds it.
     fn turn_ended(self: &Arc<Self>, session: &str, how: TurnOver) {
         let session = self.resolve(session);
         let mut st = self.lock();
@@ -959,12 +986,12 @@ impl Inner {
         }
         st.chat_running.remove(&session);
         let broke = match &how {
-            TurnOver::Failed(why) => Some((End::Failed, why.clone())),
-            TurnOver::Crashed(why) => Some((End::Crashed, why.clone())),
+            TurnOver::Failed(why) => Some((End::Failed, SessionState::Idle, why.clone())),
+            TurnOver::Crashed(why) => Some((End::Crashed, SessionState::Failed, why.clone())),
             TurnOver::Done | TurnOver::Stopped => None,
         };
-        if let Some((end, why)) = broke {
-            held.state = SessionState::Failed;
+        if let Some((end, state, why)) = broke {
+            held.state = state;
             held.chat_turn = st.inbox.get(&session).is_some_and(|q| q.iter().any(|m| m.chat));
             self.held.put_ended(held, end, Some(why));
             drop(st);
@@ -993,8 +1020,12 @@ impl Inner {
             st.chat_running.remove(&session);
             st.inbox.entry(session.clone()).or_default().push_front(next);
             if let Some(h) = self.held.get(&session).filter(|h| h.state == SessionState::Running) {
-                super::direction::failed_because(&h.session, &r.line);
-                self.held.put(HeldSession { state: SessionState::Failed, ..h });
+                if super::start_engine::daemon_went(&r) {
+                    self.held.put_ended(HeldSession { state: SessionState::Idle, ..h }, End::Failed, Some(super::start_engine::DAEMON_WENT.into()));
+                } else {
+                    super::direction::failed_because(&h.session, &r.line);
+                    self.held.put(HeldSession { state: SessionState::Failed, ..h });
+                }
             }
             return;
         }
@@ -1074,6 +1105,8 @@ pub mod fakes {
         pub others: u32,
         /// Every turn it is handed fails to start.
         pub fail_deliver: AtomicBool,
+        /// The daemon is going: every turn it is handed is refused for it.
+        pub going: AtomicBool,
         /// Where a turn it is handed waits, before it starts, for the test.
         pub deliver_gate: Option<Arc<Gate>>,
         /// The sessions with a turn running now: a stop ends it.
@@ -1086,7 +1119,7 @@ pub mod fakes {
 
     impl FakeEngine {
         pub fn new(room: usize) -> FakeEngine {
-            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false), turn_ends_in_stop: Mutex::new(None) }
+            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false), going: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false), turn_ends_in_stop: Mutex::new(None) }
         }
     }
 
@@ -1143,6 +1176,9 @@ pub mod fakes {
             }
             if let Some(g) = &self.deliver_gate {
                 g.wait();
+            }
+            if self.going.load(Ordering::SeqCst) {
+                return Err(Refusal { code: "host_stopping".into(), line: "the gruntas server is exiting. Send it again, and the next server runs it".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
             }
             if self.fail_deliver.load(Ordering::SeqCst) {
                 return Err(Refusal { code: "not_started".into(), line: "The turn did not start".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
@@ -1929,16 +1965,16 @@ mod tests {
         (path, engine, store, told)
     }
 
-    /// OC02: a turn that failed or crashed is told as that, with why, and
-    /// its session held failed, never idle as finished work is; one
-    /// interrupted by a person is told as a stop, and still takes a message.
+    /// OC02: a turn that failed or crashed is told as that, with why; one
+    /// interrupted by a person is told as a stop. Each but a crash leaves
+    /// its session taking the next message, which runs.
     #[test]
     fn oc02_a_turns_true_end_is_told_and_held() {
         let running = || held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe);
         for (how, told_as, state) in [
             (TurnOver::Done, (End::Done, None), SessionState::Idle),
             (TurnOver::Stopped, (End::Stopped, None), SessionState::Idle),
-            (TurnOver::Failed("no".into()), (End::Failed, Some("no".to_string())), SessionState::Failed),
+            (TurnOver::Failed("no".into()), (End::Failed, Some("no".to_string())), SessionState::Idle),
             (TurnOver::Crashed("gone".into()), (End::Crashed, Some("gone".to_string())), SessionState::Failed),
         ] {
             let (path, engine, store, told) = telling(running(), |_| {});
@@ -1956,13 +1992,63 @@ mod tests {
     #[test]
     fn oc02_a_waiting_message_does_not_hide_a_broken_turn() {
         let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
-        for (how, runs) in [(TurnOver::Crashed("gone".into()), false), (TurnOver::Failed("no".into()), false), (TurnOver::Stopped, true)] {
+        for (how, runs, state) in [(TurnOver::Crashed("gone".into()), false, SessionState::Failed), (TurnOver::Failed("no".into()), false, SessionState::Idle), (TurnOver::Stopped, true, SessionState::Running)] {
             let (path, engine, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |_| {});
             assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
             path.turn_over(SESSION, how.clone());
             assert_eq!((engine.turns.lock().unwrap().len(), path.unread(SESSION).len(), told.lock().unwrap().len()), if runs { (1, 0, 0) } else { (0, 1, 1) }, "{how:?}");
-            assert_eq!(store.get(SESSION).unwrap().state, if runs { SessionState::Running } else { SessionState::Failed });
+            assert_eq!(store.get(SESSION).unwrap().state, state);
         }
+    }
+
+    /// OC02: what waited behind a turn that failed is run by the next
+    /// message, first, that message after it, each a turn of its own. When
+    /// that turn cannot start, the message is refused and never run, and
+    /// what waited waits on, the session still taking messages.
+    #[test]
+    fn oc02_the_next_message_runs_what_a_failed_turn_left_waiting() {
+        let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+        let (path, engine, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |_| {});
+        let send = |text: &str| path.start(&Request::new(text, Entrance::Terminal), &to_it);
+        let Decision::Sent(first) = send("now the docs") else { panic!() };
+        path.turn_over(SESSION, TurnOver::Failed("overloaded".into()));
+        engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(send("are you there"), Decision::Refused(_)));
+        assert_eq!((path.unread(SESSION), store.get(SESSION).unwrap().state), (vec![first.message.unwrap()], SessionState::Idle));
+        engine.fail_deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        let Decision::Sent(second) = send("try again") else { panic!() };
+        assert_eq!(path.unread(SESSION), [second.message.unwrap()]);
+        path.turn_ended(SESSION);
+        path.turn_ended(SESSION);
+        let ran: Vec<String> = engine.turns.lock().unwrap().iter().map(|t| t.1.clone()).collect();
+        assert_eq!(ran, ["now the docs", "try again"]);
+        assert_eq!(*told.lock().unwrap(), [(End::Failed, Some("overloaded".to_string())), (End::Done, None)]);
+        assert_eq!(store.get(SESSION).unwrap().state, SessionState::Idle);
+    }
+
+    /// OC02, D13: a chat-held message waiting behind a turn that failed
+    /// keeps the session marked until it is read or withdrawn.
+    #[test]
+    fn oc02_a_chat_message_left_waiting_keeps_its_mark_until_withdrawn() {
+        let w = here(FakePolicy::allow(Profile::Chat), FakeHeld::with(vec![held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe)]), 1);
+        let Decision::Sent(m) = w.path.start(&chat("and the tests", 3), &Route::Continue { session: SESSION.into(), act: Act::Message }) else { panic!() };
+        w.path.turn_over(SESSION, TurnOver::Failed("no".into()));
+        let now = || w.held.get(SESSION).map(|h| (h.state, h.chat_turn)).unwrap();
+        assert_eq!(now(), (SessionState::Idle, true));
+        w.path.start(&chat("", 3), &Route::Withdraw { session: SESSION.into(), message: m.message.unwrap() });
+        assert_eq!(now(), (SessionState::Idle, false));
+    }
+
+    /// OC02: a waiting message the daemon refuses because it is going does
+    /// not lock its session: held idle, its end told with why.
+    #[test]
+    fn oc02_a_message_the_going_daemon_refuses_leaves_the_session_idle() {
+        let (path, engine, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |_| {});
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &Route::Continue { session: SESSION.into(), act: Act::Message }), Decision::Sent(_)));
+        engine.going.store(true, std::sync::atomic::Ordering::SeqCst);
+        path.turn_ended(SESSION);
+        assert_eq!((store.get(SESSION).unwrap().state, path.unread(SESSION).len()), (SessionState::Idle, 1));
+        assert_eq!(*told.lock().unwrap(), [(End::Failed, Some(super::super::start_engine::DAEMON_WENT.to_string()))]);
     }
 
     /// OC02: a turn that broke while a stop was being asked for, which then
