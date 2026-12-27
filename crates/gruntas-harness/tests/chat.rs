@@ -2086,6 +2086,8 @@ mod u06 {
         routes: Mutex<Vec<RoutesChatsFlag>>,
         /// A registry from before U12: no route for routing chats' flag.
         routeless: Mutex<bool>,
+        /// It takes what is sent, and its answer is lost.
+        deaf: Mutex<bool>,
     }
 
     impl Link for Bot {
@@ -2100,6 +2102,9 @@ mod u06 {
         fn send(&self, s: &ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
             assert_eq!(s.check(), Ok(()), "every send is shaped as the chat's contract says: {s:?}");
             self.sent.lock().unwrap().push(s.clone());
+            if *self.deaf.lock().unwrap() {
+                return Err(gruntas_harness::sync::rings::Unsent::Later("the registry did not answer".into()));
+            }
             Ok(())
         }
         fn flag(&self, f: &AssistantFlag) -> Result<(), String> {
@@ -2346,65 +2351,267 @@ mod u06 {
         assert_eq!((r.sentence.as_str(), r.not.clone()), ("use cents in the checkout one", Some(Not { session: SESSION.into(), undo: Undo::Message { message: MESSAGE.into() } })));
     }
 
-    /// D14, U11 wiring: a chat-started session's outcome, as the daemon
-    /// reports it (`outcomes::Reporter::routing_chats`), edits its route
-    /// line to Done with `[Open PR #N]`, never a second message. A failure
-    /// says why (D18). A stop is said only on a line there is: `stop
-    /// --all` sends no message per session.
-    #[test]
-    fn u11_an_outcome_is_said_on_its_route_line() {
-        use gruntas_client::direction::fake::FakeHeld;
-        use gruntas_client::direction::hooks::Outcomes;
+    const PR: &str = "https://github.com/gruntas/gruntas/pull/7";
+
+    /// The chat's session, as its machine holds it.
+    fn chat_held() -> HeldSession {
+        HeldSession { origin: Some(Origin::Chat { chat: "telegram".into(), message: 10 }), ..fake::held_session() }
+    }
+
+    /// Its `n`th end, `end`: done opened its PR.
+    fn ending(n: u32, end: End) -> Outcome {
+        let done = end == End::Done;
+        Outcome {
+            ended: SessionEnded { session: SESSION.into(), branch: fake::held_session().branch, changed: done, end, reason: (end == End::Failed).then(|| "the harness ran out of tokens".into()), id: Some(format!("end-{n}")) },
+            pr: if done { Pr::Opened { url: PR.into() } } else { Pr::NotDone },
+        }
+    }
+
+    /// The daemon's outcomes over the held sessions `held`, its state in `d`.
+    fn reporter(d: &std::path::Path, held: Vec<HeldSession>) -> gruntas_harness::sync::outcomes::Reporter {
         use gruntas_harness::sync::outcomes::{Reporter, Tell};
-        use std::sync::Arc;
-        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir("u11-outcome"));
+        let tell = std::sync::Arc::new(Tell { dir: d.to_path_buf(), forward: None });
+        Reporter::new(std::sync::Arc::new(fake::FakeHeld::with(held)), tell).withdrawing(d.to_path_buf()).routing_chats(d.to_path_buf())
+    }
+
+    /// The messages and the edits among what was sent.
+    fn split(sent: &[ChatSend]) -> (Vec<&ChatSend>, Vec<&ChatSend>) {
+        sent.iter().filter(|s| matches!(s, ChatSend::Message { .. } | ChatSend::Edit { .. })).partition(|s| matches!(s, ChatSend::Message { .. }))
+    }
+
+    /// What one end said: its one new message, and the edit of `line`.
+    fn new_and_edit<'a>(sent: &'a [ChatSend], line: &str) -> (&'a ChatSend, &'a ChatSend) {
+        let (new, edits) = split(sent);
+        assert_eq!((new.len(), edits.len()), (1, 1), "one new message, one edit: {sent:?}");
+        assert_eq!(shown(edits[0]).0, line, "the original line edited");
+        assert_ne!(shown(new[0]).0, line);
+        (new[0], edits[0])
+    }
+
+    /// OC02 (amends D19): done, failed and crashed, as the daemon reports
+    /// them (`outcomes::Reporter::routing_chats`), are each one new message
+    /// with the title, the project, the PR's link or why, and the buttons;
+    /// the route line is edited to the same, with no button left.
+    #[test]
+    fn oc02_an_end_is_one_new_message_and_the_line_edited_without_buttons() {
+        use gruntas_client::direction::hooks::Outcomes;
+        for (end, text, buttons) in [
+            (End::Done, format!("✓ Done · Fix the login test · gruntas\n{PR}"), vec!["Open PR #7", "Follow up"]),
+            (End::Failed, "✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens".into(), vec!["Follow up"]),
+            (End::Crashed, "✗ Crashed · Fix the login test · gruntas\nIts work is kept. Pick it up again:\ngruntas sessions attach 'Fix the login test'".into(), vec!["Follow up"]),
+        ] {
+            let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir(&format!("oc02-{end:?}")));
+            bot.text(1, 10, "fix the login test in gruntas");
+            desk(&d).pass(&bot, &m, now());
+            let line = shown(one(&bot.drain())).0;
+            reporter(&d, vec![chat_held()]).report(&ending(1, end));
+            desk(&d).pass(&bot, &m, now());
+            let sent = bot.drain();
+            let (new, edit) = new_and_edit(&sent, &line);
+            assert_eq!((shown(new).1, labels(new)), (text.clone(), buttons.into_iter().map(String::from).collect::<Vec<_>>()));
+            assert_eq!((shown(edit).1, labels(edit)), (text, vec![]), "the final state, and no live button");
+            // A press the old line's buttons still send does nothing.
+            for (n, tap) in ["dir:stop", "dir:follow", "dir:pr"].into_iter().enumerate() {
+                bot.press(10 + n as u8, &line, tap);
+            }
+            desk(&d).pass(&bot, &m, now());
+            assert!(bot.drain().is_empty() && m.requests().len() == 1);
+        }
+    }
+
+    /// Every line that still showed the session at work says its end: the
+    /// start's Stop goes with the message's Not that one; and a start that
+    /// waited for its turn is found though its session has its own id since.
+    #[test]
+    fn oc02_no_line_is_left_showing_ended_work_as_running() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::sent()]), dir("oc02-lines"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        bot.text(2, 11, "use cents in the login one");
+        desk(&d).pass(&bot, &m, now());
+        let lines: Vec<String> = bot.drain().iter().map(|s| shown(s).0).collect();
+        assert_eq!(lines.len(), 2);
+        chat_route::outcome(&d, &ending(1, End::Done), &chat_held(), now()).unwrap();
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edits) = split(&sent);
+        assert_eq!((new.len(), edits.iter().map(|e| shown(e).0).collect::<Vec<_>>()), (1, lines));
+        assert!(edits.iter().all(|e| labels(e).is_empty()), "{edits:?}");
+
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::queued()]), dir("oc02-queued"));
         bot.text(1, 10, "fix the login test in gruntas");
         desk(&d).pass(&bot, &m, now());
         let line = shown(one(&bot.drain())).0;
-        let held = HeldSession { origin: Some(Origin::Chat { chat: "telegram".into(), message: 10 }), ..fake::held_session() };
-        let other = HeldSession { session: "0190f3c2-0000-7000-8000-0000000000aa".into(), title: "Clean up".into(), ..held.clone() };
-        let store = Arc::new(FakeHeld::with(vec![held.clone(), other.clone()]));
-        let reporter = Reporter::new(store, Arc::new(Tell { dir: d.clone(), forward: None })).withdrawing(d.clone()).routing_chats(d.clone());
-        let ended = SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed: true, end: End::Done, reason: None };
-        reporter.report(&Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/7".into() } });
+        let began = HeldSession { session: fake::OTHER.into(), ..chat_held() };
+        let mut o = ending(1, End::Done);
+        o.ended.session = fake::OTHER.into();
+        chat_route::outcome(&d, &o, &began, now()).unwrap();
         desk(&d).pass(&bot, &m, now());
-        let sent = bot.drain();
-        let done = one(&sent);
-        assert!(matches!(done, ChatSend::Edit { of, .. } if *of == line), "Done edits the route line: {done:?}");
-        assert_eq!((shown(done).1.as_str(), labels(done)), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #7".to_string(), "Follow up".into()]));
-        // Failed says why, on the same line.
-        reporter.report(&Outcome { ended: SessionEnded { end: End::Failed, reason: Some("the harness ran out of tokens".into()), changed: false, ..ended.clone() }, pr: Pr::NotDone });
+        new_and_edit(&bot.drain(), &line);
+    }
+
+    /// OC02: a session the person stopped sends no new message: its line is
+    /// edited, a session with no line here says nothing (`stop --all`), and
+    /// one stopped after it was done keeps to its line too.
+    #[test]
+    fn oc02_a_stopped_session_sends_no_new_message() {
+        use gruntas_client::direction::hooks::Outcomes;
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::stopped()]), dir("oc02-stopped"));
+        bot.text(1, 10, "fix the login test in gruntas");
         desk(&d).pass(&bot, &m, now());
-        let sent = bot.drain();
-        assert_eq!(shown(one(&sent)).1, "✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens");
-        // Stopped: its line edited; a session with no line here says nothing.
-        reporter.report(&Outcome { ended: SessionEnded { end: End::Stopped, changed: false, ..ended.clone() }, pr: Pr::NotDone });
-        reporter.report(&Outcome { ended: SessionEnded { session: other.session.clone(), end: End::Stopped, changed: false, ..ended }, pr: Pr::NotDone });
+        let line = shown(one(&bot.drain())).0;
+        let other = HeldSession { session: fake::OTHER.into(), title: "Clean up".into(), ..chat_held() };
+        let reporter = reporter(&d, vec![chat_held(), other]);
+        bot.press(2, &line, "dir:stop");
+        desk(&d).pass(&bot, &m, now());
+        bot.drain();
+        reporter.report(&ending(1, End::Stopped));
+        let mut unsaid = ending(2, End::Stopped);
+        unsaid.ended.session = fake::OTHER.into();
+        reporter.report(&unsaid);
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
         assert!(matches!(one(&sent), ChatSend::Edit { of, .. } if *of == line), "one edit, no new message: {sent:?}");
+        assert!(shown(one(&sent)).1.starts_with("Stopped · Fix the login test"), "{sent:?}");
+
+        // Done, then stopped: the line says so, and rings nothing.
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir("oc02-done-stopped"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        for o in [ending(1, End::Done), ending(2, End::Stopped)] {
+            chat_route::outcome(&d, &o, &chat_held(), now()).unwrap();
+        }
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edits) = split(&sent);
+        assert_eq!((new.len(), edits.len()), (1, 2), "{sent:?}");
+        assert!(edits.iter().all(|e| shown(e).0 == line && labels(e).is_empty()), "{edits:?}");
     }
 
-    /// D14: Done shows Open PR and Follow up; Follow up continues the same
-    /// session.
+    /// OC02: one end is one message, however often it is reported: again,
+    /// at once from two threads, after a restart, with no id (a side older
+    /// than it), and where this machine said no line.
     #[test]
-    fn u06_done_shows_open_pr_and_follow_up_which_continues_the_same_session() {
+    fn oc02_the_same_end_reported_twice_is_one_message() {
+        for (name, line, id) in [("id", true, true), ("no-id", true, false), ("no-line", false, true), ("no-line-no-id", false, false)] {
+            let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir(&format!("oc02-twice-{name}")));
+            if line {
+                bot.text(1, 10, "fix the login test in gruntas");
+                desk(&d).pass(&bot, &m, now());
+                bot.drain();
+            }
+            let mut o = ending(1, End::Done);
+            o.ended.id = o.ended.id.filter(|_| id);
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| chat_route::outcome(&d, &o, &chat_held(), now()).unwrap());
+                }
+            });
+            desk(&d).pass(&bot, &m, now());
+            chat_route::outcome(&d, &o, &chat_held(), now()).unwrap();
+            desk(&d).pass(&bot, &m, now());
+            let sent = bot.drain();
+            let (new, edits) = split(&sent);
+            assert_eq!((new.len(), edits.len()), (1, usize::from(line)), "{name}: {sent:?}");
+        }
+    }
+
+    /// OC02: an end the registry did not answer for is sent again as the
+    /// same message, by its id, which the registry says once; reported again
+    /// meanwhile, it is still that one.
+    #[test]
+    fn oc02_an_end_resent_after_a_registry_failure_is_the_same_message() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir("oc02-resent"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        bot.drain();
+        *bot.deaf.lock().unwrap() = true;
+        chat_route::outcome(&d, &ending(1, End::Done), &chat_held(), now()).unwrap();
+        for _ in 0..2 {
+            desk(&d).pass(&bot, &m, now());
+        }
+        chat_route::outcome(&d, &ending(1, End::Done), &chat_held(), now()).unwrap();
+        *bot.deaf.lock().unwrap() = false;
+        for _ in 0..2 {
+            desk(&d).pass(&bot, &m, now());
+        }
+        let sent = bot.drain();
+        let mut ids: Vec<String> = split(&sent).0.iter().map(|s| shown(s).0).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 1, "one message, by its id: {sent:?}");
+    }
+
+    /// An end whose message could not be kept to be sent is not counted as
+    /// said: reported again, it is.
+    #[test]
+    fn oc02_an_end_that_could_not_be_queued_is_said_when_reported_again() {
+        let d = dir("oc02-unqueued");
+        let outbox = d.join(gruntas_harness::sync::follow::FILE);
+        std::fs::create_dir(&outbox).unwrap();
+        assert!(chat_route::outcome(&d, &ending(1, End::Done), &chat_held(), now()).is_err());
+        std::fs::remove_dir(&outbox).unwrap();
+        chat_route::outcome(&d, &ending(1, End::Done), &chat_held(), now()).unwrap();
+        let (bot, m) = (Bot::default(), Machine::new(true, vec![]));
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(split(&bot.drain()).0.len(), 1);
+    }
+
+    /// OC02: a session that ends again after it was continued says that end
+    /// in a new message, the same words or not: continued by a reply in the
+    /// chat, or where the chat never saw it (a terminal), over the store the
+    /// daemon's start path writes through (`direction::Ending`).
+    #[test]
+    fn oc02_a_continued_session_that_ends_again_sends_a_new_message() {
+        use gruntas_client::direction::hooks::{HeldSessions, Outcomes};
+        use gruntas_harness::sync::direction::Ending;
+        use std::sync::Arc;
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::sent()]), dir("oc02-again"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        let reporter = reporter(&d, vec![chat_held()]);
+        let store = Ending { store: Arc::new(fake::FakeHeld::with(vec![chat_held()])), on_end: Arc::new(move |ended, _| reporter.report(&Outcome { ended, pr: Pr::Opened { url: PR.into() } })) };
+        let turn = || {
+            store.put(HeldSession { state: SessionState::Running, ..chat_held() });
+            store.put(HeldSession { state: SessionState::Idle, ..chat_held() });
+        };
+        turn();
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let first = shown(new_and_edit(&sent, &line).0).0;
+        // By a reply: its own line is the one edited.
+        bot.reply(2, 12, &first, "also cover the signup page");
+        desk(&d).pass(&bot, &m, now());
+        let reply = shown(one(&bot.drain())).0;
+        turn();
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let second = shown(new_and_edit(&sent, &reply).0).0;
+        // At a terminal: no line of its own.
+        turn();
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let third = shown(new_and_edit(&sent, &reply).0).0;
+        assert!(first != second && second != third && first != third);
+    }
+
+    /// D14, OC02: the new message shows Open PR and Follow up; Follow up,
+    /// and a reply to the message itself, continue the same session; and so
+    /// does a reply to one that failed.
+    #[test]
+    fn oc02_a_reply_to_the_new_message_continues_the_same_session() {
         let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::sent()]), dir("done"));
         bot.text(1, 10, "fix the login test in gruntas");
         desk(&d).pass(&bot, &m, now());
         let line = shown(one(&bot.drain())).0;
-        let held = HeldSession { origin: Some(Origin::Chat { chat: "telegram".into(), message: 10 }), ..fake::held_session() };
-        let o = Outcome { ended: SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed: true, end: End::Done, reason: None }, pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/7".into() } };
-        chat_route::outcome(&d, &o, &held, now()).unwrap();
+        chat_route::outcome(&d, &ending(1, End::Done), &chat_held(), now()).unwrap();
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
-        let done = one(&sent);
-        assert!(matches!(done, ChatSend::Edit { of, .. } if *of == line), "Done edits the route line: {done:?}");
-        assert_eq!((shown(done).1.as_str(), labels(done)), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #7".to_string(), "Follow up".into()]));
-        bot.press(2, &line, "dir:pr");
+        let done = shown(new_and_edit(&sent, &line).0).0;
+        bot.press(2, &done, "dir:pr");
         desk(&d).pass(&bot, &m, now());
-        assert_eq!(shown(one(&bot.drain())).1, "https://github.com/gruntas/gruntas/pull/7");
-        bot.press(3, &line, "dir:follow");
+        assert_eq!(shown(one(&bot.drain())).1, PR);
+        bot.press(3, &done, "dir:follow");
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
         let (prompt, text, _) = shown(one(&sent));
@@ -2417,9 +2624,20 @@ mod u06 {
         assert_eq!((r.sentence.as_str(), r.reply_to), ("also cover the signup page", Some(ReplyTo::Session { session: SESSION.into() })), "the same session continues");
         assert!(m.asked.lock().unwrap().is_empty());
         // A reply to the Done message itself continues it too.
-        bot.reply(5, 13, &line, "and the README");
+        bot.reply(5, 13, &done, "and the README");
         desk(&d).pass(&bot, &m, now());
-        assert_eq!(m.requests().last().unwrap().reply_to, Some(ReplyTo::Session { session: SESSION.into() }));
+        let r = m.requests().last().cloned().unwrap();
+        assert_eq!((r.sentence.as_str(), r.reply_to), ("and the README", Some(ReplyTo::Session { session: SESSION.into() })));
+        bot.drain();
+        // And to one that failed.
+        chat_route::outcome(&d, &ending(2, End::Failed), &chat_held(), now()).unwrap();
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let failed = shown(split(&sent).0[0]).0;
+        bot.reply(6, 14, &failed, "try once more");
+        desk(&d).pass(&bot, &m, now());
+        let r = m.requests().last().cloned().unwrap();
+        assert_eq!((r.sentence.as_str(), r.reply_to), ("try once more", Some(ReplyTo::Session { session: SESSION.into() })));
     }
 
     /// R-DIR-14: questions take at most 3 lines with buttons; Allow needs

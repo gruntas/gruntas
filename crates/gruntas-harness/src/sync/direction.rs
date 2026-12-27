@@ -214,8 +214,11 @@ impl HeldSessions for Ending {
         let end = ended_by(before, held.state);
         self.store.put(held.clone());
         if let Some(end) = end {
-            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: (end == End::Failed).then(|| reason_of(&held.session)).flatten() }, held);
+            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: (end == End::Failed).then(|| reason_of(&held.session)).flatten(), id: Some(gruntas_store::new_id()) }, held);
         }
+    }
+    fn put_back(&self, held: HeldSession) {
+        self.store.put(held)
     }
     fn remove(&self, session: &str) {
         self.store.remove(session)

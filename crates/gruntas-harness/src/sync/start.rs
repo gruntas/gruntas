@@ -767,10 +767,14 @@ impl Inner {
                 let waiting = st.inbox.get(&held.session).filter(|q| !q.is_empty());
                 let chat_turn = was.chat_turn || waiting.is_some_and(|q| q.iter().any(|m| m.chat));
                 let state = if waiting.is_some() { SessionState::Failed } else { was.state };
+                let after = HeldSession { state, chat_turn, ..now };
                 if state == SessionState::Failed {
-                    super::direction::failed_because(&now.session, &r.line);
+                    super::direction::failed_because(&after.session, &r.line);
+                    self.held.put(after);
+                } else {
+                    // No turn ran, so none is done: the refusal says it.
+                    self.held.put_back(after);
                 }
-                self.held.put(HeldSession { state, chat_turn, ..now });
             }
             drop(st);
             return Decision::Refused(r);
@@ -1851,5 +1855,27 @@ mod tests {
         let h = w.held.get(SESSION).unwrap();
         assert_eq!((h.state, h.chat_turn), (SessionState::Failed, true));
         assert_eq!(w.path.unread(SESSION), [queued.message.unwrap()]);
+    }
+
+    /// OC02: a message whose turn never started leaves the session idle as
+    /// it was, and is no end of it: told as one, the chat would ring "Done"
+    /// for work that never ran.
+    #[test]
+    fn oc02_a_refused_delivery_tells_no_end() {
+        let idle = HeldSession { state: SessionState::Idle, ..held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe) };
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let told = ends.clone();
+        let store = Arc::new(super::super::direction::Ending { store: Arc::new(FakeHeld::with(vec![idle])), on_end: Arc::new(move |e, _| told.lock().unwrap().push(e.end)) });
+        let engine = Arc::new(FakeEngine::new(1));
+        let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), Arc::new(FakeHold::default()), store.clone(), engine.clone(), Arc::new(FakePlace::new(Placement::Here)));
+        let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+        engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Refused(_)));
+        assert_eq!(store.get(SESSION).unwrap().state, SessionState::Idle);
+        assert!(ends.lock().unwrap().is_empty(), "nothing ran, nothing ended");
+        engine.fail_deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
+        path.turn_ended(SESSION);
+        assert_eq!(*ends.lock().unwrap(), [gruntas_client::direction::End::Done]);
     }
 }

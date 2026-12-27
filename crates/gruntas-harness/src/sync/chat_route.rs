@@ -14,8 +14,15 @@
 //! action's own "answered by the same request sent again"). A route line
 //! carries no machine label: the machine is named only when the work is
 //! queued, cloning or asleep (D19, `direction::telegram`). `[Follow up]`
-//! is the one exception: it opens a new turn, so it says a new message to
-//! reply to, and the Done line stays as it was.
+//! opens a new turn, so it says a new message to reply to, and the message
+//! it is on stays as it was.
+//!
+//! **An end is a new message** (`outcome`). Telegram rings for a message
+//! and never for an edit, so a session that is done, failed or crashed is
+//! said once more, as a message of its own with the outcome's buttons. It
+//! is kept among the lines, with no decision: a press or a reply on it goes
+//! where one on a route line does. The route line is edited to the same
+//! words, without buttons. A stop is only the edit.
 //!
 //! **Undo (D12).** `[Wrong place]` and `[Not that one]` send the sentence
 //! again with `Request::not` naming what to undo, and none of the answers
@@ -41,9 +48,9 @@
 //! Nothing here logs what the person wrote.
 
 use gruntas_client::chat::{Button, ChatInput, ChatItem, ChatSend, ChatUpdate, VIA};
-use gruntas_client::direction::hooks::{HeldSession, Outcome};
+use gruntas_client::direction::hooks::{End, HeldSession, Outcome};
 use gruntas_client::direction::telegram::{self, Counts, Said, Tap};
-use gruntas_client::direction::{Act, Answer, AskKind, Decision, Entrance, Intent, Not, Origin, ReplyTo, Request, Undo};
+use gruntas_client::direction::{Act, Answer, AskKind, Decision, Entrance, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -85,7 +92,7 @@ pub struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     /// What it shows: the action's last decision; none for a follow-up's
-    /// prompt.
+    /// prompt, nor for the message that says an end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
     /// The session it is about, once there is one.
@@ -99,13 +106,17 @@ pub struct Line {
     /// The session's outcome, once it said one: it shows that instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// Its outcome was said as a message of its own, which has the buttons:
+    /// this line shows none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told_below: bool,
     /// When it was said first, RFC 3339.
     pub at: String,
 }
 
 impl Line {
     fn new(message: i64, sentence: &str, now: Timestamp) -> Line {
-        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, at: now.to_string() }
+        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, told_below: false, at: now.to_string() }
     }
 
     /// The request this line sends the action: its sentence, from the chat,
@@ -127,19 +138,43 @@ impl Line {
         self.decision = Some(d);
     }
 
+    /// `held`'s end `o` shown from now on.
+    fn ends(&mut self, o: &Outcome, held: &HeldSession) {
+        (self.session, self.title, self.project, self.outcome) = (Some(held.session.clone()), Some(held.title.clone()), Some(held.project.clone()), Some(o.clone()));
+    }
+
+    /// Whether it shows a session at work: started, messaged or stopped,
+    /// and not a question, a refusal or a message taken back.
+    fn works(&self) -> bool {
+        matches!(&self.decision, Some(Decision::Started(_))) || matches!(&self.decision, Some(Decision::Sent(s)) if s.act != Act::Withdraw)
+    }
+
     fn said(&self) -> Said {
         if let Some(o) = &self.outcome {
-            return telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
+            let s = telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
+            return if self.told_below { Said { buttons: Vec::new(), ..s } } else { s };
         }
         match &self.decision {
             Some(d) => telegram::said(d),
             None => Said { text: telegram::follow_up(self.title.as_deref().unwrap_or_default()), buttons: Vec::new() },
         }
     }
+
+    /// Its message, said first.
+    fn first(&self) -> ChatSend {
+        let s = self.said();
+        ChatSend::Message { id: self.id.clone(), label: None, buttons: buttons(&s), text: s.text, item: Some(ChatItem::Decision { decision: self.id.clone() }), ring: None }
+    }
+
+    /// Its message, edited to what it shows now.
+    fn edit(&self) -> ChatSend {
+        let s = self.said();
+        ChatSend::Edit { of: self.id.clone(), label: None, buttons: buttons(&s), text: s.text }
+    }
 }
 
 /// The route lines, oldest first.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 struct Lines {
     #[serde(default)]
     lines: Vec<Line>,
@@ -151,6 +186,36 @@ impl Lines {
         let mut l: Lines = std::fs::read(dir.join(LINES)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         l.lines.retain(|x| x.at.parse::<Timestamp>().is_ok_and(|at| now < at + KEPT));
         l
+    }
+
+    /// Kept, less the oldest past `MOST`. Called with `WRITING` held.
+    fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let over = self.lines.len().saturating_sub(MOST);
+        let b = serde_json::to_vec(&serde_json::json!({ "lines": &self.lines[over..] })).map_err(std::io::Error::other)?;
+        crate::daemon::registry::write_private(dir, LINES, &b)
+    }
+
+    /// Whether `session`'s end `o` was said already: by the end's own id,
+    /// or, with none, as what the session's latest line shows, which a
+    /// sentence that continued it since is not.
+    fn told(&self, session: &str, o: &Outcome) -> bool {
+        let mut lines = self.lines.iter().rev().filter(|l| l.session.as_deref() == Some(session) && (l.outcome.is_some() || l.decision.is_some()));
+        match &o.ended.id {
+            Some(id) => lines.any(|l| l.outcome.as_ref().is_some_and(|x| x.ended.id.as_ref() == Some(id))),
+            None => lines.next().is_some_and(|l| l.outcome.as_ref() == Some(o)),
+        }
+    }
+
+    /// The route lines `held`'s end is shown on: each still showing it at
+    /// work, or, with none, the latest that started or messaged it. With
+    /// `waited`, also one from the person's message `message` that showed
+    /// it waiting for its turn, under the id it had until it began.
+    fn to_edit(&self, held: &HeldSession, message: i64, waited: bool) -> Vec<usize> {
+        let waits = |l: &&Line| l.message == message && l.outcome.is_none() && matches!(&l.decision, Some(Decision::Started(s)) if matches!(s.state, SessionState::Queued | SessionState::Cloning));
+        let was = self.lines.iter().find(waits).filter(|_| waited).and_then(|l| l.session.as_deref());
+        let its = |l: &Line| l.works() && l.session.is_some() && (l.session.as_deref() == Some(held.session.as_str()) || l.session.as_deref() == was);
+        let open: Vec<usize> = (0..self.lines.len()).filter(|&i| its(&self.lines[i]) && self.lines[i].outcome.is_none()).collect();
+        if open.is_empty() { self.lines.iter().rposition(its).into_iter().collect() } else { open }
     }
 }
 
@@ -167,10 +232,7 @@ fn keep(dir: &Path, line: &Line, now: Timestamp) -> std::io::Result<()> {
         Some(l) => *l = line.clone(),
         None => all.lines.push(line.clone()),
     }
-    let over = all.lines.len().saturating_sub(MOST);
-    all.lines.drain(..over);
-    let b = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
-    crate::daemon::registry::write_private(dir, LINES, &b)
+    all.save(dir)
 }
 
 fn buttons(s: &Said) -> Vec<Button> {
@@ -181,13 +243,7 @@ fn buttons(s: &Said) -> Vec<Button> {
 /// sentence). Kept first, so a press on it finds it.
 fn say(dir: &Path, line: &Line, first: bool, now: Timestamp) -> std::io::Result<()> {
     keep(dir, line, now)?;
-    let s = line.said();
-    let send = if first {
-        ChatSend::Message { id: line.id.clone(), label: None, text: s.text.clone(), buttons: buttons(&s), item: Some(ChatItem::Decision { decision: line.id.clone() }), ring: None }
-    } else {
-        ChatSend::Edit { of: line.id.clone(), label: None, text: s.text.clone(), buttons: buttons(&s) }
-    };
-    super::follow::say(dir, send, now)
+    super::follow::say(dir, if first { line.first() } else { line.edit() }, now)
 }
 
 /// A message of words, with no buttons and no item.
@@ -405,21 +461,46 @@ fn replied(dir: &Path, mut line: Line, message: i64, text: &str, direct: Direct<
     say(dir, &next, true, now)
 }
 
-/// A session's outcome (D14), said where it was asked: the route line that
-/// started or messaged `held` edited to Done (with its PR) or why not, and
-/// `[Follow up]`; a new message when this machine has no such line. Only
-/// for a session asked from the chat (its origin is the chat's). Called on
-/// the machine that said the line (outcomes, U09).
+/// A session's outcome (D14), said where it was asked, for a session asked
+/// from the chat (its origin is the chat's), on the machine that runs it
+/// (outcomes, U09).
+///
+/// - Every route line still showing the session at work is edited to the
+///   outcome, or, with none, its latest.
+/// - Done, failed or crashed is also said as a message of its own, with the
+///   outcome's buttons, which the edited lines then leave to it: an edit
+///   makes no phone ring. Once per end (`Lines::told`).
+/// - A stop is the person's own: the lines are edited, and nothing new said.
 pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> std::io::Result<()> {
     let Some(Origin::Chat { chat, message }) = &held.origin else { return Ok(()) };
     if chat != VIA {
         return Ok(());
     }
-    let found = Lines::load(dir, now).lines.into_iter().rev().find(|l| l.session.as_deref() == Some(held.session.as_str()) && l.decision.is_some());
-    let first = found.is_none();
-    let mut line = found.unwrap_or_else(|| Line::new(*message, "", now));
-    (line.session, line.title, line.project, line.outcome) = (Some(held.session.clone()), Some(held.title.clone()), Some(held.project.clone()), Some(o.clone()));
-    say(dir, &line, first, now)
+    // Held from the read to the write: the same end reported twice at once
+    // is said once.
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = Lines::load(dir, now);
+    if all.told(&held.session, o) {
+        return Ok(());
+    }
+    let before = Lines { lines: all.lines.clone() };
+    let rings = o.ended.end != End::Stopped;
+    let mut sends = Vec::new();
+    for i in all.to_edit(held, *message, rings) {
+        let l = &mut all.lines[i];
+        l.ends(o, held);
+        l.told_below |= rings;
+        sends.push(l.edit());
+    }
+    if rings {
+        let mut end = Line::new(*message, "", now);
+        end.ends(o, held);
+        sends.push(end.first());
+        all.lines.push(end);
+    }
+    all.save(dir)?;
+    // Not to be said after all: not told either, so a report made again is.
+    super::follow::say_all(dir, sends, now).inspect_err(|_| drop(before.save(dir)))
 }
 
 /// Whether this machine said a route line that started or messaged

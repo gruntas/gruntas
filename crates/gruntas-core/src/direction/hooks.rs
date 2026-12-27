@@ -183,6 +183,11 @@ pub trait HeldSessions: Send + Sync {
     /// put never drops a set `chat_turn` (only the start path's clear does,
     /// `HeldSession::chat_turn`).
     fn put(&self, held: HeldSession);
+    /// `put` of the record as it was before a turn that never ran (its
+    /// message was not delivered): no end of the session, so none is told.
+    fn put_back(&self, held: HeldSession) {
+        self.put(held)
+    }
     /// Hold `session` no longer. Never at Done (a reply to Done continues
     /// it, D14), nor while it failed or crashed (attach picks it up). Only
     /// once it is stopped (`Ended`) and its outcome reported (U09), or when
@@ -479,6 +484,11 @@ pub struct SessionEnded {
     /// the daemon said. Outcomes says it after "failed" (D14, D18).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// This end's own id, given as the session's record moved: the same end
+    /// reported again carries it, the session's next end another. Never
+    /// shown. None from a side older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 impl SessionEnded {
@@ -579,6 +589,9 @@ impl<T: HeldSessions + ?Sized> HeldSessions for std::sync::Arc<T> {
     }
     fn put(&self, held: HeldSession) {
         (**self).put(held)
+    }
+    fn put_back(&self, held: HeldSession) {
+        (**self).put_back(held)
     }
     fn remove(&self, session: &str) {
         (**self).remove(session)

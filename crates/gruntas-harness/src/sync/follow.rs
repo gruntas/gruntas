@@ -196,7 +196,12 @@ fn said(label: Label, text: &str, buttons: Vec<Button>, item: Option<ChatItem>) 
 /// Gruntas's reply), sent in order by `flush` and kept through a registry
 /// that is down, for `KEPT`.
 pub fn say(dir: &Path, send: ChatSend, now: Timestamp) -> std::io::Result<()> {
-    with(dir, |s| queue(s, send, now))
+    say_all(dir, vec![send], now)
+}
+
+/// `sends` kept to be said, in order, in one write: all of them or none.
+pub fn say_all(dir: &Path, sends: Vec<ChatSend>, now: Timestamp) -> std::io::Result<()> {
+    with(dir, |s| sends.into_iter().for_each(|send| queue(s, send, now)))
 }
 
 fn queue(s: &mut State, send: ChatSend, now: Timestamp) {

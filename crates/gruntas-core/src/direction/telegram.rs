@@ -2,7 +2,8 @@
 //! the chat says for each decision, its buttons, what a press of one asks
 //! the action next, a session's outcome, and the pinned count. Pure: the
 //! daemon's chat routing (gruntas-harness `sync::chat_route`) sends and
-//! edits the messages, one per sentence, edited in place.
+//! edits the messages: one per sentence, edited in place, and one more for
+//! each end of its session.
 //!
 //! - A start asked first: `Start "<title>" in <project>?` with `[Start]
 //!   [Somewhere else]`; then `Started in <project> · <title>` with `[Stop]
@@ -10,7 +11,9 @@
 //! - A message: `Sent to "<title>"` with `[Not that one]`. A session named
 //!   by words alone is a `session` question with one choice, its title: one
 //!   tap confirms it (D5, rule 2).
-//! - Done: `✓ Done · <title> · <project>` with `[Open PR #N] [Follow up]`.
+//! - Done: `✓ Done · <title> · <project>`, the PR's link under it, with
+//!   `[Open PR #N] [Follow up]`. Failed and crashed: the same line, why
+//!   under it, with `[Follow up]`.
 //! - A question: at most 3 lines, its choices as buttons.
 //! - A failure: one line, the fix's command alone on the next, and one
 //!   button, `[Try again]`. Never a button that runs the fix: a fix is a
@@ -275,7 +278,8 @@ fn pr_number(url: &str) -> Option<u64> {
 }
 
 /// A session's outcome (D14, D15), said where the work was asked: Done
-/// with `[Open PR #N] [Follow up]`, or why there is no PR; stopped; failed.
+/// with its link and `[Open PR #N] [Follow up]`, or why there is no PR;
+/// stopped; failed or crashed, and why.
 /// `title` and `project` are the held session's (`HeldSession`).
 pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
     let crashed_title = title;
@@ -288,7 +292,7 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
                 // Offered only for a link `[Open PR #N]` would say.
                 Pr::Opened { url } if pr_link(o).is_some() => {
                     let open = pr_number(url).map_or_else(|| "Open PR".to_string(), |n| format!("Open PR #{n}"));
-                    Said::new(head, vec![button(Tap::OpenPr, &open), follow])
+                    Said::new(format!("{head}\n{url}"), vec![button(Tap::OpenPr, &open), follow])
                 }
                 Pr::Opened { .. } => Said::new(head, vec![follow]),
                 Pr::NoChanges => Said::new(format!("{head}\nNothing changed, so no PR"), vec![follow]),
@@ -300,7 +304,8 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
         End::Stopped => Said::new(format!("Stopped · {title} · {project}. Its work is kept"), vec![follow]),
         End::Crashed => {
             let r = super::failure::crashed(crashed_title);
-            Said::new(format!("{}:\n{}", line(&r.line), line(&r.fix.command)), vec![follow])
+            let why = o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()).map(|r| format!("{}. ", line(&r))).unwrap_or_default();
+            Said::new(format!("✗ Crashed · {title} · {project}\n{why}Its work is kept. {}:\n{}", r.fix.label, line(&r.fix.command)), vec![follow])
         }
         // Why, in one line, as the terminal says it (D18).
         End::Failed | End::Unknown => match o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()) {
@@ -484,10 +489,10 @@ mod tests {
     #[test]
     fn d14_done_says_the_pr_and_follow_up() {
         let h = fake::held_session();
-        let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done, reason: None };
+        let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done, reason: None, id: None };
         let o = Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/42".into() } };
         let s = outcome(&o, &h.title, &h.project);
-        assert_eq!((s.text.as_str(), s.labels()), ("✓ Done · Fix the login test · gruntas", vec!["Open PR #42".to_string(), "Follow up".into()]));
+        assert_eq!((s.text.as_str(), s.labels()), ("✓ Done · Fix the login test · gruntas\nhttps://github.com/gruntas/gruntas/pull/42", vec!["Open PR #42".to_string(), "Follow up".into()]));
         assert_eq!(pr_link(&o).as_deref(), Some("https://github.com/gruntas/gruntas/pull/42"));
         // Only a pull request's link, by its number, as given: never cut
         // or changed.
@@ -502,7 +507,11 @@ mod tests {
         assert!(no_sign_in.text.ends_with("\ngh pr create --head gruntas/fix"), "{no_sign_in:?}");
         let stopped = outcome(&Outcome { ended: SessionEnded { end: End::Stopped, ..ended.clone() }, pr: Pr::NotDone }, &h.title, &h.project);
         assert!(stopped.text.starts_with("Stopped"));
-        for o in [o, Outcome { ended: SessionEnded { end: End::Crashed, ..ended }, pr: Pr::NotDone }] {
+        let crashed = Outcome { ended: SessionEnded { end: End::Crashed, ..ended }, pr: Pr::NotDone };
+        assert_eq!(outcome(&crashed, &h.title, &h.project).text, "✗ Crashed · Fix the login test · gruntas\nIts work is kept. Pick it up again:\ngruntas sessions attach 'Fix the login test'");
+        let why = Outcome { ended: SessionEnded { reason: Some("the harness was killed".into()), ..crashed.ended.clone() }, pr: Pr::NotDone };
+        assert!(outcome(&why, &h.title, &h.project).text.contains("\nthe harness was killed. Its work is kept"), "why, when it is known");
+        for o in [o, crashed] {
             let s = outcome(&o, &h.title, &h.project);
             assert!(!s.text.contains(SESSION) && !s.text.contains("studio") && !s.text.contains(&h.worktree), "D19: {s:?}");
         }
