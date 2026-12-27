@@ -703,6 +703,17 @@ mod tests {
         d
     }
 
+    /// The process that held `live` gone, its lock with it. Another test's
+    /// child, forked while it was held, has the lock too until it execs.
+    fn killed(live: Live) {
+        let dir = live.dir().to_path_buf();
+        drop(live);
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(&dir) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// OC07: on Linux with a user manager a task runs in a scope of its own,
     /// so the server's control group is not its; anywhere else, plainly.
     #[test]
@@ -747,7 +758,7 @@ mod tests {
         let id = |d: &Path| read(d).unwrap().id;
         assert_eq!(*lost.borrow(), [id(&never)], "the one that never began");
         // Its process killed: the lock goes with it, and nothing is said.
-        drop(held);
+        killed(held);
         look(now);
         look(now);
         assert_eq!(*lost.borrow(), [id(&never), id(&running)], "said once each");
@@ -775,13 +786,7 @@ mod tests {
         assert_eq!(answer(&dir), Some(HostAnswer::Started { session_id: "s-1".into() }));
         assert_eq!((serving(Some(&home), "s-1"), serving(Some(&home), "other")), (Some(true), None));
         assert_eq!(socket_of(Some(&home), "s-1"), Some("/run/t.sock".into()));
-        drop(live);
-        // Another test's child, forked while the lock was held, has it until
-        // it execs.
-        let until = Instant::now() + Duration::from_secs(5);
-        while alive(&dir) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        killed(live);
         assert_eq!((serving(Some(&home), "s-1"), socket_of(Some(&home), "s-1")), (Some(false), None));
         let _ = std::fs::remove_dir_all(&home);
     }
