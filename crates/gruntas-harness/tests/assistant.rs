@@ -3684,6 +3684,10 @@ mod as05b {
     }
 
     impl Fleet for Machines {
+        fn board(&self, machine: &str) -> Option<Vec<gruntas_client::status::Task>> {
+            self.dirs.iter().find(|(d, dir)| d.to_string().eq_ignore_ascii_case(machine) && dir.join(gruntas_harness::daemon::tasks::FILE).exists()).map(|(_, dir)| gruntas_harness::sync::boards::tasks(dir))
+        }
+
         fn online(&self) -> Vec<String> {
             let down = self.down.lock().unwrap();
             self.dirs.iter().filter(|(d, _)| !down.contains(d)).map(|(d, _)| d.to_string()).collect()
@@ -4084,10 +4088,14 @@ mod as05b {
     }
 
     /// OC06: the brief several screens long is one message of at most 600
-    /// characters in the chat, what needs the person first; the next day's
-    /// lists none of it again; the notebook keeps each whole.
+    /// characters in the chat, what needs the person first, a session that
+    /// has waited since the day before among it; the next day's lists none
+    /// of it again; the notebook keeps each whole.
     #[test]
     fn oc06_the_chat_gets_the_brief_in_short_and_the_notebook_keeps_it_whole() {
+        use gruntas_client::protocol::{Activity, PluginHarness, Registration};
+        use gruntas_client::status::TaskState;
+        use gruntas_harness::daemon::tasks::Tasks;
         use gruntas_harness::sync::{brief_chat, rings};
         let p = Person::new("person-1", &["laptop", "desktop"]);
         let r = MemoryRegistry::new();
@@ -4101,6 +4109,16 @@ mod as05b {
         let ask = NewDecision { key: "vat".into(), question: "Round VAT per line?".into(), options: vec!["Yes".into(), "No".into()], ..NewDecision::default() };
         Store::update(&desktop_dir, t0(), |s| s.ask(PROJECT, "billing", ask.clone(), HOLDER, t0(), || "dec-1".into()).map(|_| ())).unwrap().unwrap();
         watch.observe(&desktop_dir, &[], t0());
+        // On the desktop's board, and in no change log.
+        let mut waiting = Tasks::default();
+        let long_ago = (t0() - SignedDuration::from_hours(30)).to_string();
+        let report = gruntas_client::status::Report { state: Some(TaskState::InputRequired), phase: None, blocked_on: None, pr: None, next: None, timestamp: long_ago.clone() };
+        waiting.apply(&Activity::Register(Registration { session_id: "waits".into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: Some("https://github.com/acme/site".into()), transcript_path: None, attendance: None }), &long_ago);
+        waiting.apply(&Activity::Report { session_id: "waits".into(), summary: "Needs the key".into(), report }, &long_ago);
+        let mut said = waiting.get("waits").unwrap().clone();
+        said.status.message = Some(gruntas_client::status::Message::text("report-1", "Needs the key"));
+        waiting.take_reported(&said);
+        waiting.save(&desktop_dir).unwrap();
         let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
         let whole = "A long story of the night. ".repeat(200).trim().to_string();
         let script = ScriptedRun::new().saying(&whole);
@@ -4121,7 +4139,7 @@ mod as05b {
         }
         let sent = chat.0.lock().unwrap().clone();
         let more = brief_chat::MORE;
-        assert_eq!(sent, [format!("**Needs you**\n- app: Round VAT per line?\n{more}"), format!("**Nothing new needs you.**\n1 thing listed before still waits.\n{more}")]);
+        assert_eq!(sent, [format!("**Needs you**\n- app: Round VAT per line?\n- site: Needs the key\n{more}"), format!("**Nothing new needs you.**\n2 things listed before still wait.\n{more}")]);
         assert!(sent.iter().all(|t| t.chars().count() <= brief_chat::MOST));
         let briefs = daemon.keeper().notebook().unwrap().record.briefs.clone();
         assert_eq!(briefs.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), [whole.as_str(); 2]);

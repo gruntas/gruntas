@@ -1720,6 +1720,9 @@ mod cs07 {
         let look = |daemon: &mut Designated, now: Timestamp| {
             let fleet = FromStore::new(&asked, status_store::Reader { api: &p.alpha.a.api, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, cache: Some(&cache) }, Some(on_alpha.clone()));
             let w = World { me: alpha_id, person: &person_id, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, signing: &p.alpha.signing, store: &records, fleet: &fleet, dir: &alpha_dir, adapter: &adapter };
+            // bravo's sessions are its board's, read from the store.
+            let on_bravo = gruntas_harness::sync::designated::Fleet::board(&fleet, &bravo_id.to_string()).unwrap();
+            assert!(on_bravo.iter().any(|t| t.id == HOLDER), "{on_bravo:?}");
             daemon.look(&w, now)
         };
         let mut ran = look(&mut daemon, t0);
