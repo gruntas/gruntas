@@ -2450,6 +2450,61 @@ mod u06 {
         new_and_edit(&bot.drain(), &line);
     }
 
+    /// OC02: work that ends before the line that began it is said leaves no
+    /// line saying it runs, whichever way it was begun: a sentence, a start
+    /// that waited and has its own id since, the start's yes, or a reply.
+    #[test]
+    fn oc02_an_end_before_its_line_leaves_no_live_button() {
+        for (name, begun) in [("sentence", fake::started()), ("queued", fake::queued()), ("yes", fake::started()), ("reply", fake::sent())] {
+            let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir(&format!("oc02-early-{name}")));
+            let line = match name {
+                "yes" => Some(fake::confirm()),
+                "reply" => Some(fake::started()),
+                _ => None,
+            };
+            let line = line.map(|first| {
+                chat_route::take(&d, "fix the login test in gruntas", 10, &|_| first.clone(), now()).unwrap();
+                desk(&d).pass(&bot, &m, now());
+                shown(one(&bot.drain())).0
+            });
+            // It fails at once: its end is told before the action answers.
+            let direct = |_: Request| {
+                let (mut o, mut held) = (ending(1, End::Failed), chat_held());
+                o.ended.id = Some("n-after-the-message".into());
+                if name == "queued" {
+                    (o.ended.session, held.session) = (fake::OTHER.into(), fake::OTHER.into());
+                }
+                chat_route::outcome(&d, &o, &held, now()).unwrap();
+                begun.clone()
+            };
+            match (name, &line) {
+                ("yes", Some(line)) => drop(bot.press(1, line, "dir:start")),
+                ("reply", Some(line)) => drop(bot.reply(1, 12, line, "use cents")),
+                _ => assert!(!chat_route::take(&d, "fix the login test in gruntas", 10, &direct, now()).unwrap()),
+            }
+            for u in bot.held.lock().unwrap().drain(..) {
+                assert!(chat_route::press(&d, &u, &direct, true, now()));
+            }
+            desk(&d).pass(&bot, &m, now());
+            let sent = bot.drain();
+            let last = sent.last().unwrap();
+            assert_eq!((shown(last).1.as_str(), labels(last)), ("✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens", vec![]), "{name}: {sent:?}");
+        }
+
+        // An earlier turn's end, only told late, is not the end of the
+        // message it came before.
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("oc02-late"));
+        let mut o = ending(1, End::Done);
+        o.ended.id = Some("a-before-the-message".into());
+        let direct = |_: Request| {
+            chat_route::outcome(&d, &o, &chat_held(), now()).unwrap();
+            fake::sent()
+        };
+        chat_route::take(&d, "use cents in the login one", 10, &direct, now()).unwrap();
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(labels(bot.drain().last().unwrap()), ["Not that one"]);
+    }
+
     /// OC02: a session the person stopped sends no new message: its line is
     /// edited, a session with no line here says nothing (`stop --all`), and
     /// one stopped after it was done keeps to its line too.
