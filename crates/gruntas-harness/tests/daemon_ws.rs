@@ -9,6 +9,8 @@
 
 #[path = "common/fake.rs"]
 mod fake;
+#[path = "common/held.rs"]
+mod held;
 #[path = "common/scratch.rs"]
 mod scratch;
 
@@ -1471,6 +1473,80 @@ fn r_lag_9_a_second_sigterm_exits_at_once() {
     daemon.join().unwrap().unwrap();
     assert!(again.elapsed() < Duration::from_secs(2), "a second signal exits at once, not in {:?}", again.elapsed());
     drop(a);
+}
+
+/// The first turn of a session in the repo, over: its id.
+fn begun(home: &Home) -> String {
+    rt().block_on(async { home.client().await.execute(home.prompt("start", PermissionMode::Default), tokio::sync::mpsc::channel(1024).0).await.unwrap().unwrap().session_id })
+}
+
+/// OC02: SIGTERM in the middle of a held session's turn. Its end says that
+/// gruntas stopped, not that the session failed by itself, and the session
+/// is written idle: once the daemon is back, over the store opened again,
+/// it takes a message, which runs.
+#[test]
+fn oc02_a_turn_the_daemons_stop_ended_leaves_its_session_taking_messages() {
+    use gruntas_client::direction::hooks::HeldSessions;
+    use gruntas_client::direction::{End, Harness, SessionState};
+    use gruntas_harness::sync::held_store::{self, HeldStore};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let interrupted = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"{{SESSION}}"}"#;
+    let ok = fake::answer("ok");
+    // `carry on` first: that message also says again what the interrupted
+    // turn was asked.
+    let home = Home::new("held-sigterm", Some(&format!("@when carry on\n{ok}\n---\n@when start\n{ok}\n---\n@when go on\n@await-interrupt\n{interrupted}\n")));
+    let (kept, sessions) = (home.root.join("held"), log::sessions_dir(&home.env()).unwrap());
+    std::fs::create_dir_all(&kept).unwrap();
+    let daemon = home.serve(ws::HEARTBEAT, Caps::default());
+    let session = begun(&home);
+    let store = HeldStore::open(&kept);
+    store.put(held::idle(&session, Harness::Claude, &home.repo()));
+    let running = held::Held::new(Arc::new(store), home.socket(), sessions.clone());
+    running.send(&session, "go on");
+    assert!(std::process::Command::new("kill").args(["-TERM", &std::process::id().to_string()]).status().unwrap().success());
+    assert_eq!(running.told(1), [(End::Failed, Some("gruntas stopped before it finished".to_string()))]);
+    daemon.join().unwrap().unwrap();
+    assert_eq!(held_store::read(&kept).unwrap()[0].state, SessionState::Idle, "as it is on disk, before a restart reads it");
+
+    let daemon = home.serve(ws::HEARTBEAT, Caps::default());
+    let again = held::Held::new(Arc::new(HeldStore::open(&kept)), home.socket(), sessions);
+    again.send(&session, "carry on");
+    assert_eq!(again.told(1), [(End::Done, None)]);
+    assert_eq!(again.store.get(&session).unwrap().state, SessionState::Idle);
+    daemon.join().unwrap().unwrap();
+}
+
+/// OC02: an interrupt refused because the turn is still starting stopped
+/// nothing: when that turn then fails by itself, its end is a failure, with
+/// why, never the person's stop.
+#[test]
+fn oc02_a_refused_interrupt_does_not_hide_the_turns_failure() {
+    use gruntas_client::direction::fake::FakeHeld;
+    use gruntas_client::direction::{End, Harness};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let error = r#"{"type":"result","subtype":"success","is_error":true,"result":"the model is overloaded","session_id":"{{SESSION}}"}"#;
+    let home = Home::new("held-refused", Some(&format!("@when start\n{}\n---\n@when go on\n{error}\n", fake::answer("ok"))));
+    // A directory whose configuration takes a second to read.
+    let slow = home.root.join("slow");
+    std::fs::create_dir_all(slow.join(".git")).unwrap();
+    let daemon = home.serve(ws::HEARTBEAT, Caps::default());
+    let session = begun(&home);
+    let store = Arc::new(FakeHeld::with(vec![held::idle(&session, Harness::Claude, &slow)]));
+    let held = held::Held::new(store, home.socket(), log::sessions_dir(&home.env()).unwrap());
+    let read = home.begun.load(Ordering::SeqCst);
+    std::thread::scope(|s| {
+        s.spawn(|| held.send(&session, "go on"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while home.begun.load(Ordering::SeqCst) == read {
+            assert!(Instant::now() < deadline, "the turn never began to start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let refused = rt().block_on(async { home.client().await.execute(Command::Interrupt { session_id: session.clone(), origin: None }, tokio::sync::mpsc::channel(16).0).await.unwrap_err() });
+        assert_eq!(refused.code, "no_running_turn");
+    });
+    let told = held.told(1);
+    assert!(matches!(&told[..], [(End::Failed, Some(why))] if why.contains("the model is overloaded")), "{told:?}");
+    daemon.join().unwrap().unwrap();
 }
 
 /// R-MCP-21: a daemon-hosted session's servers are asked and restarted over
