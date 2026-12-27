@@ -1155,7 +1155,7 @@ pub fn run_detached(c: &Config, o: &Options, dir: &Path, work: crate::detached::
     match work {
         crate::detached::Work::Run { host, task } => run_task(c, o, &host, dir, task, tell),
         crate::detached::Work::Exec { host, task } => exec_task(c, o, &host, task, tell),
-        crate::detached::Work::Local(_) => tell(HostAnswer::refused("bad_command", "a task of this machine's own is not run as another's")),
+        crate::detached::Work::Local(_) | crate::detached::Work::Backlog { .. } => tell(HostAnswer::refused("bad_command", "a task of this machine's own is not run as another's")),
     }
 }
 
@@ -1271,6 +1271,100 @@ fn run_task(c: &Config, o: &Options, host: &str, dir: &Path, task: RunTask, tell
         ran.store(false, std::sync::atomic::Ordering::SeqCst);
     }
     drop((fresh, held, slot, awake, booked));
+}
+
+/// Where a killed task's child works, and what it was held to (OC08).
+pub struct Stopped {
+    pub session: String,
+    pub cwd: std::path::PathBuf,
+    pub task: TaskRun,
+}
+
+impl Stopped {
+    /// The child `session` as its log in `sessions` and its task's record
+    /// have it; why it cannot go on, when its worktree is gone.
+    pub fn read(sessions: &Path, session: &str) -> Result<Stopped, String> {
+        let task = read_task(sessions, session).ok_or("the record of its worktree is gone")?;
+        let events = crate::log::read_events(&sessions.join(session).join(crate::log::EVENTS_FILE)).map_err(|e| format!("its log does not read: {}", e.message()))?;
+        let cwd = events.iter().find_map(|e| match &e.body {
+            LogBody::SessionStarted { cwd, .. } => Some(std::path::PathBuf::from(cwd)),
+            _ => None,
+        });
+        let cwd = cwd.filter(|d| d.is_dir()).ok_or_else(|| format!("its worktree {} is gone", task.worktree))?;
+        Ok(Stopped { session: session.into(), cwd, task })
+    }
+
+    /// Its worktree, held for as long as the guard lives.
+    pub fn hold(&self) -> Result<(crate::worktree::Worktree, crate::worktree::manage::Held), String> {
+        let root = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env).ok_or("gruntas found no home directory for its worktrees")?;
+        let w = crate::worktree::manage::find(&root, &self.task.worktree).ok().and_then(|l| l.worktree()).ok_or_else(|| format!("its worktree {} is gone", self.task.worktree))?;
+        let held = crate::worktree::manage::hold_again(&w).map_err(|e| e.to_string())?.ok_or("another process works in its worktree")?;
+        Ok((w, held))
+    }
+}
+
+/// How long the lease a killed bridge left is waited out: it lapses by
+/// itself, and only then does the child's next bridge get it.
+const LAPSE_WAIT: Duration = Duration::from_secs(2 * super::host::LEASE_TTL);
+
+/// Waits until nobody holds `session`'s lease.
+fn lapsed(api: &gruntas_api::Client, session: &str) {
+    let until = Instant::now() + LAPSE_WAIT;
+    while api.show_sync_session(session).map_or(true, |s| s.lease.is_some()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// A `run` whose process was killed, gone on with in this one (OC08): the
+/// child's session given `prompt` as its next turn, in its own worktree, in
+/// the mode and under the budget it had, holding an agent slot as before.
+/// The machine that sent the task follows the same session, so its result
+/// lands there as if nothing had happened. Its memory is the caller's to
+/// have booked. `Err`: it could not go on.
+pub fn resume_run(c: &Config, o: &Options, stopped: &Stopped, task: RunTask, prompt: String) -> Result<(), String> {
+    let commands = (c.policy)()?.commands;
+    let (registry, _) = (o.instances)();
+    let agents = registry.agents.as_ref().ok_or("this machine has no agent slots to run a task in")?;
+    let (worktree, held) = stopped.hold()?;
+    let slot = loop {
+        match agents.try_take()? {
+            Some(s) => break s,
+            None => std::thread::sleep(crate::slots::RETRY),
+        }
+    };
+    let _awake = o.awake.then(|| crate::awake::Awake::system().hold());
+    let a = (o.keys)(false).map_err(|e| e.message)?;
+    lapsed(&a.api, &stopped.session);
+    let host_mode = (o.mode_for)(&worktree.main).map_err(|(_, message)| message)?;
+    let mode = host_command::task_mode(host_mode, task.permission_mode, task.commands, commands);
+    // It was answered for already: no answer is waited for now.
+    let task = RunTask { not_after_ms: i64::MAX, ..task };
+    let child = Child { cwd: stopped.cwd.clone(), worktree: stopped.task.worktree.clone(), snapshot: stopped.task.snapshot.clone(), model: task.model.clone(), mode, prompt, session: Some(stopped.session.clone()) };
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let why = std::cell::RefCell::new(None);
+    let tell = |a: HostAnswer| {
+        if let HostAnswer::Refused { message, .. } = a {
+            why.borrow_mut().get_or_insert(message);
+        }
+    };
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let kept = rt.block_on(follow(c, &a, &task, &child, &ran, Some(slot.path()), &tell));
+    drop((held, slot));
+    if kept { Ok(()) } else { Err(why.into_inner().unwrap_or_else(|| "its agent did not start again".into())) }
+}
+
+/// A `run` whose process was killed, and which went on and ended on another
+/// machine for want of room here (OC08): its outcome, landed in the child's
+/// worktree, logged in the child's session as its own turn's, for the
+/// machine that sent the task to read. The worktree goes once it is.
+pub fn finish_away(c: &Config, o: &Options, stopped: &Stopped, done: &super::placement::Outcome) -> Result<(), String> {
+    let (worktree, held) = stopped.hold()?;
+    let a = (o.keys)(false).map_err(|e| e.message)?;
+    lapsed(&a.api, &stopped.session);
+    super::exec::Log::again(&a, &c.sessions, &stopped.session)?.finish_task(&stopped.task, done)?;
+    drop(held);
+    let _ = crate::worktree::discard(&worktree);
+    Ok(())
 }
 
 /// An `exec` (FL25, `super::exec`): admitted as a `run` is, but holding no
@@ -1595,7 +1689,9 @@ async fn follow(c: &Config, a: &Announcer, task: &RunTask, child: &Child, ran: &
     tokio::pin!(run);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _watch = Watch(stop.clone());
-    let mut f = Following { c, a, task, child, slot, session: None, denied: Vec::new(), lease: None, told: false, stopping: None, stop };
+    // What it was refused before it was killed is still refused (OC08).
+    let denied = child.session.as_deref().and_then(|s| read_task(&c.sessions, s)).map(|t| t.denied).unwrap_or_default();
+    let mut f = Following { c, a, task, child, slot, session: None, denied, lease: None, told: false, stopping: None, stop };
     let (mut ended, mut closed, mut failed) = (false, false, None);
     loop {
         let tick = tokio::time::sleep(LEASE_EVERY);

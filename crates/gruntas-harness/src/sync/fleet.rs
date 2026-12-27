@@ -6,7 +6,7 @@
 
 use super::announce::{self, Announcer};
 use super::handoff::{self, Bundle};
-use super::placement::{Fleet, JobStore, LocalRun, NotRun, TaskSpec, Watched};
+use super::placement::{Fleet, JobAt, JobStore, LocalRun, NotRun, TaskSpec, Watched};
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
 use gruntas_client::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask};
@@ -80,6 +80,9 @@ pub struct Registry {
     home: Option<PathBuf>,
     /// The keys of each child session read, opened once.
     keys: Mutex<HashMap<String, SessionKeys>>,
+    /// This machine takes none of what is placed: it is what the task has no
+    /// room on (OC08).
+    away: bool,
 }
 
 impl Registry {
@@ -101,7 +104,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default(), away: false }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -133,6 +136,13 @@ impl Registry {
     /// it, none is refused for them.
     pub fn with_runs_commands(mut self, runs: RunsCommands) -> Registry {
         self.runs_commands = Some(runs);
+        self
+    }
+
+    /// Every machine of the person's but this one: for a task that cannot go
+    /// on here (OC08).
+    pub fn away(mut self) -> Registry {
+        self.away = true;
         self
     }
 
@@ -225,6 +235,30 @@ impl Registry {
 }
 
 impl Fleet for Registry {
+    fn started(&self, id: &str, at: &JobAt, job: &Bundle) {
+        if let Some(home) = &self.home {
+            crate::handles::placed(home, id, at, job);
+        }
+    }
+
+    fn started_before(&self, id: &str) -> Option<(JobAt, Bundle)> {
+        crate::handles::placed_at(self.home.as_deref()?, id)
+    }
+
+    fn let_go(&self, id: &str) {
+        if let Some(home) = &self.home {
+            crate::handles::unplaced(home, id);
+        }
+    }
+
+    fn runs_here(&self, id: &str) -> bool {
+        use crate::detached::{self, Kind};
+        let kept = || detached::read(&detached::dir(self.home.as_deref()?, id)?);
+        // A backlog task's runner is that once its agent began in it and was
+        // killed: it goes on there, or finds another machine itself (OC08).
+        kept().is_some_and(|r| r.kind == Kind::Local || r.kind == Kind::Backlog && r.back.is_some() && r.session.is_some())
+    }
+
     fn device(&self) -> String {
         self.me()
     }
@@ -241,7 +275,7 @@ impl Fleet for Registry {
         let capacity = Some(announce::capacity(&self.builds, &self.agents, daemon.as_deref().and_then(Path::parent))).map(|c| if attended { crate::keyboard::reserved(c) } else { c });
         // What a task can book here now (FL17), as the daemon announces it.
         let bookable_memory = self.home.as_deref().map(|h| crate::sizes::booked(h, &crate::daemon::registry::alive)).zip(capacity).map(|(booked, c)| c.free_memory.saturating_sub(booked));
-        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
+        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: !self.away, state: if self.away { "no_room".into() } else { "ready".into() }, fix: self.away.then(|| "it has no room for the task".into()), models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
         let announcement = Announcement {
             device: self.me(),
             name,
@@ -380,7 +414,9 @@ impl Fleet for Registry {
     /// A teammate's machine hosts the task it admits, as the teammate's
     /// session (CL04b): unpinned placement sends to one too.
     fn sends_to_teammates(&self) -> bool {
-        true
+        // Never what a task had come to, which it carries as it moves on
+        // (OC08): that stays on the person's own.
+        !self.away
     }
 
     fn send_teammate_run(&self, to: &super::placement::Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {

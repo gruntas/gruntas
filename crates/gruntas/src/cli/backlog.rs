@@ -291,6 +291,30 @@ pub(crate) fn find(ctx: &mut Ctx, id: &str) -> Option<BacklogTask> {
     standing(&p, &b).ok()?.into_iter().find(|e| e.task.task == id).map(|e| e.task)
 }
 
+/// How those of the backlog tasks `ids`, queued from here, ended, that have
+/// (OC08, `gruntas_harness::handles`): as the backlog has them, since one
+/// whose machine is only offline (`standing`) has not. None when the backlog
+/// is not read.
+pub(super) fn ends(ids: &[String]) -> Vec<(String, gruntas_harness::handles::End)> {
+    let all = here(|ctx| {
+        let p = parts(ctx).ok()?;
+        opened(&p).ok()?.all().ok()
+    });
+    all.unwrap_or_default().iter().map(|e| &e.task).filter(|t| ids.contains(&t.task) && t.state.ended()).map(|t| (t.task.clone(), end_of(t))).collect()
+}
+
+/// How the ended backlog task `t` ended, as its session is told.
+fn end_of(t: &BacklogTask) -> gruntas_harness::handles::End {
+    let status = match &t.state {
+        TaskState::Failed { reason, lost: false, .. } if reason.starts_with(NOT_DONE) => "unfinished",
+        s => s.word(),
+    };
+    gruntas_harness::handles::End::new(status, told(t), row(t, false))
+}
+
+/// How a task that ended with its work not done begins to say so.
+const NOT_DONE: &str = "it ended, and is not done: ";
+
 /// Every backlog task, for gruntas_backlog.
 pub(crate) fn all(ctx: &mut Ctx) -> Result<Vec<BacklogTask>, Error> {
     let p = parts(ctx)?;
@@ -337,9 +361,12 @@ pub(crate) fn queue(ctx: &mut Ctx, q: Queued) -> Result<String, Error> {
     let description: String = q.prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
     let t = BacklogTask { task: task.clone(), description, prompt: q.prompt, origin, clone_url, model: q.model, needs: q.needs, commands: q.commands, mode: q.mode, priority: q.priority, queued_at_ms: now_ms(), queued_by: b.me(), asked_by: q.asked_by, job: base64::engine::general_purpose::STANDARD.encode(&job), state: TaskState::Waiting };
     let queued = b.queue(&t).map_err(changed)?;
+    // The session that queued it hears how it ends (OC08).
+    super::handles::queued(&t);
     if q.priority == Priority::Now
         && let Err(e) = start_runner(&t, &q.cwd)
     {
+        super::handles::forget(&t.task);
         // Nothing would ever run it: it does not wait for a runner that
         // never comes.
         let _ = b.remove(&queued);
@@ -370,7 +397,9 @@ fn clone_of(origin: &str) -> Option<PathBuf> {
 /// was claimed here already by the release pass (FL20), and runs on this
 /// machine and that account. This process is the task's own (OC07): its
 /// record is held for as long as it runs, and only let go with its end said
-/// in the backlog, so that an end nobody was told of reads as lost.
+/// in the backlog, so that an end nobody was told of reads as lost. Killed,
+/// it is started again once (OC08), and goes on with the task as it left it
+/// (`execute`).
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let id = args.first().ok_or_else(|| fail("missing_argument", "name the task"))?;
     let instance = args.get(1).cloned();
@@ -381,8 +410,13 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     });
     let live = live.transpose().map_err(|e| fail("backlog_unstarted", e))?;
     super::delegate::OWN_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
-    detached::yield_memory();
+    if let Some(l) = &live {
+        detached::mine(l.dir());
+        // Read by this process or not, it is what the task comes back with.
+        let _ = detached::take_work(l.dir());
+    }
     let ran = run_claimed(ctx, id, instance);
+    detached::winding_up();
     if let (Ok(()), Some(live)) = (&ran, live) {
         live.end();
     }
@@ -398,7 +432,13 @@ fn run_claimed(ctx: &mut Ctx, id: &str, instance: Option<String>) -> Result<(), 
     let b = opened(&p)?;
     let e = b.find(id).map_err(|e| fail("unknown_task", e))?;
     let me = b.me();
+    // Killed, and started again: it is this machine's already (OC08).
+    let back = detached::own().and_then(|d| detached::read(&d)).is_some_and(|r| r.back.is_some());
+    if back && matches!(&e.task.state, TaskState::Stopping { by, .. } if *by == me) {
+        return b.change(&e, |t| t.state = TaskState::Canceled { by: me.clone(), at_ms: now_ms() }).map(drop).map_err(changed);
+    }
     let e = match &instance {
+        None if back && matches!(&e.task.state, TaskState::Running { by, .. } if *by == me) => e,
         Some(_) if matches!(&e.task.state, TaskState::Running { by, .. } if *by == me) => e,
         Some(_) => {
             let _ = writeln!(ctx.io.stdout, "Backlog task {id} is not claimed by this machine.");
@@ -415,7 +455,7 @@ fn run_claimed(ctx: &mut Ctx, id: &str, instance: Option<String>) -> Result<(), 
     };
     let end = match execute(&b, &e, instance.as_deref()) {
         Ok(Ran::Done { summary, branch, worktree, account }) => TaskState::Done { by: me.clone(), at_ms: now_ms(), summary, branch, worktree, account },
-        Ok(Ran::Unfinished { why, summary, branch, worktree }) => TaskState::Failed { by: me.clone(), at_ms: now_ms(), reason: format!("it ended, and is not done: {why}\n\n{}", summary.trim()), lost: false, branch, worktree },
+        Ok(Ran::Unfinished { why, summary, branch, worktree }) => TaskState::Failed { by: me.clone(), at_ms: now_ms(), reason: format!("{NOT_DONE}{why}\n\n{}", summary.trim()), lost: false, branch, worktree },
         Ok(Ran::Canceled) => TaskState::Canceled { by: me.clone(), at_ms: now_ms() },
         Err(reason) => TaskState::failed(&me, now_ms(), reason),
     };
@@ -447,7 +487,9 @@ enum Ran {
 
 /// Runs `e`'s job through placement, in a worktree of this machine's clone
 /// at the job's state, which its result lands in and is committed to as
-/// `gruntas/backlog/<id>`.
+/// `gruntas/backlog/<id>`. One that was killed (OC08) lands in the worktree
+/// it had, and takes up what it had placed: the child on another machine, or
+/// its own agent's session here (`comeback`).
 fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, String> {
     let t = &e.task;
     let repo = clone_of(&t.origin).ok_or_else(|| format!("this machine has no trusted clone of {}", t.origin))?;
@@ -455,9 +497,21 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
     let bundle = handoff::Bundle::decode(&bytes, &t.task)?;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let root = gruntas_api::home::worktrees_root(&env).ok_or("gruntas found no home directory for its worktrees")?;
-    let landing = handoff::apply(&bundle, &repo, &root)?;
+    let own = detached::own();
+    let had = own.as_deref().and_then(detached::read).and_then(|r| r.landing).filter(|l| l.cwd.is_dir());
+    let (landing, _held) = match had {
+        Some(l) => (l, None),
+        None => {
+            let handoff::Applied { worktree, held, cwd } = handoff::apply(&bundle, &repo, &root)?;
+            let l = detached::Landing { worktree: worktree.path, cwd };
+            if let Some(d) = &own {
+                let _ = detached::update(d, |r| r.landing = Some(l.clone()));
+            }
+            (l, Some(held))
+        }
+    };
     // Held to the clone's own settings, in the same directory of it.
-    let top = landing.worktree.path.canonicalize().unwrap_or_else(|_| landing.worktree.path.clone());
+    let top = landing.worktree.canonicalize().unwrap_or_else(|_| landing.worktree.clone());
     let there = landing.cwd.strip_prefix(&top).map_or(repo.clone(), |sub| repo.join(sub));
     let _ = super::delegate::CLONE.set(there.ancestors().find(|d| d.is_dir()).unwrap_or(&repo).to_path_buf());
     // A child run here works in this process's directory: the landing.
@@ -473,7 +527,7 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
         None => (gruntas_client::host_command::ModelChoice { instance: None, model: t.model.clone() }, None),
     };
     let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, session_mode: t.mode, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle), exec: None, commands: t.commands, state: None, asked_by: None };
-    let h = placer.start(spec, Here::Worktree);
+    let h = placer.start_as(t.task.clone(), spec, Here::Worktree);
     let mut stopping = false;
     let outcome = loop {
         match placer.wait(&h, LOOK_EVERY) {
@@ -487,7 +541,7 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
             stopping = true;
         }
     };
-    let path = &landing.worktree.path;
+    let path = &landing.worktree;
     let branch = gruntas_client::store::backlog::branch(&t.task);
     let committed = commit(path, &branch, &t.description)?;
     if let Some(why) = outcome.unfinished {

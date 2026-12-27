@@ -138,6 +138,12 @@
 //! done; what it did change still lands. One refused some of what it tried
 //! is `done, with refusals`, which are listed.
 //!
+//! **Taken up again** (OC08). Where a started child runs, and the job it was
+//! sent, are kept as it starts (`Fleet::started`). A `Placer` handed a task
+//! by an id it was started under before (`start_as`: the one that followed
+//! it went with its process) follows that child, or the process it has on
+//! this machine, and lands its result, rather than placing it again.
+//!
 //! gruntas's own agent places its subagents with the `Placer`, and gruntas-mcp
 //! its `gruntas_delegate` tasks (`Here::Worktree`).
 
@@ -145,6 +151,7 @@ use super::announce::Announcer;
 use gruntas_client::host_command::{key_shaped, slug_shaped, ExecTask, HostAnswer, JobRef, ModelChoice, RunTask};
 use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity, NotAccepting};
 use gruntas_client::protocol::{BudgetLimits, Item, LimitState, LogBody, LogEvent, ModelRef, PermissionMode, TurnStatus, Usage};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -206,7 +213,7 @@ pub const ROOMIER_BY: f64 = 0.25;
 /// Where a call asks its task to run (R-ALLOC-10). No pin is the default
 /// rule: here, unless here is busy or another machine is clearly roomier
 /// (the server's D5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostPin {
     /// That machine, by its name on the device list.
     Machine(String),
@@ -267,14 +274,15 @@ impl HostPin {
 
 /// A session whose lease this supervisor holds, which a job's transport is
 /// stored under (`gruntas_api` `put_transport` takes the holder's token).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobStore {
     pub session: String,
     pub lease_token: String,
 }
 
 /// A task to place: what both callers hand `Placer::start`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskSpec {
     /// A few words, shown to the person.
     pub description: String,
@@ -333,7 +341,7 @@ pub struct TaskSpec {
 }
 
 /// What a command placed as a task (FL25) brings back besides its answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exec {
     /// Globs of the files it writes that are copied into the caller's
     /// working tree, relative to its working directory.
@@ -1608,6 +1616,25 @@ pub struct Handle {
     pub cwd: PathBuf,
 }
 
+/// Where a started child runs, kept for whoever follows it next (OC08):
+/// what `Progress` and `Outcome` say of it, and the session its job was
+/// packed under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobAt {
+    pub machine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_name: Option<String>,
+    pub device: String,
+    pub child: String,
+    pub why: String,
+    pub account: String,
+    /// The teammate whose machine it is, and the cluster it was placed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<(String, String)>,
+    pub job_session: String,
+}
+
 /// Where a task is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
@@ -1800,6 +1827,20 @@ pub struct Watched<'a> {
 /// registry and the other machines. `fleet::Registry` is the real one;
 /// the tests' is a fake. All of it blocks.
 pub trait Fleet: Send + Sync {
+    /// The task `id` has a child, at `at`, sent `job`: kept for whoever
+    /// follows it next (OC08).
+    fn started(&self, _id: &str, _at: &JobAt, _job: &super::handoff::Bundle) {}
+    /// What `started` kept of `id`, by this process or one before it.
+    fn started_before(&self, _id: &str) -> Option<(JobAt, super::handoff::Bundle)> {
+        None
+    }
+    /// The child `started` kept of `id` is not followed any more.
+    fn let_go(&self, _id: &str) {}
+    /// Whether the task `id` has a process of its own on this machine
+    /// already (`crate::detached`), which `run_local` waits for.
+    fn runs_here(&self, _id: &str) -> bool {
+        false
+    }
     /// This device's id, in hex: the `run`'s `requestedBy`.
     fn device(&self) -> String;
     /// The model a call named, else the local subagent's default (D12).
@@ -2068,7 +2109,12 @@ impl Placer {
     /// `spec` handed over: its `Handle` at once, the placing done on a
     /// thread of its own, `here` running a pick of this machine.
     pub fn start(self: &Arc<Self>, spec: TaskSpec, here: Here) -> Handle {
-        let id = gruntas_store::new_id();
+        self.start_as(gruntas_store::new_id(), spec, here)
+    }
+
+    /// `start`, under the id `id`: a task started under it before, by a
+    /// process that went, is taken up where it is (OC08).
+    pub fn start_as(self: &Arc<Self>, id: String, spec: TaskSpec, here: Here) -> Handle {
         let task = Arc::new(Task { id: id.clone(), ..Task::default() });
         {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -2326,6 +2372,13 @@ impl Placer {
         here.placed_recently = self.recently(&here.announcement.device);
         let (here_name, here_chain) = (here.announcement.name.clone(), here.chain_name.clone());
         let here_device = here.announcement.device.clone();
+        // Started before, by a process that went (OC08).
+        if let Some((at, job)) = f.started_before(&task.id) {
+            return self.taken_up(task, &spec, &job, at).map(Some);
+        }
+        if f.runs_here(&task.id) {
+            return self.at_home(task, &spec, here_mode, &model, (&here_name, here_chain.as_deref()), "it was placed here".into());
+        }
         // FL09: a task with no machine pin waits for room rather than run on
         // a busy machine. A pin by name, or to a cluster, keeps its own
         // fallback.
@@ -2536,6 +2589,8 @@ impl Placer {
                             *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((tm.owner.clone(), team.named_cluster(spec.host.as_ref()).to_string()));
                             *task.notice.lock().unwrap_or_else(|e| e.into_inner()) = lines::counts(&name, team.limit.map(|(n, _)| n), tm.counted);
                         }
+                        let owner = task.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        f.started(&task.id, &JobAt { machine: name.clone(), chain_name: all[i].chain_name.clone(), device: to.device.clone(), child: session_id.clone(), why: why.clone(), account: chosen.instance.clone(), owner, job_session: bundle.session.clone() }, bundle);
                         task.set(State::Running { machine: name.clone(), chain_name: all[i].chain_name.clone(), child: session_id.clone(), why: why.clone() });
                         if task.is_cancelled() {
                             let _ = f.stop(&session_id);
@@ -2555,6 +2610,7 @@ impl Placer {
                         // Run again: the lost child is stopped, so a result
                         // it still logs never lands.
                         let _ = f.stop(&session_id);
+                        f.let_go(&task.id);
                         excluded.push(to.device.clone());
                         task.set(State::Waiting(format!("{name} was lost ({loss}); running it again elsewhere")));
                         lost = Some((name, loss));
@@ -2809,6 +2865,22 @@ impl Placer {
             None => (Vec::new(), None),
         };
         Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), chain_name, why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None, unfinished }))
+    }
+
+    /// The task whose child was started at `at` by a process that went
+    /// (OC08), followed to its end as that one would have: its result
+    /// landed. A machine lost now is the task's failure, not run again.
+    fn taken_up(&self, task: &Task, spec: &TaskSpec, job: &super::handoff::Bundle, at: JobAt) -> Result<Outcome, Failure> {
+        *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = at.owner.clone();
+        if at.owner.is_none() && spec.exec.is_none() {
+            *task.account.lock().unwrap_or_else(|e| e.into_inner()) = Some(at.account.clone());
+        }
+        task.set(State::Running { machine: at.machine.clone(), chain_name: at.chain_name.clone(), child: at.child.clone(), why: at.why.clone() });
+        match self.outcome(task, spec, job, &at.machine, &at.device, &at.child)? {
+            Ok(o) => Ok(Outcome { why: at.why, account: at.account, chain_name: at.chain_name, ..o }),
+            Err("asleep") => Err(Failure::Asleep { machine: at.machine }),
+            Err(_) => Err(Failure::Offline { machine: at.machine }),
+        }
     }
 
     /// Follows the child `child` on `machine` until its one turn is over,
@@ -3756,6 +3828,10 @@ mod tests {
         renews: std::sync::atomic::AtomicBool,
         /// Each job packed (OC07): its prompt and the changes it carries.
         packed: Mutex<Vec<(String, Option<crate::worktree::frozen::Frozen>)>>,
+        /// Where each task's child was started, by the task (OC08), and the
+        /// tasks with a process of their own here.
+        kept: Mutex<HashMap<String, (JobAt, super::super::handoff::Bundle)>>,
+        run_here: Mutex<Vec<String>>,
     }
 
     impl Fake {
@@ -3771,6 +3847,18 @@ mod tests {
     struct Shared(Arc<Fake>);
 
     impl Fleet for Shared {
+        fn started(&self, id: &str, at: &JobAt, job: &super::super::handoff::Bundle) {
+            self.0.kept.lock().unwrap().insert(id.into(), (at.clone(), job.clone()));
+        }
+        fn started_before(&self, id: &str) -> Option<(JobAt, super::super::handoff::Bundle)> {
+            self.0.kept.lock().unwrap().get(id).cloned()
+        }
+        fn let_go(&self, id: &str) {
+            self.0.kept.lock().unwrap().remove(id);
+        }
+        fn runs_here(&self, id: &str) -> bool {
+            self.0.run_here.lock().unwrap().iter().any(|t| t == id)
+        }
         fn device(&self) -> String {
             "here-id".into()
         }
@@ -4805,6 +4893,37 @@ mod tests {
             assert_eq!(*f.stopped.lock().unwrap(), [CHILD]);
             p.cancel(&h);
         }
+    }
+
+    /// OC08: a task whose follower went with its process is taken up by the
+    /// next one handed it under the same id: the child that runs is followed
+    /// and its result landed, or its process here waited for, and nothing is
+    /// placed again. A task started afresh under an id of its own is.
+    #[test]
+    fn oc08_a_task_started_before_is_followed_and_not_placed_again() {
+        let f = announcing(fleet(true, &["b"], &[("b", vec![started()])]));
+        let first = placer(&f);
+        let h = first.start(spec(), Here::Worktree);
+        assert!(matches!(first.placed(&h, Duration::from_secs(5)), Ok(Progress::Running { .. })));
+        let at = f.kept.lock().unwrap()[&h.id].0.clone();
+        assert_eq!((at.machine.as_str(), at.child.as_str(), at.job_session.as_str(), at.account.as_str()), ("b", CHILD, "job-session", "anthropic"));
+        // The next process's: it knows only the id and what was asked.
+        let second = placer(&f);
+        let again = second.start_as(h.id.clone(), spec(), Here::Worktree);
+        assert!(matches!(second.placed(&again, Duration::from_secs(5)), Ok(Progress::Running { machine, child, .. }) if machine == "b" && child == CHILD));
+        first.cancel(&h);
+        assert!(first.wait(&h, Duration::from_secs(5)).is_err());
+        *f.events.lock().unwrap() = completed_child();
+        let Ok(Progress::Done(out)) = second.wait(&again, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.account.as_str(), out.why.as_str()), ("b", "anthropic", at.why.as_str()));
+        assert_eq!((f.sent.lock().unwrap().len(), f.landed.lock().unwrap().len()), (1, 1), "sent once, landed once");
+
+        let f = fleet(true, &["b"], &[]);
+        f.run_here.lock().unwrap().push("t".into());
+        let f = Arc::new(Fake { local: Some((Usage::default(), None)), ..Arc::try_unwrap(f).ok().unwrap() });
+        let p = placer(&f);
+        let Ok(Progress::Done(out)) = p.wait(&p.start_as("t".into(), spec(), Here::Worktree), Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.summary.as_str(), f.sent.lock().unwrap().len()), ("ran here", 0), "busy as this machine is, its process is here");
     }
 
     /// OC07: a turn that ended without doing its work says why: by its own

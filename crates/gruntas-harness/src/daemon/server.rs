@@ -691,6 +691,9 @@ pub async fn serve(mut opts: Options, factory: Factory) -> Result<(Option<Handov
                 break;
             }
             _ = term.recv() => {
+                // A task's own daemon told to end by none of its own: the
+                // task was killed, and comes back (OC08).
+                crate::detached::go_too();
                 eprintln!("terminated: interrupting the running turns, then exiting");
                 signalled = true;
                 break;

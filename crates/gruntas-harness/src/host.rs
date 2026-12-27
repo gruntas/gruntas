@@ -2112,6 +2112,16 @@ struct Vendor {
     seen: usize,
 }
 
+/// `prompt` after what the session logged in `events` came to so far, for an
+/// agent with none of its own thread of it: a task that goes on, on another
+/// machine (OC08). As a model that takes a session over is told it
+/// (`handoff::plan`).
+pub fn retold(events: &[LogEvent], prompt: &str) -> String {
+    let Some(head) = events.last() else { return prompt.to_string() };
+    let past = replay(&crate::log::branch(events, &head.id), &Registry::default());
+    handoff::plan(&past.items, &past.turns, None, prompt, None, None).map_or_else(|| prompt.to_string(), |h| h.fresh.text)
+}
+
 /// Every instance as it is named now (`Registry::current`): a turn logged
 /// on a name since renamed is the renamed instance's.
 fn replay(branch: &[&LogEvent], registry: &Registry) -> Past {

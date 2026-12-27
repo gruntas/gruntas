@@ -116,6 +116,9 @@ pub(super) fn open(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config,
     let root = root(ctx)?;
     let agent = agent_slot(ctx, registry);
     let (mut in_use, notes) = make(ctx, &root, cwd, permissions, registry, session, None)?;
+    // A task's own process keeps where it works, to come back to (OC08).
+    #[cfg(unix)]
+    gruntas_harness::detached::works_in(session, &in_use.worktree.path);
     in_use.agent = agent;
     Ok((in_use, notes))
 }
