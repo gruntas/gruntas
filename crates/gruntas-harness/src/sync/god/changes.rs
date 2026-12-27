@@ -14,10 +14,19 @@
 //! with its list's project, key and title (`Change::list`), from what
 //! `lists.json` holds against what the log last saw of it: a decision
 //! opened, a decision answered, a list finished (completed or canceled) or
-//! failed, and a holder gone: an unfinished list's holder session the
-//! daemon has deregistered (not in `registrations.json`), with no session
-//! claiming the list for `HOLDER_GONE_AFTER`. The log's first look at the
-//! lists logs none of what is already there.
+//! failed, and a holder gone: an unfinished list's holder session alive on
+//! no machine, with no session claiming the list for `HOLDER_GONE_AFTER`.
+//! The log's first look at the lists logs none of what is already there.
+//!
+//! **Each event is one machine's.** Every machine that writes in a project
+//! holds a copy of its lists, so each would log each event. Only the machine
+//! running the list's holder logs it (`shared_lists::Standing`): the one
+//! that has the holder registered, known without a network, else the one
+//! the store says ran it last. While the store cannot say, the event is
+//! left as not seen yet, so a later look logs it: late, never lost. An event
+//! from before the list or its session came to this machine was the machine's
+//! it came from, and is not logged again. A daemon older than this logs its
+//! copies' events as its own until it is updated.
 //!
 //! And the machine's own auto-upgrade events (auto-upgrade R-AUP-18, D8),
 //! the same way, from the binary-state record beside its binaries and the
@@ -29,12 +38,13 @@
 //! long as every other change.
 
 use super::super::auto::Config;
+use super::super::shared_lists::{self, Standing};
 use crate::daemon::lists::Store;
 use crate::daemon::registry::{write_private, Registry};
 use gruntas_api::autoupgrade::release::{is_release, version_less};
 use gruntas_api::autoupgrade::state::{BinaryState, HaltKind};
 use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, ListChange, ListEvent, UpgradeChange, UpgradeEvent, MACHINE_SESSION, MAX_RECORD};
-use gruntas_client::lists::{List, ListState};
+use gruntas_client::lists::{Decision, List, ListState};
 use gruntas_client::status::{Task, TaskState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -52,6 +62,13 @@ const MOST: usize = MAX_RECORD * 3 / 4;
 /// How long an unfinished list's holder is gone, unclaimed, before it is
 /// logged (D13).
 const HOLDER_GONE_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
+/// How often the store is asked whose the lists are that this machine does
+/// not run: a list held elsewhere is asked about for as long as it is
+/// unfinished.
+const ASK_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
+/// How old an event on a list this machine never held may be and still be
+/// news here.
+const NEWS_FOR: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
 
 /// What a session was last seen as: its state and its summary.
 type Seen = (TaskState, String);
@@ -144,9 +161,55 @@ impl Log {
 pub struct Watch {
     log: Option<Log>,
     store: Option<(Stamp, Store)>,
+    whose: Whose,
+}
+
+/// Says whose each list is, given its project, key and holder session.
+type Ask = Box<dyn FnMut(&[(&str, &str, &str)]) -> Vec<Standing> + Send>;
+
+/// Who says whose a list is: the process's store, asked at most once every
+/// `ASK_EVERY`, or a test's stand-in.
+#[derive(Default)]
+struct Whose {
+    ask: Option<Ask>,
+    asked: Option<jiff::Timestamp>,
+}
+
+impl std::fmt::Debug for Whose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Whose").field("asked", &self.asked).finish_non_exhaustive()
+    }
+}
+
+impl Whose {
+    /// Whether other machines may hold copies of this one's lists.
+    fn copies(&self) -> bool {
+        self.ask.is_some() || shared_lists::shares()
+    }
+
+    fn of(&mut self, lists: &[(&str, &str, &str)], now: jiff::Timestamp) -> Vec<Standing> {
+        if lists.is_empty() {
+            return Vec::new();
+        }
+        if let Some(ask) = &mut self.ask {
+            return ask(lists);
+        }
+        if shared_lists::shares() {
+            if self.asked.is_some_and(|at| now.duration_since(at) < ASK_EVERY) {
+                return vec![Standing::Unread; lists.len()];
+            }
+            self.asked = Some(now);
+        }
+        shared_lists::standings(lists)
+    }
 }
 
 impl Watch {
+    /// A watch told whose each list is by `ask`, in place of the store.
+    pub fn asking(ask: impl FnMut(&[(&str, &str, &str)]) -> Vec<Standing> + Send + 'static) -> Watch {
+        Watch { whose: Whose { ask: Some(Box::new(ask)), asked: None }, ..Watch::default() }
+    }
+
     /// The changes logged, oldest first, as of the last look: what the
     /// daemon publishes as its change log's segments (central state D21).
     pub fn log(&self) -> &[Change] {
@@ -198,7 +261,7 @@ impl Watch {
             log.seen.retain(|id, _| tasks.iter().any(|t| t.id == *id));
         }
         if let Some(store) = store {
-            changed |= log.observe_lists(dir, store, now, &mut at);
+            changed |= log.observe_lists(dir, store, tasks, &mut self.whose, now, &mut at);
         }
         if let Some(upgrade) = upgrade {
             changed |= log.observe_upgrade(upgrade, &mut at);
@@ -240,55 +303,114 @@ fn read_lists<'a>(kept: &'a mut Option<(Stamp, Store)>, dir: &Path) -> Option<&'
 impl Log {
     /// `store`'s events since the last look logged, each at the next
     /// nanosecond from `at`; whether the log changed. The first look logs
-    /// none: what is there already happened.
-    fn observe_lists(&mut self, dir: &Path, store: &Store, now: jiff::Timestamp, at: &mut jiff::Timestamp) -> bool {
+    /// none: what is there already happened. Only this machine's (`whose`,
+    /// the module's): another's is passed over, and one not known yet is
+    /// left as it was last seen.
+    fn observe_lists(&mut self, dir: &Path, store: &Store, tasks: &[Task], whose: &mut Whose, now: jiff::Timestamp, at: &mut jiff::Timestamp) -> bool {
         let first = self.lists.is_none();
         let was = self.lists.take().unwrap_or_default();
+        let seen_as = |l: &List| was.lists.iter().find(|s| s.project == l.project && s.key == l.key);
+        // Read once, at the first list looked at; none when it doesn't read.
+        let registry = if store.lists().is_empty() { None } else { Registry::try_read(dir) };
+        let here = |session: &str| registry.as_ref().map(|r| r.get(session).is_some());
+        // Since when an unfinished list's holder is gone from this machine,
+        // and whether its going is settled; as it stood while the
+        // registrations don't read.
+        let gone = |l: &List| {
+            let kept = seen_as(l).filter(|b| b.holder == l.holder.session && !b.state.is_finished()).map(|b| (b.gone_since.clone(), b.gone_logged)).unwrap_or_default();
+            match here(&l.holder.session) {
+                _ if l.state.is_finished() => (None, false),
+                None => kept,
+                Some(true) => (None, false),
+                Some(false) => (Some(kept.0.unwrap_or_else(|| now.to_string())), kept.1),
+            }
+        };
+        let gone_due = |l: &List| {
+            let (since, logged) = gone(l);
+            here(&l.holder.session) == Some(false) && !logged && since.and_then(|s| s.parse::<jiff::Timestamp>().ok()).is_some_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER)
+        };
+        // Only a list that moves to finished: from one finished state to
+        // another is no news.
+        let ended = |l: &List| !first && l.state.is_finished() && seen_as(l).is_none_or(|b| !b.state.is_finished());
+        let opened = |d: &Decision| !first && !was.decisions.contains_key(&d.id);
+        let answered = |d: &Decision| !first && d.answer.is_some() && was.decisions.get(&d.id) != Some(&true);
+
+        // Whose each list with something to say is: this machine's when it
+        // has the holder, else as the store says.
+        let news = |l: &List| ended(l) || gone_due(l) || store.decisions().iter().any(|d| d.project == l.project && d.list == l.key && (opened(d) || answered(d)));
+        let asked: Vec<&List> = store.lists().iter().filter(|l| here(&l.holder.session) != Some(true) && news(l)).collect();
+        let told = whose.of(&asked.iter().map(|l| (l.project.as_str(), l.key.as_str(), l.holder.session.as_str())).collect::<Vec<_>>(), now);
+        let standing = |l: &List| match asked.iter().position(|a| std::ptr::eq(*a, l)) {
+            Some(i) => told.get(i).copied().unwrap_or(Standing::Unread),
+            None => Standing::Mine,
+        };
+        // Whether what happened at `when` on `l` was before the list, or the
+        // session `by` it, came here: the machine it came from says it.
+        let copies = whose.copies();
+        let hosted = |session: &str| here(session) == Some(true) || tasks.iter().any(|t| t.id == session);
+        let before = |a: &str, b: &str| a.parse::<jiff::Timestamp>().ok().zip(b.parse::<jiff::Timestamp>().ok()).is_some_and(|(a, b)| a < b);
+        let elsewhere = |l: &List, by: &str, when: &str| {
+            let came = registry.as_ref().and_then(|r| r.registered_at(by));
+            copies
+                && if here(&l.holder.session) == Some(true) {
+                    came.is_some_and(|came| before(when, came)) || (!hosted(by) && before(when, &l.holder.since))
+                } else {
+                    seen_as(l).is_none() && when.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) > NEWS_FOR)
+                }
+        };
+
         let mut seen = ListsSeen::default();
         let mut events: Vec<(String, ListChange)> = Vec::new();
         let event = |l: &List, event: ListEvent, decision: Option<&str>| ListChange { event, project: l.project.clone(), key: l.key.clone(), title: l.title.clone(), decision: decision.map(str::to_string) };
-        let list_of = |project: &str, key: &str| store.lists().iter().find(|l| l.project == project && l.key == key);
         for d in store.decisions() {
-            let answered = d.answer.is_some();
-            let before = was.decisions.get(&d.id).copied();
-            if let Some(l) = list_of(&d.project, &d.list).filter(|_| !first) {
-                if before.is_none() {
-                    events.push((d.opened_by.clone(), event(l, ListEvent::DecisionOpened, Some(&d.id))));
-                }
-                if answered && before != Some(true) {
-                    events.push((l.holder.session.clone(), event(l, ListEvent::DecisionAnswered, Some(&d.id))));
+            if let Some(l) = store.lists().iter().find(|l| l.project == d.project && l.key == d.list).filter(|_| opened(d) || answered(d)) {
+                match standing(l) {
+                    Standing::Mine => {
+                        if opened(d) && !elsewhere(l, &d.opened_by, &d.opened_at) {
+                            events.push((d.opened_by.clone(), event(l, ListEvent::DecisionOpened, Some(&d.id))));
+                        }
+                        if answered(d) && !d.answer.as_ref().is_some_and(|a| elsewhere(l, &l.holder.session, &a.at)) {
+                            events.push((l.holder.session.clone(), event(l, ListEvent::DecisionAnswered, Some(&d.id))));
+                        }
+                    }
+                    Standing::Theirs { .. } => {}
+                    Standing::Unread => {
+                        if let Some(b) = was.decisions.get(&d.id) {
+                            seen.decisions.insert(d.id.clone(), *b);
+                        }
+                        continue;
+                    }
                 }
             }
-            seen.decisions.insert(d.id.clone(), answered);
+            seen.decisions.insert(d.id.clone(), d.answer.is_some());
         }
-        // Read once, at the first unfinished list; none when it doesn't read.
-        let mut registry: Option<Option<Registry>> = None;
         for l in store.lists() {
-            let before = was.lists.iter().find(|s| s.project == l.project && s.key == l.key);
-            // Only a list that moves to finished: from one finished state
-            // to another is no news.
-            if !first && l.state.is_finished() && before.is_none_or(|b| !b.state.is_finished()) {
-                let e = if l.state == ListState::Failed { ListEvent::ListFailed } else { ListEvent::ListFinished };
-                events.push((l.holder.session.clone(), event(l, e, None)));
+            let (gone_since, gone_logged) = gone(l);
+            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since, gone_logged };
+            if ended(l) {
+                match standing(l) {
+                    Standing::Mine if !l.finished_at.as_deref().is_some_and(|f| elsewhere(l, &l.holder.session, f)) => {
+                        let e = if l.state == ListState::Failed { ListEvent::ListFailed } else { ListEvent::ListFinished };
+                        events.push((l.holder.session.clone(), event(l, e, None)));
+                    }
+                    Standing::Mine | Standing::Theirs { .. } => {}
+                    // Unfinished still, as far as the log saw.
+                    Standing::Unread => s.state = seen_as(l).map_or(ListState::Working, |b| b.state),
+                }
             }
             // A finished list's holder is never gone; one reopened is
             // judged anew.
-            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since: None, gone_logged: false };
-            if !l.state.is_finished() {
-                let kept = before.filter(|b| b.holder == l.holder.session && !b.state.is_finished()).map(|b| (b.gone_since.clone(), b.gone_logged)).unwrap_or_default();
-                match registry.get_or_insert_with(|| Registry::try_read(dir)).as_ref().map(|r| r.get(&l.holder.session).is_some()) {
-                    // Unread: judged at the next look, as it stood.
-                    None => (s.gone_since, s.gone_logged) = kept,
-                    Some(true) => {}
-                    Some(false) => {
-                        let since = kept.0.unwrap_or_else(|| now.to_string());
-                        s.gone_logged = kept.1;
-                        if !s.gone_logged && since.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) >= HOLDER_GONE_AFTER) {
-                            events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
-                            s.gone_logged = true;
-                        }
-                        s.gone_since = Some(since);
+            if gone_due(l) {
+                match standing(l) {
+                    Standing::Mine => {
+                        events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
+                        s.gone_logged = true;
                     }
+                    // Its machine says it, or did.
+                    Standing::Theirs { ended: true } => s.gone_logged = true,
+                    // Alive there, or that machine asleep, which says it
+                    // once it is back.
+                    Standing::Theirs { ended: false } | Standing::Unread => {}
                 }
             }
             seen.lists.push(s);

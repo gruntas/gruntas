@@ -131,8 +131,8 @@ impl World {
         let device = self.device(i);
         self.until(&format!("{} announced", NAMES[i]), i, || self.people.client(&self.api, TOKEN, LAPTOP).list_presences().is_ok_and(|p| p.iter().any(|p| p.online && p.device.eq_ignore_ascii_case(&device))));
         // Its rings have looked once: what is asked from now on rings.
-        let rings = self.dir(i).join(gruntas_harness::sync::rings::FILE);
-        self.until(&format!("{}'s rings look", NAMES[i]), i, || rings.exists());
+        let dir = self.dir(i);
+        self.until(&format!("{}'s rings look", NAMES[i]), i, || gruntas_harness::sync::rings::place(&dir).join(gruntas_harness::sync::rings::FILE).exists());
     }
 
     /// Machine `i`'s daemon stopped and started again.

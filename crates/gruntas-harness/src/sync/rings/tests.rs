@@ -56,6 +56,25 @@ fn task(id: &str, state: TaskState) -> Task {
     Task { id: id.into(), status: TaskStatus { state, message: None, timestamp: String::new() }, history: Vec::new(), metadata: TaskMetadata::default() }
 }
 
+/// A session at a permission prompt for `tool`, as the daemon has it.
+fn prompted(id: &str, tool: &str) -> Task {
+    let mut t = task(id, TaskState::InputRequired);
+    let g = &mut t.metadata.gruntas;
+    g.state_source = Some(gruntas_client::status::Provenance::Harness);
+    g.waiting_on = Some(gruntas_client::status::Field::harness(tool.into()));
+    g.project = Some(gruntas_client::status::Field::harness(PROJECT.into()));
+    t
+}
+
+/// A session whose agent reports it waits on the person for `words`.
+fn reported(id: &str, words: &str) -> Task {
+    let mut t = prompted(id, "");
+    t.status.message = Some(gruntas_client::status::Message::text("report-1", words));
+    let g = &mut t.metadata.gruntas;
+    (g.state_source, g.waiting_on) = (Some(gruntas_client::status::Provenance::Agent), None);
+    t
+}
+
 /// The machine's change log and rings looked at `now`, as the presence
 /// publisher does.
 fn look_at(dir: &Path, watch: &mut changes::Watch, tasks: &[Task], record: Option<&AssistantRecord>, now: Timestamp) {
@@ -195,15 +214,16 @@ fn tg06_each_event_rings_once_with_its_class_and_count_and_no_agent_text() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// R-TG-5: a session input-required for over 5 minutes rings once, however
-/// long it stays; once it left input-required, a new stall rings again.
+/// R-TG-5: a session whose permission prompt is unanswered for over 5
+/// minutes rings once, however long it stays; once it left input-required,
+/// a new stall rings again.
 #[test]
 fn tg06_a_stall_rings_once_until_the_session_leaves_input_required() {
     let dir = scratch("stall");
     let d = dir.as_path();
     let t0 = t("2026-12-02T10:00:00Z");
     let mut w = changes::Watch::default();
-    let (asking, working) = ([task(HOLDER, TaskState::InputRequired)], [task(HOLDER, TaskState::Working)]);
+    let (asking, working) = ([prompted(HOLDER, "Bash(cargo test)")], [task(HOLDER, TaskState::Working)]);
     let rang = Rang::default();
     let mut now = t0;
     let mut step = |tasks: &[Task], secs: i64| {
@@ -320,7 +340,8 @@ use gruntas_client::ring::Rang as Rang_;
 
 /// R-TG-5: a registry that is down delays rings and loses none within 24
 /// hours: each is tried again after its backoff, at most every 10 minutes,
-/// and all go once it is back; one queued over a day ago is dropped.
+/// and all go once it is back; one queued longer ago than its class is kept
+/// for is dropped.
 #[test]
 fn tg06_a_registry_down_delays_rings_and_loses_none_within_a_day() {
     let dir = scratch("down");
@@ -345,12 +366,17 @@ fn tg06_a_registry_down_delays_rings_and_loses_none_within_a_day() {
     flush(d, &rang, "laptop", &me(), plus(now, 601)).unwrap();
     assert_eq!(classes(&rang).len(), 3, "none lost within 24 hours");
 
-    ring(d, Class::ListFailed, 1, Item::List { project: PROJECT.into(), list: "late".into() }, "late", now).unwrap();
-    rang.down.set(true);
-    let _ = flush(d, &rang, "laptop", &me(), now);
-    rang.down.set(false);
-    flush(d, &rang, "laptop", &me(), now + OUTBOX_KEPT + SignedDuration::from_secs(1)).unwrap();
-    assert_eq!(classes(&rang).len(), 3, "a ring over a day old is dropped");
+    // A list's goes for as long as its nonce opens it; one about that day
+    // alone is dropped after it.
+    for (class, late) in [(Class::ListFailed, OUTBOX_KEPT), (Class::Brief, OUTBOX_KEPT), (Class::ListFailed, ring::NONCE_KEPT)] {
+        ring(d, class, 1, Item::List { project: PROJECT.into(), list: "late".into() }, &format!("late:{class:?}:{late}"), now).unwrap();
+        rang.down.set(true);
+        let _ = flush(d, &rang, "laptop", &me(), now);
+        rang.down.set(false);
+        now += late + SignedDuration::from_secs(1);
+        flush(d, &rang, "laptop", &me(), now).unwrap();
+    }
+    assert_eq!(classes(&rang).len(), 4, "the list's a day late, neither of the other two");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -620,4 +646,358 @@ fn tc03_a_card_is_short_marks_the_recommendation_and_is_shown_again_on_asking() 
     let by = Answerer { user: "u".into(), device: "d".into(), kind: OriginKind::Agent, session: None, via: None, role: None };
     lists(d, t3, |s| s.answer("dec-pay", &Choice::Option("a".into()), by, t3).map(|_| ()));
     assert!(matches!(show_answer(d, "dec-pay", plus(t3, 1)), HostAnswer::Refused { code, .. } if code == "no_decision"));
+}
+
+// ---- One message, from one machine (OC06) ----
+
+use super::super::shared_lists::Standing;
+use std::sync::{Arc, Mutex as StdMutex};
+
+/// What the store says: the list's holder's machine, and whether it says
+/// the holder ended; the machines that cannot read the store.
+#[derive(Default)]
+struct Shares {
+    host: usize,
+    ended: bool,
+    unread: Vec<usize>,
+}
+
+/// Three machines with a copy of every list, each with its own directory,
+/// change log and rings, and the chat they all send to.
+struct Fleet {
+    dirs: Vec<std::path::PathBuf>,
+    homes: Vec<std::path::PathBuf>,
+    watches: Vec<changes::Watch>,
+    boards: Vec<Vec<Task>>,
+    offline: Vec<usize>,
+    shares: Arc<StdMutex<Shares>>,
+    chats: Chats,
+}
+
+/// A registry that cannot be reached.
+struct Down;
+
+impl Ringer for Down {
+    fn ring(&self, _: &RingRequest) -> Result<(), Unsent> {
+        Err(Unsent::Later("no network".into()))
+    }
+    fn chat(&self, _: &gruntas_client::chat::ChatSend) -> Result<(), Unsent> {
+        Err(Unsent::Later("no network".into()))
+    }
+}
+
+impl Fleet {
+    /// The machines, each looked at once with nothing there, the holder
+    /// registered on machine `host`.
+    fn new(name: &str, host: usize, t0: Timestamp) -> Fleet {
+        let dirs: Vec<_> = (0..3).map(|i| scratch(&format!("oc06-{name}-{i}"))).collect();
+        let homes: Vec<_> = (0..3).map(|i| scratch(&format!("oc06-{name}-home-{i}"))).collect();
+        registered(&dirs[host], &[HOLDER]);
+        let mut f = Fleet { watches: Vec::new(), boards: vec![Vec::new(); 3], offline: Vec::new(), shares: Arc::new(StdMutex::new(Shares { host, ..Shares::default() })), chats: Chats::default(), dirs, homes };
+        f.watches = (0..3).map(|i| f.watch(i)).collect();
+        f.look(t0);
+        f
+    }
+
+    fn watch(&self, i: usize) -> changes::Watch {
+        let shares = self.shares.clone();
+        changes::Watch::asking(move |lists| {
+            let s = shares.lock().unwrap();
+            let standing = if s.unread.contains(&i) { Standing::Unread } else if s.host == i { Standing::Mine } else { Standing::Theirs { ended: s.ended } };
+            vec![standing; lists.len()]
+        })
+    }
+
+    /// `change` made to every machine's copy.
+    fn lists(&self, now: Timestamp, change: impl Fn(&mut Store) -> Result<(), gruntas_client::lists::Refusal>) {
+        self.dirs.iter().for_each(|d| lists(d, now, &change));
+    }
+
+    /// One look of every machine at `now`, and its rings sent.
+    fn look(&mut self, now: Timestamp) {
+        for i in 0..3 {
+            keep_in(&self.dirs[i], &self.homes[i]).unwrap();
+            self.watches[i].observe(&self.dirs[i], &self.boards[i], now);
+            observe(&self.dirs[i], &self.boards[i], None, &me(), false, now).unwrap();
+            let _ = if self.offline.contains(&i) { flush(&self.dirs[i], &Down, &format!("m{i}"), &me(), now) } else { flush(&self.dirs[i], &self.chats, &format!("m{i}"), &me(), now) };
+        }
+    }
+
+    /// Looks every 30 seconds for `mins` minutes from `now`, which it moves.
+    fn run(&mut self, now: &mut Timestamp, mins: i64) {
+        for _ in 0..mins * 2 {
+            *now = plus(*now, 30);
+            self.look(*now);
+        }
+    }
+
+    /// Machine `i` restarted, its runtime directory gone.
+    fn reboot(&mut self, i: usize) {
+        std::fs::remove_dir_all(&self.dirs[i]).unwrap();
+        std::fs::create_dir_all(&self.dirs[i]).unwrap();
+        self.watches[i] = self.watch(i);
+    }
+
+    /// Each message sent, as its label and its text.
+    fn sent(&self) -> Vec<(String, String)> {
+        let line = |m: &gruntas_client::chat::ChatSend| match m {
+            gruntas_client::chat::ChatSend::Message { label, text, .. } => (label.as_ref().unwrap().line(), text.clone()),
+            m => panic!("{m:?}"),
+        };
+        self.chats.0.borrow().iter().map(line).collect()
+    }
+}
+
+impl Drop for Fleet {
+    fn drop(&mut self) {
+        self.dirs.iter().chain(&self.homes).for_each(|d| _ = std::fs::remove_dir_all(d));
+    }
+}
+
+fn labels(sent: &[(String, String)]) -> Vec<&str> {
+    sent.iter().map(|(l, _)| l.as_str()).collect()
+}
+
+/// Now, as a test of when a session registered needs the real clock.
+fn clock() -> Timestamp {
+    plus(Timestamp::now(), 1)
+}
+
+/// With three machines holding copies of a list, a decision opened, a list
+/// finished and a list failed each send one message in all, from the
+/// machine running the list's session.
+#[test]
+fn oc06_an_event_on_a_list_three_machines_hold_is_said_once_by_the_one_running_it() {
+    let mut now = clock();
+    let mut f = Fleet::new("once", 2, now);
+    now = plus(now, 5);
+    let at = now;
+    for key in ["train", "broken"] {
+        f.lists(at, |s| s.put(PROJECT, key, claim(key), at).map(|_| ()));
+    }
+    f.lists(at, |s| s.ask(PROJECT, "train", ask("db", true), HOLDER, at, || "dec-1".into()).map(|_| ()));
+    f.run(&mut now, 2);
+    let at = now;
+    f.lists(at, |s| s.set_state(PROJECT, "broken", ListState::Failed, at).map(|_| ()));
+    f.run(&mut now, 2);
+    let at = now;
+    f.lists(at, |s| s.set_state(PROJECT, "train", ListState::Completed, at).map(|_| ()));
+    f.run(&mut now, 10);
+    assert_eq!(labels(&f.sent()), ["m2 · app · Decision", "m2 · app · List failed", "m2 · app · List finished"]);
+}
+
+/// The machine running the list cannot send: the message is late, past a
+/// day and across a restart that empties its runtime directory, and goes
+/// once; no other machine says it meanwhile. While a machine whose list it
+/// was cannot read whose it is, the event waits too.
+#[test]
+fn oc06_a_machine_that_cannot_send_says_it_late_and_once() {
+    let mut now = clock();
+    let mut f = Fleet::new("late", 0, now);
+    f.offline = vec![0];
+    now = plus(now, 5);
+    let at = now;
+    f.lists(at, |s| s.put(PROJECT, "train", claim("Train"), at).map(|_| ()));
+    f.lists(at, |s| s.ask(PROJECT, "train", ask("db", true), HOLDER, at, || "dec-1".into()).map(|_| ()));
+    f.run(&mut now, 5);
+    assert!(f.sent().is_empty(), "late, and no other machine's to say");
+    let copy = std::fs::read(f.dirs[0].join(crate::daemon::lists::FILE)).unwrap();
+    f.reboot(0);
+    now = plus(now, 3 * 24 * 3600);
+    f.look(now);
+    std::fs::write(f.dirs[0].join(crate::daemon::lists::FILE), copy).unwrap();
+    f.look(plus(now, 1));
+    f.offline.clear();
+    now = plus(now, 3600);
+    f.run(&mut now, 30);
+    // Three days on, the list's agent is gone with the restart as well.
+    assert_eq!(labels(&f.sent()), ["m0 · app · Decision", "m0 · app · Agent stopped"]);
+
+    // Its session ended as the list did, and the store is not reached.
+    let mut now = clock();
+    let mut f = Fleet::new("unread", 1, now);
+    now = plus(now, 5);
+    let at = now;
+    f.lists(at, |s| s.put(PROJECT, "train", claim("Train"), at).map(|_| ()));
+    f.look(now);
+    f.shares.lock().unwrap().unread = vec![0, 1, 2];
+    registered(&f.dirs[1], &[]);
+    let at = plus(now, 1);
+    f.lists(at, |s| s.set_state(PROJECT, "train", ListState::Completed, at).map(|_| ()));
+    f.run(&mut now, 60);
+    assert!(f.sent().is_empty());
+    f.shares.lock().unwrap().unread.clear();
+    f.run(&mut now, 60);
+    assert_eq!(labels(&f.sent()), ["m1 · app · List finished"]);
+}
+
+/// A list's session alive on one machine is gone on none; once it ended
+/// there, one message in all says so in plain words: the work's title, that
+/// its agent stopped, and how many tasks are left. Its machine forgetting
+/// the session later makes no other machine say it again.
+#[test]
+fn oc06_an_agent_that_stopped_is_said_once_and_never_while_it_is_alive_somewhere() {
+    use gruntas_client::lists::{ListTaskState, NewTask};
+    let mut now = clock();
+    let mut f = Fleet::new("gone", 2, now);
+    now = plus(now, 5);
+    let at = now;
+    let tasks = |n: usize| (0..n).map(|i| NewTask { id: format!("t{i}"), title: format!("t{i}"), ..NewTask::default() }).collect::<Vec<_>>();
+    f.lists(at, |s| s.put(PROJECT, "train", Claim { tasks: tasks(5), ..claim("Move the chat") }, at).map(|_| ()));
+    for (id, state) in [("t0", ListTaskState::Done), ("t1", ListTaskState::Done), ("t2", ListTaskState::Dropped)] {
+        f.lists(at, |s| s.set_task(PROJECT, "train", id, crate::daemon::lists::TaskUpdate { state: Some(state), ..Default::default() }, at).map(|_| ()));
+    }
+    f.run(&mut now, 60);
+    assert!(f.sent().is_empty(), "alive on m2: {:?}", f.sent());
+    registered(&f.dirs[2], &[]);
+    f.shares.lock().unwrap().ended = true;
+    f.run(&mut now, 60);
+    let said = ("m2 · app · Agent stopped".to_string(), "**Move the chat**\nIts agent stopped. 2 of 5 tasks are left.".to_string());
+    assert_eq!(f.sent(), std::slice::from_ref(&said));
+    // The store now names another machine, the list's last writer.
+    f.shares.lock().unwrap().host = 0;
+    f.run(&mut now, 60);
+    assert_eq!(f.sent(), [said]);
+}
+
+/// A decision its session opened before it moved here was said by the
+/// machine it came from.
+#[test]
+fn oc06_a_session_moved_to_another_machine_brings_no_message_twice() {
+    let start = plus(Timestamp::now(), -600);
+    let mut f = Fleet::new("moved", 0, start);
+    // Registered on m0 before the decision, by the real clock's word.
+    let early = std::fs::read_to_string(f.dirs[0].join(crate::daemon::registry::FILE)).unwrap();
+    let mut early: serde_json::Value = serde_json::from_str(&early).unwrap();
+    let field = if early.get("registered_at").is_some() { "registered_at" } else { "registeredAt" };
+    early[field][HOLDER] = plus(start, -60).to_string().into();
+    std::fs::write(f.dirs[0].join(crate::daemon::registry::FILE), early.to_string()).unwrap();
+    let mut now = plus(start, 5);
+    let at = now;
+    let open = |s: &mut Store| {
+        s.put(PROJECT, "train", claim("Train"), at)?;
+        s.ask(PROJECT, "train", ask("db", true), HOLDER, at, || "dec-1".into()).map(|_| ())
+    };
+    lists(&f.dirs[0], at, open);
+    f.run(&mut now, 2);
+    assert_eq!(labels(&f.sent()), ["m0 · app · Decision"]);
+    registered(&f.dirs[0], &[]);
+    registered(&f.dirs[1], &[HOLDER]);
+    f.shares.lock().unwrap().host = 1;
+    lists(&f.dirs[1], at, open);
+    f.run(&mut now, 30);
+    assert_eq!(f.sent().len(), 1, "{:?}", f.sent());
+}
+
+/// No message says only that a session waits: one nobody described never
+/// rings, a permission prompt says what it asks to run, and each names its
+/// project.
+#[test]
+fn oc06_a_wait_nobody_described_does_not_ring() {
+    let dir = scratch("undescribed");
+    let d = dir.as_path();
+    let mut now = t("2026-12-02T10:00:00Z");
+    let mut stale = reported("stale", "Built the page");
+    stale.metadata.gruntas.state_source = Some(gruntas_client::status::Provenance::Harness);
+    let mut bare = prompted("bare", "x");
+    bare.metadata.gruntas.waiting_on = None;
+    let board = [bare, stale, task("silent", TaskState::InputRequired), prompted("asks", "Bash(cargo test)")];
+    let mut w = changes::Watch::default();
+    let chats = Chats::default();
+    for _ in 0..60 {
+        now = plus(now, 30);
+        look_at(d, &mut w, &board, None, now);
+        flush(d, &chats, "studio", &me(), now).unwrap();
+    }
+    let sent = chats.0.borrow();
+    let [gruntas_client::chat::ChatSend::Message { label, text, .. }] = sent.as_slice() else { panic!("{sent:?}") };
+    assert_eq!((label.as_ref().unwrap().line().as_str(), text.as_str()), ("studio · app · Waiting", "It asks to run Bash(cargo test)"));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// An agent's report that it waits rings once, with its project and what it
+/// needs; working again and waiting for the same does not ring again, other
+/// words do.
+#[test]
+fn oc06_a_report_of_waiting_rings_once_for_its_words_and_names_the_project() {
+    use gruntas_client::status::{Message, MessageMetadata, Report};
+    let dir = scratch("report");
+    let d = dir.as_path();
+    let mut now = t("2026-12-02T10:00:00Z");
+    let mut w = changes::Watch::default();
+    let chats = Chats::default();
+    let mut step = |tasks: &[Task], mins: i64| {
+        for _ in 0..mins * 2 {
+            now = plus(now, 30);
+            look_at(d, &mut w, tasks, None, now);
+            flush(d, &chats, "studio", &me(), now).unwrap();
+        }
+    };
+    let mut waits = reported(HOLDER, "Deploy blocked");
+    let mut said = Message::text("report-1", "Deploy blocked");
+    said.metadata = Some(MessageMetadata { report: Report { blocked_on: Some("1Password unlocked".into()), ..Report::default() } });
+    waits.history.push(said);
+    for _ in 0..3 {
+        step(&[waits.clone()], 10);
+        step(&[task(HOLDER, TaskState::Working)], 2);
+    }
+    let texts = || -> Vec<(String, String)> { chats.0.borrow().iter().map(|m| match m { gruntas_client::chat::ChatSend::Message { label, text, .. } => (label.as_ref().unwrap().line(), text.clone()), m => panic!("{m:?}") }).collect() };
+    let first = ("studio · app · Waiting".to_string(), "Deploy blocked\nNeeds: 1Password unlocked".to_string());
+    assert_eq!(texts(), std::slice::from_ref(&first));
+    // Another report while it still waits is a wait of its own.
+    step(&[waits], 10);
+    step(&[reported(HOLDER, "Which region?")], 10);
+    assert_eq!(texts(), [first, ("studio · app · Waiting".into(), "Which region?".into())]);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// The morning of 2026-12-27, again: three machines with copies of a list
+/// whose session is alive on the third, one decision on it, six unattended
+/// sessions each running a long command that was allowed, and two agents
+/// that report they wait, one of them in bursts. The person gets the
+/// decision once, and two waiting messages.
+#[test]
+fn oc06_the_morning_of_27_december_sends_one_decision_and_two_waits() {
+    use crate::daemon::tasks::{running_of, Tasks};
+    use crate::protocol::{Activity, PluginHarness, Registration};
+    let mut now = clock();
+    let mut f = Fleet::new("morning", 2, now);
+    now = plus(now, 5);
+    let at = now;
+    f.lists(at, |s| s.put(PROJECT, "one-path", claim("One path from trigger to action"), at).map(|_| ()));
+    f.lists(at, |s| s.ask(PROJECT, "one-path", ask("db", true), HOLDER, at, || "dec-1".into()).map(|_| ()));
+
+    // The six, through the daemon's own Tasks: each prompt was allowed and
+    // its command runs.
+    let mut tasks = Tasks::default();
+    let (me_pid, real) = (std::process::id(), Timestamp::now().to_string());
+    let mut children = Vec::new();
+    for i in 0..6 {
+        let (id, command) = (format!("unattended-{i}"), format!("read -r; echo 'it'\\''s run {i}'"));
+        tasks.apply(&Activity::Register(Registration { session_id: id.clone(), harness: PluginHarness::Claude, harness_pid: Some(me_pid), config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }), &real);
+        tasks.apply(&Activity::PermissionRequest { session_id: id, tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({ "command": command })) }, &real);
+        let line = format!("true && eval '{}'", command.replace('\'', "'\"'\"'"));
+        children.push(std::process::Command::new("bash").args(["-c", &line]).stdin(std::process::Stdio::piped()).spawn().unwrap());
+    }
+    let processes = crate::board::Processes::list(&crate::discovery::System);
+    for (id, asked) in tasks.asking() {
+        tasks.running(&id, &running_of(&processes, me_pid, &asked), &real);
+    }
+    for c in &mut children {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let six: Vec<Task> = tasks.tasks().cloned().collect();
+    assert_eq!(six.len(), 6);
+
+    f.boards[0] = six;
+    for burst in 0..4 {
+        f.boards[1] = vec![reported("report-a", "14 of 19 merged, the deploy needs your key")];
+        f.boards[2] = vec![if burst % 2 == 0 { reported("report-b", "Which region should it run in?") } else { task("report-b", TaskState::Working) }];
+        f.run(&mut now, 20);
+    }
+    let sent = f.sent();
+    let mut kinds = labels(&sent);
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["m1 · app · Waiting", "m2 · app · Decision", "m2 · app · Waiting"], "{sent:?}");
 }

@@ -13,9 +13,13 @@
 //! - a decision answered under a rule (`rule_answer`) and a list finished
 //!   (`list_finished`), always sent with their class: the registry drops
 //!   the classes the person left off (D8);
-//! - a list failed, and a holder gone (the list's machine is this one);
-//! - a session input-required for over `STALL`, once per stall: it rings
-//!   again only after it left input-required.
+//! - a list failed, and a holder gone, said as its agent having stopped.
+//!   The change log holds only this machine's lists' events (its module
+//!   docs), so of the machines holding a copy one rings;
+//! - a session input-required for over `STALL` that says what it waits for
+//!   (`waits_for`): its agent's report, once for those words however often
+//!   it goes back to work in between, or a permission prompt still
+//!   unanswered, once per stall. A wait nobody described never rings.
 //!
 //! - a permission prompt held for the phone (D12, `daemon::held`), class
 //!   `permission`: an unattended session's at once, an attended one's once
@@ -40,11 +44,17 @@
 //! decisions waiting on the rule check and the stalls; `flush` sends them
 //! on the presence publisher's thread, outside the files' lock, a failure
 //! tried again after a backoff (`BACKOFF` doubling to `BACKOFF_MOST`) and
-//! never blocking the daemon, for `OUTBOX_KEPT`; one the registry refuses
+//! never blocking the daemon, for `kept_for` its class, and one dropped
+//! for its age is said in host.log; one the registry refuses
 //! as malformed is dropped, so it holds up none behind it, and a decision's
 //! or a permission prompt's ring whose decision is answered or withdrawn
 //! before it went is dropped unsent, however it was answered. `resolve`
 //! answers the `ring` host command.
+//!
+//! **Where.** The daemon's directory is gone with a restart of the machine
+//! where it is on a `tmpfs` (Linux's `XDG_RUNTIME_DIR`), so the daemon keeps
+//! the files under gruntas's home (`keep_in`) and leaves their place in
+//! `PLACE` for every other process.
 
 use super::chat::{self, Spoken};
 use super::god::changes;
@@ -62,7 +72,7 @@ use gruntas_client::status::{Task, TaskState};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The nonces rung, beside the daemon's other state.
@@ -78,8 +88,18 @@ pub const ATTENDED_WAIT: SignedDuration = SignedDuration::from_mins(2);
 /// check: a collection and its batch (`triggers::BATCH_MOST`, after the
 /// 2-minute collection), and a run (`assistant::RUN_LIMIT`).
 pub const RULE_CHECK: SignedDuration = SignedDuration::from_mins(2 + 3 + 10);
-/// How long a ring the registry has not taken is tried (R-TG-5).
+/// How long a ring the registry has not taken is tried (R-TG-5): one that
+/// is only about now, as a stall or a brief is.
 pub const OUTBOX_KEPT: SignedDuration = SignedDuration::from_hours(24);
+
+/// How long a waiting ring of `class` is tried: a decision's and a list's
+/// for as long as its nonce opens it, since no other machine says it.
+pub fn kept_for(class: Class) -> SignedDuration {
+    match class {
+        Class::Decision | Class::RuleAnswer | Class::ListFinished | Class::ListFailed | Class::HolderGone => ring::NONCE_KEPT,
+        _ => OUTBOX_KEPT,
+    }
+}
 /// The first wait after a failed send, doubled per failure.
 pub const BACKOFF: SignedDuration = SignedDuration::from_secs(15);
 pub const BACKOFF_MOST: SignedDuration = SignedDuration::from_mins(10);
@@ -94,12 +114,45 @@ static LOCK: Mutex<()> = Mutex::new(());
 /// And one process: a command outside the daemon queues a ring too (the
 /// machine names spec's, `renames::ring`).
 const FILE_LOCK: &str = "rings.lock";
+/// In the daemon's directory, where the files are kept instead (`keep_in`).
+const PLACE: &str = "rings-place";
+
+/// The directory the files of the daemon in `dir` are in: `dir`, or the one
+/// `keep_in` moved them to.
+pub fn place(dir: &Path) -> PathBuf {
+    std::fs::read_to_string(dir.join(PLACE)).ok().map(|p| PathBuf::from(p.trim())).filter(|p| p.is_dir()).unwrap_or_else(|| dir.to_path_buf())
+}
+
+/// The files of the daemon in `dir` kept in `home` from now on, those `dir`
+/// holds (an older daemon's) moved there unless it has its own.
+pub fn keep_in(dir: &Path, home: &Path) -> std::io::Result<()> {
+    if place(dir) == home {
+        return Ok(());
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    let _held = locked(dir);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(home)?;
+    // The outbox first, as `with` saves them.
+    for file in [FILE, NONCES] {
+        match std::fs::read(dir.join(file)) {
+            Ok(bytes) if !home.join(file).exists() => write_private_synced(home, file, &bytes)?,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    write_private_synced(dir, PLACE, home.to_string_lossy().as_bytes())?;
+    for file in [FILE, NONCES] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    Ok(())
+}
 
 /// `LOCK`, and `FILE_LOCK` in `dir` while it can be taken: a directory not
 /// made yet has no other process to keep out.
 fn locked(dir: &Path) -> (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
     let held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    (held, crate::usage::lock(&dir.join(FILE_LOCK)).ok())
+    (held, crate::usage::lock(&place(dir).join(FILE_LOCK)).ok())
 }
 
 /// A nonce kept: what it rang for.
@@ -210,11 +263,14 @@ struct Checking {
     until: String,
 }
 
-/// A session seen input-required: since when, and whether it rang.
+/// A session seen input-required: since when, for what (`waits_for`), and
+/// whether it rang.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stall {
     since: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<String>,
     #[serde(default)]
     rung: bool,
 }
@@ -237,7 +293,7 @@ struct Outbox {
 /// `file` read: the default when there is none yet, and an error when it
 /// does not read, so it is never saved over.
 fn load<T: Default + for<'de> Deserialize<'de>>(dir: &Path, file: &str) -> std::io::Result<T> {
-    match std::fs::read(dir.join(file)) {
+    match std::fs::read(place(dir).join(file)) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{file} does not read: {e}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e),
@@ -245,7 +301,7 @@ fn load<T: Default + for<'de> Deserialize<'de>>(dir: &Path, file: &str) -> std::
 }
 
 fn save<T: Serialize>(dir: &Path, file: &str, v: &T) -> std::io::Result<()> {
-    write_private_synced(dir, file, &serde_json::to_vec(v).map_err(std::io::Error::other)?)
+    write_private_synced(&place(dir), file, &serde_json::to_vec(v).map_err(std::io::Error::other)?)
 }
 
 fn at(s: &str) -> Option<Timestamp> {
@@ -416,13 +472,12 @@ impl Ringer for gruntas_api::Client {
 
 /// The waiting rings due at `now` sent as the machine `name` with device
 /// `me`, outside `LOCK`; one refused waits its backoff and the rest due wait
-/// as long, one refused as malformed goes (said in host.log), one older
-/// than `OUTBOX_KEPT` goes, and one whose decision is no longer open goes
+/// as long, one refused as malformed goes, one older than `kept_for` its
+/// class goes (both said in host.log), and one whose decision is no longer open goes
 /// unsent (`closed`), however it was answered. The failure to try again
 /// after, if any.
 pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timestamp) -> Result<(), String> {
-    let oldest = now - OUTBOX_KEPT;
-    let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > oldest);
+    let fresh = |w: &Waiting| at(&w.queued).is_some_and(|t| t > now - kept_for(w.class));
     // Read before `LOCK`, as `observe` does; unreadable, no ring is closed.
     let store = Store::read(dir, now).ok();
     let (due, shut): (Vec<Waiting>, Vec<String>) = {
@@ -484,6 +539,9 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
     let _held = locked(dir);
     let mut o: Outbox = load(dir, FILE).map_err(|e| e.to_string())?;
     let before = o.waiting.clone();
+    for w in o.waiting.iter().filter(|w| !fresh(w) && !gone.contains(&w.nonce)) {
+        eprintln!("gruntas: a {} ring queued at {} was never taken by the registry and is dropped for its age", w.class.as_str(), w.queued);
+    }
     o.waiting.retain(|w| fresh(w) && !gone.contains(&w.nonce));
     if let Some((nonce, _)) = &failed {
         let tries = o.waiting.iter().find(|w| w.nonce == *nonce).map_or(1, |w| w.tries + 1);
@@ -534,14 +592,24 @@ pub fn observe(dir: &Path, tasks: &[Task], record: Option<&AssistantRecord>, me:
 }
 
 /// What a list's ring says: its title, and for a failed one the tasks that
-/// failed with their notes (the reason).
+/// failed with their notes (the reason), for one whose agent stopped how
+/// many of its tasks are left.
 fn list_spoken(store: Option<&Store>, project: &str, key: &str, class: Class) -> Spoken {
     use gruntas_client::lists::ListTaskState;
     let list = store.and_then(|s| s.list(project, key));
     let title = list.map_or_else(|| key.to_string(), |l| l.title.clone());
     let (kind, text) = match class {
         Class::ListFinished => ("List finished", title.clone()),
-        Class::HolderGone => ("Holder gone", format!("{title}: the session holding this list is gone, and the list is unfinished.")),
+        Class::HolderGone => {
+            let left = list.map_or(0, |l| l.tasks.iter().filter(|t| !matches!(t.state, ListTaskState::Done | ListTaskState::Dropped)).count());
+            let left = match (list.map_or(0, |l| l.tasks.len()), left) {
+                (0, _) => "It has no tasks yet, and it is not finished.".to_string(),
+                (_, 0) => "No tasks are left, but it was not marked finished.".to_string(),
+                (all, 1) => format!("1 of {all} tasks is left."),
+                (all, n) => format!("{n} of {all} tasks are left."),
+            };
+            ("Agent stopped", format!("**{}**\nIts agent stopped. {left}", title.replace("**", "")))
+        }
         _ => {
             let why: Vec<String> = list.map(|l| l.tasks.iter().filter(|t| t.state == ListTaskState::Failed).map(|t| t.note.as_ref().map_or_else(|| t.title.clone(), |n| format!("{}: {n}", t.title))).collect()).unwrap_or_default();
             ("List failed", if why.is_empty() { format!("{title} failed.") } else { format!("{title} failed.\n{}", why.join("\n")) })
@@ -550,10 +618,39 @@ fn list_spoken(store: Option<&Store>, project: &str, key: &str, class: Class) ->
     chat::plain(chat::project_name(project), kind, &lists_clean(&text))
 }
 
+/// What an input-required session waits for, in words: its agent's report
+/// (its summary, and what it says it is blocked on), the tool a permission
+/// prompt asks for, or why gruntas stopped it. None when nobody said.
+fn waits_for(t: &Task) -> Option<String> {
+    let g = &t.metadata.gruntas;
+    let said = t.status.message.as_ref().map(|m| (m, lists_clean(&m.summary()))).filter(|(_, s)| !s.is_empty());
+    if g.state_source == Some(gruntas_client::status::Provenance::Harness) {
+        // The agent's last report is about its work, not about this wait.
+        return match &g.waiting_on {
+            Some(tool) => Some(format!("It asks to run {}", lists_clean(&tool.value))),
+            None => said.filter(|(m, _)| !m.message_id.starts_with("report-")).map(|(_, s)| s),
+        };
+    }
+    let (message, summary) = said?;
+    let blocked = t.history.iter().rev().find(|h| h.message_id == message.message_id).and_then(|h| h.metadata.as_ref()).and_then(|m| m.report.blocked_on.as_deref()).map(lists_clean).filter(|b| !b.is_empty() && !summary.contains(b.as_str()));
+    Some(blocked.map_or_else(|| summary.clone(), |b| format!("{summary}\nNeeds: {b}")))
+}
+
+/// A waiting session's ring: what it waits for, under its project; a session
+/// outside any names itself by its title.
+fn stall_spoken(t: &Task, words: &str) -> Spoken {
+    let g = &t.metadata.gruntas;
+    let project = g.project.as_ref().map(|p| p.value.as_str()).filter(|p| *p != gruntas_client::project::NOT_A_REPO).and_then(chat::project_name);
+    let text = match g.title.as_ref().filter(|_| project.is_none()) {
+        Some(title) => format!("{}\n{words}", lists_clean(&title.value)),
+        None => words.to_string(),
+    };
+    Spoken { item: Some(gruntas_client::chat::ChatItem::Session { session: t.id.clone() }), ..chat::plain(project, "Waiting", &text) }
+}
+
 fn lists_clean(s: &str) -> String {
     s.lines().map(gruntas_client::lists::clean).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
-
 
 /// A rename's list finishing or its holder gone (machine names D10): not
 /// rung, since the list is the decision alone, the change rings itself,
@@ -575,7 +672,10 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
             let Some(l) = c.list.filter(|l| !rename_list_end(l)) else { continue };
             let find = |id: &Option<String>| store.and_then(|s| s.decisions().iter().find(|d| Some(&d.id) == id.as_ref()));
             let list = Item::List { project: l.project.clone(), list: l.key.clone() };
-            let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, c.at);
+            // Named by what happened, never by when it was logged: a log
+            // begun again rings none of it twice.
+            let ended = store.and_then(|s| s.list(&l.project, &l.key)).and_then(|l| l.finished_at.clone()).unwrap_or_else(|| c.at.clone());
+            let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, if class == Class::HolderGone { &c.session } else { &ended });
             match l.event {
                 ListEvent::DecisionOpened => match find(&l.decision) {
                     // A held permission prompt rings as one, below.
@@ -633,31 +733,48 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
         }
     }
 
-    // The stalls. An empty board (`status.json` unread) changes none. A
-    // session waiting on a held prompt, or on a question its daemon holds
-    // (`questions`, the Direction spec, D14), rang for it, never as a stall.
-    if !tasks.is_empty() {
-        let asking: Vec<String> = super::questions::waiting(dir, now).into_iter().map(|w| w.session).collect();
-        o.stalls.retain(|id, _| tasks.iter().any(|t| t.id == *id && t.status.state == TaskState::InputRequired));
-        for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
-            o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), rung: false });
+    stalls(dir, n, o, &held, tasks, now);
+}
+
+/// The stalls. An empty board (`status.json` unread) changes none. A
+/// session waiting on a `held` prompt, or on a question its daemon holds
+/// (`questions`, the Direction spec, D14), rang for it, never as a stall.
+fn stalls(dir: &Path, n: &mut Nonces, o: &mut Outbox, held: &[&Decision], tasks: &[Task], now: Timestamp) {
+    if tasks.is_empty() {
+        return;
+    }
+    let asking: Vec<String> = super::questions::waiting(dir, now).into_iter().map(|w| w.session).collect();
+    o.stalls.retain(|id, _| tasks.iter().any(|t| t.id == *id && t.status.state == TaskState::InputRequired));
+    let mut waits: BTreeMap<&str, (&Task, String)> = BTreeMap::new();
+    for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
+        let words = waits_for(t);
+        let s = o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), words: words.clone(), rung: false });
+        // Waiting for something else now: a wait of its own.
+        if s.words.is_some() && words.is_some() && s.words != words {
+            *s = Stall { since: now.to_string(), words: words.clone(), rung: false };
+        } else if words.is_some() {
+            s.words.clone_from(&words);
         }
-        let stalled = |s: &Stall| at(&s.since).is_some_and(|t| now.duration_since(t) >= STALL);
-        let count = o.stalls.values().filter(|s| stalled(s)).count() as u32;
-        let due: Vec<(String, String)> = o.stalls.iter().filter(|(_, s)| !s.rung && stalled(s)).map(|(id, s)| (id.clone(), s.since.clone())).collect();
-        for (id, since) in due {
-            if held.iter().any(|d| d.opened_by == id) || asking.contains(&id) {
-                if let Some(s) = o.stalls.get_mut(&id) {
-                    s.rung = true;
-                }
-                continue;
-            }
-            let last = tasks.iter().find(|t| t.id == id).and_then(|t| t.status.message.as_ref()).map(|m| lists_clean(&m.summary())).filter(|s| !s.is_empty()).unwrap_or_else(|| "Waiting for input.".into());
-            let spoken = Spoken { item: Some(gruntas_client::chat::ChatItem::Session { session: id.clone() }), ..chat::plain(None, "Waiting", &last) };
-            queue(n, o, Class::Stalled, count, Item::Session { session: id.clone() }, &format!("stalled:{id}:{since}"), now, Some(spoken));
-            if let Some(s) = o.stalls.get_mut(&id) {
-                s.rung = true;
-            }
+        if let Some(words) = words {
+            waits.insert(&t.id, (t, words));
+        }
+    }
+    let stalled = |s: &Stall| at(&s.since).is_some_and(|t| now.duration_since(t) >= STALL);
+    let count = o.stalls.iter().filter(|(id, s)| stalled(s) && waits.contains_key(id.as_str())).count() as u32;
+    let due: Vec<(String, String)> = o.stalls.iter().filter(|(_, s)| !s.rung && stalled(s)).map(|(id, s)| (id.clone(), s.since.clone())).collect();
+    for (id, since) in due {
+        if !held.iter().any(|d| d.opened_by == id) && !asking.contains(&id) {
+            // Not described yet: it rings once it is, if it ever is.
+            let Some((t, words)) = waits.get(id.as_str()) else { continue };
+            // A report rings once for its words, a prompt once a stall.
+            let event = match t.metadata.gruntas.state_source {
+                Some(gruntas_client::status::Provenance::Harness) => format!("stalled:{id}:{since}"),
+                _ => format!("waiting:{id}:{words}"),
+            };
+            queue(n, o, Class::Stalled, count, Item::Session { session: id.clone() }, &event, now, Some(stall_spoken(t, words)));
+        }
+        if let Some(s) = o.stalls.get_mut(&id) {
+            s.rung = true;
         }
     }
 }

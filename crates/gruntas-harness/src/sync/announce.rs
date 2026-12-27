@@ -1336,6 +1336,8 @@ struct Rings {
     said: Option<String>,
     /// The failure to keep rings said since the last look that kept them.
     unkept: Option<String>,
+    /// That the rings' files could not be kept in gruntas's home was said.
+    unplaced: bool,
     /// The failure to tell the chat what a messaged session did, said
     /// since the last time it went.
     follow_said: Option<String>,
@@ -1394,6 +1396,14 @@ impl Rings {
         let dir = socket.parent().unwrap_or(Path::new("/"));
         let now = jiff::Timestamp::now();
         let tasks = boards::board(dir, &a.device).tasks;
+        // Kept past a restart of the machine; until it works, beside the
+        // daemon's socket as before.
+        if let Some(home) = home
+            && let Err(e) = super::rings::keep_in(dir, &home.join("rings"))
+            && !std::mem::replace(&mut self.unplaced, true)
+        {
+            eprintln!("gruntas: this machine's rings are kept only until it restarts: {e}");
+        }
         match super::rings::observe(dir, &tasks, record, &a.device, super::remote::permission_prompts(sessions) == "allow", now) {
             Ok(()) => self.unkept = None,
             Err(e) => {

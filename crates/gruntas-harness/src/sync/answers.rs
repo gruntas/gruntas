@@ -326,7 +326,11 @@ pub fn rule(h: &Holder<'_>, shared: &Shared, now: jiff::Timestamp) -> Result<Vec
 /// project's (`scoped`, projects D28): a list there is ruled on through
 /// its project's handle, its answers read from the person's store.
 pub fn rule_in(h: &Holder<'_>, shared: &Shared, scoped: &[Arc<Shared>], now: jiff::Timestamp) -> Result<Vec<String>, String> {
-    let open = |held: &Held| held.record.decisions.iter().any(|d| d.state == DecisionState::Open);
+    // A list this machine holds unfinished that another machine's session
+    // finished is read too, so its own change log says so (`god::changes`).
+    let local = Store::read(h.dir, now).unwrap_or_default();
+    let finished = |held: &Held| held.record.list.state.is_finished() && local.list(&held.record.list.project, &held.record.list.key).is_some_and(|l| !l.state.is_finished());
+    let open = |held: &Held| held.record.decisions.iter().any(|d| d.state == DecisionState::Open) || finished(held);
     let mut held = shared.lists(None)?;
     // Each project with an open decision, with the handle its lists are
     // written through: the person's own (None), or a shared project's.

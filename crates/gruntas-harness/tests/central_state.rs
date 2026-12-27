@@ -464,6 +464,59 @@ mod cs04 {
         now() - jiff::SignedDuration::from_secs(shared_lists::LAPSE.as_secs() as i64 + gruntas_client::store::fold::CLOCK_SKEW_SECONDS + 1)
     }
 
+    /// OC06: of the machines holding a copy of a list, one is told it is its
+    /// to tell the person about: the one that wrote the holder's session
+    /// record last, asleep or not, and its last writer once no record of the
+    /// session is left. A list the store does not hold is nobody's copy.
+    #[test]
+    fn oc06_a_list_is_one_machines_to_tell_about() {
+        use gruntas_client::status::{Task, TaskMetadata, TaskState, TaskStatus};
+        use gruntas_client::store::session::{seal_session, SessionRecord};
+        use shared_lists::Standing;
+        let p = person();
+        let (desk, laptop, third) = (p.shared(&p.desk), p.shared(&p.laptop), p.shared(&p.third));
+        let holder = session(1);
+        // The desk's daemon wrote the list, for a session the laptop runs.
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk), now()).unwrap();
+        let asked = [(PROJECT, KEY, holder.as_str()), (PROJECT, "none", holder.as_str())];
+        let all = || [&desk, &laptop, &third].map(|s| s.standings(&asked).unwrap());
+        let theirs = |ended| Some(Standing::Theirs { ended });
+        assert_eq!(all(), [vec![Some(Standing::Mine), None], vec![theirs(false), None], vec![theirs(false), None]]);
+
+        let keys = UserKeys::new(p.user.clone(), []).unwrap();
+        let signing = p.laptop.signing();
+        let writer = Writer { device: p.laptop.device.id(), signing: &signing, keys: &keys, current_generation: p.chain.generation() };
+        let mut before: Option<Vec<u8>> = None;
+        for (version, state) in [(1, TaskState::Working), (2, TaskState::Completed)] {
+            let task = Task { id: holder.clone(), status: TaskStatus { state, message: None, timestamp: now().to_string() }, history: Vec::new(), metadata: TaskMetadata::default() };
+            let record = SessionRecord { device: p.laptop.device.id().to_string(), published_at: stale().to_string(), task };
+            let (id, sealed) = seal_session(&record, version, before.as_deref(), laptop.ids(), &writer).unwrap();
+            p.laptop.client(&p.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Session, version, replaces: version - 1, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+            before = Some(sealed.bytes);
+            let ended = state == TaskState::Completed;
+            assert_eq!(all(), [vec![theirs(ended), None], vec![Some(Standing::Mine), None], vec![theirs(ended), None]]);
+        }
+    }
+
+    /// OC06: a list another machine's session finished reaches the holder's
+    /// machine's own copy with its ruler's next pass, so its change log
+    /// says it finished.
+    #[test]
+    fn oc06_a_list_finished_from_another_machine_reaches_its_holders_machine() {
+        use gruntas_client::lists::ListState;
+        use gruntas_harness::daemon::lists::Store;
+        use gruntas_harness::sync::answers::{rule, Holder};
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let holder = session(1);
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk), now()).unwrap();
+        shared_lists::update(&p.laptop.dir, now(), Some(&laptop), Some(PROJECT), |s, _| s.set_state(PROJECT, KEY, ListState::Completed, now()).map(|_| ())).unwrap().unwrap();
+        let state = || Store::read(&p.desk.dir, now()).unwrap().list(PROJECT, KEY).unwrap().state;
+        assert_eq!(state(), ListState::Working);
+        rule(&Holder { dir: &p.desk.dir, sessions: &p.desk.dir, here: &|_| true, hosted: &|_| true }, &desk, now()).unwrap();
+        assert_eq!(state(), ListState::Completed);
+    }
+
     /// R-CST-8, D5: a repository checked out over ssh on one machine and
     /// https on another is one project, so its key names one list record.
     #[test]
