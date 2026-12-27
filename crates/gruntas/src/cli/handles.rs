@@ -81,8 +81,11 @@ fn drive(placer: &Placer, h: &placement::Handle, dir: &Path, _mine: std::fs::Fil
                     let _ = handles::update(dir, |h| h.at.clone_from(&now));
                     at = now;
                 }
-                if handles::read(dir).is_some_and(|h| h.cancel) {
-                    placer.cancel(h);
+                match handles::read(dir) {
+                    // Its home is gone, and nobody is left to answer to.
+                    None => return,
+                    Some(kept) if kept.cancel => placer.cancel(h),
+                    Some(_) => {}
                 }
             }
         }

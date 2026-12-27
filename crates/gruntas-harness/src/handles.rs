@@ -564,7 +564,13 @@ mod tests {
         let home = home("driver");
         let script = home.join("fake");
         // It holds `live` as a driver does, for as long as it runs.
-        std::fs::write(&script, "#!/bin/sh\necho \"$3\" >> \"$(dirname \"$0\")/started\"\nexec flock -x \"$(dirname \"$0\")/handles/$3/live\" sleep 3\n").unwrap();
+        std::fs::write(&script, r#"#!/usr/bin/env perl
+use Fcntl ":flock";
+(my $home = $0) =~ s{/[^/]*$}{};
+open(my $s, ">>", "$home/started"); print $s "$ARGV[2]\n"; close $s;
+open(my $live, ">", "$home/handles/$ARGV[2]/live"); flock($live, LOCK_EX);
+sleep 3;
+"#).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let s = Starter { exe: script, home: home.clone(), scope: false };

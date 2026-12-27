@@ -1102,7 +1102,18 @@ mod tests {
     /// does, and lives for as long as `alive` is there.
     fn starter(home: &Path) -> Starter {
         let script = home.join("fake");
-        std::fs::write(&script, "#!/bin/sh\nhome=$(dirname \"$0\")\nid=\"$3\"\necho \"$*\" >> \"$home/started\"\nexec 9>\"$home/tasks/$id/live\"\nflock -x 9\nsed -i \"s/\\\"startedMs\\\"/\\\"pid\\\":$$,\\\"startedMs\\\"/\" \"$home/tasks/$id/record.json\"\nwhile [ -e \"$home/alive\" ]; do sleep 0.05; done\n").unwrap();
+        // perl, for its flock: macOS has no command of that name.
+        std::fs::write(&script, r#"#!/usr/bin/env perl
+use Fcntl ":flock";
+(my $home = $0) =~ s{/[^/]*$}{};
+my $dir = "$home/tasks/$ARGV[2]";
+open(my $s, ">>", "$home/started"); print $s "@ARGV\n"; close $s;
+open(my $live, ">", "$dir/live"); flock($live, LOCK_EX);
+open(my $r, "<", "$dir/record.json"); my $rec = <$r>; close $r;
+$rec =~ s/"startedMs"/"pid":$$,"startedMs"/;
+open(my $w, ">", "$dir/record.new"); print $w $rec; close $w; rename("$dir/record.new", "$dir/record.json");
+while (-e "$home/alive") { select(undef, undef, undef, 0.05); }
+"#).unwrap();
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(home.join("alive"), "").unwrap();
