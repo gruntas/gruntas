@@ -13,7 +13,9 @@
 //! manager (a container, a server started from cron) a session of its own
 //! is enough, as nothing stops a control group there; so it is on macOS,
 //! where launchd ends only its job's process group. A scope that cannot be
-//! had starts the task without one, and says so.
+//! had starts the task without one, and says so. The scope ends with the
+//! task (`end_unit`), and what its commands left in the background with it;
+//! where there is none, nothing holds those, and they run on.
 //!
 //! **Killed before the server.** On Linux a task's processes offer
 //! themselves to the kernel's out-of-memory killer first
@@ -235,12 +237,18 @@ impl Live {
         &self.dir
     }
 
-    /// Its end, said before the lock is let go.
+    /// Its end, said before the lock is let go. The process's last act:
+    /// what its commands left running in its scope is stopped with it, as
+    /// nothing else would (`end_unit`).
     pub fn end(self) {
         let _ = update(&self.dir, |r| {
             r.waiting = None;
             r.ended.get_or_insert(Ended { at_ms: now_ms(), how: How::Over, why: String::new() });
         });
+        let dir = self.dir.clone();
+        drop(self);
+        // Not waited for: this process is in that scope too.
+        end_unit(&dir, &["--no-block"]);
     }
 }
 
@@ -555,7 +563,14 @@ fn lose(dir: &Path, why: &str) -> bool {
             said = true;
         }
     });
+    drop_request(dir);
     said
+}
+
+/// The request of a task that ended before its process read it, removed: it
+/// names the key its job is sealed with, and the record is kept for days.
+fn drop_request(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(REQUEST));
 }
 
 /// The task in `dir` stopped: its process and all it started asked to end,
@@ -565,10 +580,11 @@ pub fn stop(dir: &Path) {
     let _ = update(dir, |r| {
         r.ended.get_or_insert(Ended { at_ms: now_ms(), how: How::Canceled, why: String::new() });
     });
+    drop_request(dir);
     if !alive(dir) {
         return;
     }
-    end_unit(&rec.id);
+    end_unit(dir, &[]);
     if let Some(pid) = rec.pid.and_then(|p| libc::pid_t::try_from(p).ok()).filter(|p| *p > 1) {
         // SAFETY: signals the group of a process seen alive just now by the
         // lock it holds; it leads its own session, so the group is its own.
@@ -576,12 +592,26 @@ pub fn stop(dir: &Path) {
     }
 }
 
-/// What is left in a task's scope stopped: the backend a killed process
-/// leaves behind goes on working for nobody. Nothing where it had none.
-fn end_unit(id: &str) {
-    if cfg!(target_os = "linux") {
-        let _ = std::process::Command::new("systemctl").args(["--user", "stop", &format!("{}.scope", unit(id))]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+/// What is left in the scope of the task in `dir` stopped (`systemctl
+/// --user stop`, with `how`): the backend a killed process leaves behind
+/// goes on working for nobody, and so does what a finished one's commands
+/// left in the background. Nothing where it had no scope, on macOS or with
+/// no user manager: there what they left runs on. Nor where the server is in
+/// it, started by a gruntas the task ran: it is every session's here.
+fn end_unit(dir: &Path, how: &[&str]) {
+    let (true, Some(id)) = (cfg!(target_os = "linux"), dir.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
+    let server = dir.ancestors().nth(2).and_then(crate::daemon::state::read).and_then(|s| s.pid);
+    if server.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()).is_some_and(|c| in_unit(&c, &id)) {
+        return;
     }
+    let _ = std::process::Command::new("systemctl").arg("--user").arg("stop").args(how).arg(format!("{}.scope", unit(&id))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+/// Whether a process whose `/proc/<pid>/cgroup` reads `cgroup` is in the
+/// scope of the task `id`, or below it.
+fn in_unit(cgroup: &str, id: &str) -> bool {
+    let scope = format!("{}.scope", unit(id));
+    cgroup.lines().any(|l| l.split('/').any(|part| part == scope))
 }
 
 /// Why the process of the task `id` is gone, as well as can be told.
@@ -597,7 +627,7 @@ pub fn sweep(home: &Path, now_ms: i64, lost: &dyn Fn(&Record)) {
     let tasks = all(home);
     for (dir, rec) in &tasks {
         if gone(dir, rec, now_ms) && lose(dir, &why_gone(&rec.id)) {
-            end_unit(&rec.id);
+            end_unit(dir, &[]);
             rec.socket.iter().for_each(|s| drop_socket(s));
             if let Some(r) = read(dir) {
                 lost(&r);
@@ -746,6 +776,12 @@ mod tests {
         assert_eq!((serving(Some(&home), "s-1"), serving(Some(&home), "other")), (Some(true), None));
         assert_eq!(socket_of(Some(&home), "s-1"), Some("/run/t.sock".into()));
         drop(live);
+        // Another test's child, forked while the lock was held, has it until
+        // it execs.
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(&dir) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!((serving(Some(&home), "s-1"), socket_of(Some(&home), "s-1")), (Some(false), None));
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -767,6 +803,49 @@ mod tests {
         hand_over(&s, &id, &work, &|a| told.borrow_mut().push(a));
         assert!(matches!(&told.borrow()[..], [HostAnswer::Refused { code, message }] if code == "host_failed" && message.contains("no such task")), "{told:?}");
         assert_eq!(read(&dir(&home, &id).unwrap()).unwrap().ended.map(|e| e.how), Some(How::Lost));
+        // The key its job is sealed with does not stay with its record, nor
+        // with one stopped before its process read it.
+        assert!(take_work(&dir(&home, &id).unwrap()).is_err());
+        let stopped = create(&home, &Record::new(&gruntas_store::new_id(), Kind::Run, "x"), Some(&work)).unwrap().0;
+        stop(&stopped);
+        assert!(!stopped.join(REQUEST).exists() && read(&stopped).unwrap().ended.map(|e| e.how) == Some(How::Canceled));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC07: a task's scope is not stopped with the server in it.
+    #[test]
+    fn oc07_a_scope_that_holds_the_server_is_told() {
+        let at = |scope: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{scope}\n");
+        assert!(in_unit(&at("gruntas-task-t-1.scope"), "t-1") && in_unit(&at("gruntas-task-t-1.scope/build"), "t-1"));
+        assert!(!in_unit(&at("gruntas-task-t-12.scope"), "t-1") && !in_unit(&at("gruntas-host.service"), "t-1"));
+    }
+
+    /// OC07: what a finished task left running in its scope goes with it
+    /// (Linux, where there is a user manager).
+    #[test]
+    fn oc07_a_finished_task_leaves_nothing_in_its_scope() {
+        let manager = std::process::Command::new("systemctl").args(["--user", "show-environment"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        if !cfg!(target_os = "linux") || !manager {
+            eprintln!("skipped: no systemd user manager here");
+            return;
+        }
+        let home = home("scope");
+        let id = gruntas_store::new_id();
+        let dir = create(&home, &Record::new(&id, Kind::Local, "x"), None).unwrap().0;
+        let live = claim(&dir).unwrap();
+        let line = command_line(&["/bin/sleep".to_string(), "300".into()], &id, Scope::Plain);
+        let mut left = std::process::Command::new(&line[0]).args(&line[1..]).spawn().unwrap();
+        let cgroup = format!("/proc/{}/cgroup", left.id());
+        let within = |what: &str, mut is: Box<dyn FnMut() -> bool + '_>| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !is() {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        within("no scope", Box::new(|| std::fs::read_to_string(&cgroup).is_ok_and(|c| in_unit(&c, &id))));
+        live.end();
+        within("it runs on", Box::new(|| left.try_wait().unwrap().is_some()));
         let _ = std::fs::remove_dir_all(&home);
     }
 }
