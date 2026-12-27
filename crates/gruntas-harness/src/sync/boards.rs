@@ -44,6 +44,16 @@ pub struct Coalescer {
 }
 
 impl Coalescer {
+    /// Its change log's view of the lists kept in `home`, past a restart of
+    /// the machine (`god::changes`).
+    pub fn keeping(home: Option<&Path>) -> Coalescer {
+        let mut c = Coalescer::default();
+        if let Some(home) = home {
+            c.changes.keep_in(home);
+        }
+        c
+    }
+
     /// A presence refresh went out: a board is owed with it.
     pub fn refreshed(&mut self) {
         self.owed = true;

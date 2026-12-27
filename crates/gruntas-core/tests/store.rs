@@ -578,7 +578,7 @@ mod native {
 
         fn fold_case(g: &Gen, case: &str, decisions: Vec<Decision>, rulings: Vec<Ruling>, answers: Vec<Value>, now: &str, expect: Value) -> Value {
             let list = g.ids.list(&g.ids.project("git@github.com:gruntas/gruntas.git").unwrap(), "cs01");
-            let record = ListRecord { list: sample_list(), decisions, rulings };
+            let record = ListRecord { list: sample_list(), decisions, rulings, host: None };
             json!({"case": case, "list": list.to_string(), "record": record, "answers": answers, "holderDevice": g.bravo.id().to_string(),
                 "approvalKeys": [{"device": g.phone.id().to_string(), "key": e2e::hex(&g.approval.public().0)}], "now": now, "expect": expect})
         }

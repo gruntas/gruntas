@@ -212,7 +212,7 @@ pub fn merged(theirs: &ListRecord, ours: &ListRecord, base: Option<&ListRecord>,
     decisions.extend(ours.decisions.iter().filter(|o| !theirs.decisions.iter().any(|t| t.id == o.id)).cloned());
     let updated_at = if later { ours.list.updated_at.clone() } else { theirs.list.updated_at.clone() };
     let list = gruntas_client::lists::List { tasks, updated_at, ..lead.list.clone() };
-    ListRecord { list, decisions, rulings: theirs.rulings.clone() }
+    ListRecord { list, decisions, rulings: theirs.rulings.clone(), host: theirs.host.clone() }
 }
 
 /// What one entry's replay came to.
@@ -399,7 +399,7 @@ mod tests {
     fn record(holder: &str, title: &str, at: &str, tasks: &[(&str, ListTaskState)]) -> ListRecord {
         let tasks = tasks.iter().map(|(id, state)| ListTask { id: (*id).into(), title: (*id).into(), reference: None, depends_on: vec![], state: *state, estimate_minutes: None, started_at: None, finished_at: None, pr: None, note: None, evidence: vec![], decision: None }).collect();
         let holder = Holder { session: holder.into(), started_by: None, since: at.into(), health: None, last_activity: None };
-        ListRecord { list: List { project: "p".into(), key: "k".into(), title: title.into(), reference: None, state: ListState::Working, holder, pr: None, tasks, created_at: at.into(), updated_at: at.into(), finished_at: None }, decisions: vec![], rulings: vec![] }
+        ListRecord { list: List { project: "p".into(), key: "k".into(), title: title.into(), reference: None, state: ListState::Working, holder, pr: None, tasks, created_at: at.into(), updated_at: at.into(), finished_at: None }, decisions: vec![], rulings: vec![], host: None }
     }
 
     fn states(r: &ListRecord) -> Vec<(String, ListTaskState)> {

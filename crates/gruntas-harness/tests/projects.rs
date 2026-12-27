@@ -840,7 +840,7 @@ mod pj04 {
         let t = |id: &str, state: ListTaskState, deps: &[&str]| ListTask { id: id.into(), title: format!("{id} work"), reference: None, depends_on: deps.iter().map(|d| (*d).to_string()).collect(), state, estimate_minutes: None, started_at: None, finished_at: None, pr: None, note: None, evidence: Vec::new(), decision: None };
         let list = List { project: ORIGIN.into(), key: "release-train".into(), title: "Projects train".into(), reference: None, state: ListState::Working, holder: Holder { session: "s-alpha".into(), started_by: None, since: at.clone(), health: None, last_activity: None }, pr: None, tasks: vec![t("PJ01", ListTaskState::Done, &[]), t("PJ02", ListTaskState::Working, &[]), t("PJ04", ListTaskState::Blocked, &["PJ02"])], created_at: at.clone(), updated_at: at.clone(), finished_at: None };
         let decision: Decision = serde_json::from_value(serde_json::json!({"id": "3f000000-0000-4000-8000-000000000001", "key": "order", "project": ORIGIN, "list": "release-train", "question": "Merge order for the train?", "options": [{"id": "a", "label": "PJ02 first"}, {"id": "b", "label": "PJ04 first"}], "openedBy": "s-alpha", "openedAt": at, "state": "open"})).unwrap();
-        ListRecord { list, decisions: vec![decision], rulings: Vec::new() }
+        ListRecord { list, decisions: vec![decision], rulings: Vec::new(), host: None }
     }
 
     #[test]

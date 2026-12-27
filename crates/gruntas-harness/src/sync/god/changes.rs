@@ -18,6 +18,15 @@
 //! no machine, with no session claiming the list for `HOLDER_GONE_AFTER`.
 //! The log's first look at the lists logs none of what is already there.
 //!
+//! **Past a restart of the machine.** `FILE` and `lists.json` go with one
+//! where the daemon's directory is on a `tmpfs`. What the lists were last
+//! seen as is kept in gruntas's home too (`Watch::keep_in`, `SEEN`), so the
+//! log begun again knows what it had said and what is news; a list not back
+//! in `lists.json` yet (`answers::rule` reads this machine's again) stays
+//! known meanwhile. The copy is `SETTLED` behind, so an event logged just
+//! before the machine stopped, and maybe never sent, is logged once more:
+//! what was sent is not sent twice (`rings`, by each event's own name).
+//!
 //! **Each event is one machine's.** Every machine that writes in a project
 //! holds a copy of its lists, so each would log each event. Only the machine
 //! running the list's holder logs it (`shared_lists::Standing`): the one
@@ -25,8 +34,10 @@
 //! the store says ran it last. While the store cannot say, the event is
 //! left as not seen yet, so a later look logs it: late, never lost. An event
 //! from before the list or its session came to this machine was the machine's
-//! it came from, and is not logged again. A daemon older than this logs its
-//! copies' events as its own until it is updated.
+//! it came from, and is not logged again; but a decision still open on a list
+//! that is this machine's is logged however old, since no other says it. A
+//! daemon older than this logs its copies' events as its own until it is
+//! updated.
 //!
 //! And the machine's own auto-upgrade events (auto-upgrade R-AUP-18, D8),
 //! the same way, from the binary-state record beside its binaries and the
@@ -40,17 +51,24 @@
 use super::super::auto::Config;
 use super::super::shared_lists::{self, Standing};
 use crate::daemon::lists::Store;
-use crate::daemon::registry::{write_private, Registry};
+use crate::daemon::registry::{write_private, write_private_synced, Registry};
 use gruntas_api::autoupgrade::release::{is_release, version_less};
 use gruntas_api::autoupgrade::state::{BinaryState, HaltKind};
 use gruntas_client::host_command::{Change, ChangesSince, HostAnswer, ListChange, ListEvent, UpgradeChange, UpgradeEvent, MACHINE_SESSION, MAX_RECORD};
-use gruntas_client::lists::{Decision, List, ListState};
+use gruntas_client::lists::{Decision, DecisionState, List, ListState};
 use gruntas_client::status::{Task, TaskState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "changes.json";
+/// What the lists were last seen as, in gruntas's home (`Watch::keep_in`).
+pub const SEEN: &str = "lists-seen.json";
+/// How far behind the log `SEEN` is written: longer than an event logged
+/// takes to be queued as a ring (`announce`'s `Rings::EVERY`).
+const SETTLED: jiff::SignedDuration = jiff::SignedDuration::from_mins(1);
+/// How long a list or decision `lists.json` no longer holds stays known.
+const ABSENT_KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 /// How long a change is kept.
 const KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 /// The most changes kept, however recent.
@@ -132,10 +150,37 @@ struct ListsSeen {
     /// Each decision, by id: whether it was answered.
     #[serde(default)]
     decisions: BTreeMap<String, bool>,
+    /// Those of `decisions` that `lists.json` does not hold: since when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    absent: BTreeMap<String, String>,
+}
+
+impl ListsSeen {
+    /// What `was` knew and `lists.json` does not hold `now`, kept known for
+    /// `ABSENT_KEPT`.
+    fn keep_absent(&mut self, was: &ListsSeen, store: &Store, now: jiff::Timestamp) {
+        let since = |at: Option<&String>| at.cloned().unwrap_or_else(|| now.to_string());
+        let fresh = |at: &str| at.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) < ABSENT_KEPT);
+        for l in was.lists.iter().filter(|l| store.list(&l.project, &l.key).is_none()) {
+            let at = since(l.absent.as_ref());
+            if fresh(&at) {
+                self.lists.push(ListSeen { absent: Some(at), ..l.clone() });
+            }
+        }
+        for (id, answered) in was.decisions.iter().filter(|(id, _)| store.decision(id).is_none()) {
+            let at = since(was.absent.get(id));
+            if fresh(&at) {
+                self.decisions.insert(id.clone(), *answered);
+                self.absent.insert(id.clone(), at);
+            }
+        }
+    }
 }
 
 /// A list as last seen: its state and holder, since when that holder has
-/// been deregistered, and whether its going was logged.
+/// been deregistered, whether its going was logged, whether it was this
+/// machine's to tell the person about, and since when `lists.json` does not
+/// hold it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListSeen {
@@ -147,6 +192,10 @@ struct ListSeen {
     gone_since: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     gone_logged: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ours: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    absent: Option<String>,
 }
 
 impl Log {
@@ -162,6 +211,44 @@ pub struct Watch {
     log: Option<Log>,
     store: Option<(Stamp, Store)>,
     whose: Whose,
+    home: Option<Home>,
+}
+
+/// Where what the lists were last seen as outlives a restart of the machine
+/// (the module's), as it was last written there, and what is written next,
+/// from when it was seen.
+#[derive(Debug, Default)]
+struct Home {
+    dir: PathBuf,
+    written: Option<ListsSeen>,
+    next: Option<(jiff::Timestamp, ListsSeen)>,
+}
+
+impl Home {
+    fn load(&mut self) -> Option<ListsSeen> {
+        self.written = std::fs::read(self.dir.join(SEEN)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        self.written.clone()
+    }
+
+    /// `seen` now: what it was `SETTLED` ago written. One that can't be is
+    /// tried again after as long.
+    fn keep(&mut self, seen: &ListsSeen, now: jiff::Timestamp) {
+        if let Some((at, due)) = self.next.take_if(|(at, _)| now.duration_since(*at) >= SETTLED) {
+            match self.write(&due) {
+                Ok(()) => self.written = Some(due),
+                Err(_) => self.next = Some((now.max(at), due)),
+            }
+        }
+        if self.next.is_none() && self.written.as_ref() != Some(seen) {
+            self.next = Some((now, seen.clone()));
+        }
+    }
+
+    fn write(&self, seen: &ListsSeen) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir)?;
+        write_private_synced(&self.dir, SEEN, &serde_json::to_vec(seen).map_err(std::io::Error::other)?)
+    }
 }
 
 /// Says whose each list is, given its project, key and holder session.
@@ -210,6 +297,12 @@ impl Watch {
         Watch { whose: Whose { ask: Some(Box::new(ask)), asked: None }, ..Watch::default() }
     }
 
+    /// What the lists were last seen as kept in `home` as well, past a
+    /// restart of the machine (the module's).
+    pub fn keep_in(&mut self, home: &Path) {
+        self.home = Some(Home { dir: home.to_path_buf(), ..Home::default() });
+    }
+
     /// The changes logged, oldest first, as of the last look: what the
     /// daemon publishes as its change log's segments (central state D21).
     pub fn log(&self) -> &[Change] {
@@ -235,7 +328,12 @@ impl Watch {
     /// seen.
     pub fn observe_with(&mut self, dir: &Path, tasks: &[Task], upgrade: Option<&UpgradeSeen>, now: jiff::Timestamp) {
         let store = read_lists(&mut self.store, dir);
-        let log = self.log.get_or_insert_with(|| Log::load(dir));
+        let home = &mut self.home;
+        let log = self.log.get_or_insert_with(|| {
+            let mut log = Log::load(dir);
+            log.lists = log.lists.or_else(|| home.as_mut()?.load());
+            log
+        });
         let mut at = log.changes.last().and_then(|c| c.at.parse::<jiff::Timestamp>().ok()).map_or(now, |last| now.max(last));
         let mut changed = false;
         for t in tasks {
@@ -262,6 +360,9 @@ impl Watch {
         }
         if let Some(store) = store {
             changed |= log.observe_lists(dir, store, tasks, &mut self.whose, now, &mut at);
+        }
+        if let (Some(home), Some(seen)) = (home, &log.lists) {
+            home.keep(seen, now);
         }
         if let Some(upgrade) = upgrade {
             changed |= log.observe_upgrade(upgrade, &mut at);
@@ -349,15 +450,22 @@ impl Log {
         let copies = whose.copies();
         let hosted = |session: &str| here(session) == Some(true) || tasks.iter().any(|t| t.id == session);
         let before = |a: &str, b: &str| a.parse::<jiff::Timestamp>().ok().zip(b.parse::<jiff::Timestamp>().ok()).is_some_and(|(a, b)| a < b);
+        // Never on a list that was this machine's at its last look: what
+        // happened since is its to say, its session here again or not.
+        let was_ours = |l: &List| seen_as(l).is_some_and(|b| b.ours && b.holder == l.holder.session);
         let elsewhere = |l: &List, by: &str, when: &str| {
             let came = registry.as_ref().and_then(|r| r.registered_at(by));
             copies
+                && !was_ours(l)
                 && if here(&l.holder.session) == Some(true) {
                     came.is_some_and(|came| before(when, came)) || (!hosted(by) && before(when, &l.holder.since))
                 } else {
                     seen_as(l).is_none() && when.parse::<jiff::Timestamp>().is_ok_and(|t| now.duration_since(t) > NEWS_FOR)
                 }
         };
+        // A decision still open on a list whose session is gone, however old:
+        // no other machine says it, and it rings once by its id.
+        let waits = |l: &List, d: &Decision| d.state == DecisionState::Open && here(&l.holder.session) != Some(true);
 
         let mut seen = ListsSeen::default();
         let mut events: Vec<(String, ListChange)> = Vec::new();
@@ -366,7 +474,7 @@ impl Log {
             if let Some(l) = store.lists().iter().find(|l| l.project == d.project && l.key == d.list).filter(|_| opened(d) || answered(d)) {
                 match standing(l) {
                     Standing::Mine => {
-                        if opened(d) && !elsewhere(l, &d.opened_by, &d.opened_at) {
+                        if opened(d) && (waits(l, d) || !elsewhere(l, &d.opened_by, &d.opened_at)) {
                             events.push((d.opened_by.clone(), event(l, ListEvent::DecisionOpened, Some(&d.id))));
                         }
                         if answered(d) && !d.answer.as_ref().is_some_and(|a| elsewhere(l, &l.holder.session, &a.at)) {
@@ -386,7 +494,13 @@ impl Log {
         }
         for l in store.lists() {
             let (gone_since, gone_logged) = gone(l);
-            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since, gone_logged };
+            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since, gone_logged, ours: false, absent: None };
+            s.ours = here(&l.holder.session) == Some(true)
+                || match asked.iter().any(|a| std::ptr::eq(*a, l)).then(|| standing(l)) {
+                    Some(Standing::Mine) => true,
+                    Some(Standing::Theirs { .. }) => false,
+                    Some(Standing::Unread) | None => was_ours(l),
+                };
             if ended(l) {
                 match standing(l) {
                     Standing::Mine if !l.finished_at.as_deref().is_some_and(|f| elsewhere(l, &l.holder.session, f)) => {
@@ -415,6 +529,7 @@ impl Log {
             }
             seen.lists.push(s);
         }
+        seen.keep_absent(&was, store, now);
         let changed = !events.is_empty() || first || seen != was;
         for (session, list) in events {
             *at += jiff::SignedDuration::from_nanos(1);

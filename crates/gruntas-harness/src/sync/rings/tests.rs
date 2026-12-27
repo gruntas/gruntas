@@ -789,7 +789,8 @@ fn oc06_an_event_on_a_list_three_machines_hold_is_said_once_by_the_one_running_i
 /// The machine running the list cannot send: the message is late, past a
 /// day and across a restart that empties its runtime directory, and goes
 /// once; no other machine says it meanwhile. While a machine whose list it
-/// was cannot read whose it is, the event waits too.
+/// was cannot read whose it is, the event waits too. (What it says of its
+/// lists after a restart is `central_state`'s to test, with the store.)
 #[test]
 fn oc06_a_machine_that_cannot_send_says_it_late_and_once() {
     let mut now = clock();
@@ -801,17 +802,13 @@ fn oc06_a_machine_that_cannot_send_says_it_late_and_once() {
     f.lists(at, |s| s.ask(PROJECT, "train", ask("db", true), HOLDER, at, || "dec-1".into()).map(|_| ()));
     f.run(&mut now, 5);
     assert!(f.sent().is_empty(), "late, and no other machine's to say");
-    let copy = std::fs::read(f.dirs[0].join(crate::daemon::lists::FILE)).unwrap();
     f.reboot(0);
     now = plus(now, 3 * 24 * 3600);
     f.look(now);
-    std::fs::write(f.dirs[0].join(crate::daemon::lists::FILE), copy).unwrap();
-    f.look(plus(now, 1));
     f.offline.clear();
     now = plus(now, 3600);
     f.run(&mut now, 30);
-    // Three days on, the list's agent is gone with the restart as well.
-    assert_eq!(labels(&f.sent()), ["m0 · app · Decision", "m0 · app · Agent stopped"]);
+    assert_eq!(labels(&f.sent()), ["m0 · app · Decision"]);
 
     // Its session ended as the list did, and the store is not reached.
     let mut now = clock();

@@ -336,31 +336,52 @@ impl Shared {
     /// The machine that wrote the holder's session record last runs, or ran,
     /// it: exactly one, whichever machine asks, its head fresh or not, so a
     /// machine asleep keeps its lists. With no such record (it left its
-    /// machine's board), the list's last writer.
+    /// machine's board, or that machine restarted), the one the list itself
+    /// names (`ListRecord::host`), whoever wrote it since; on a list that
+    /// names none, its last writer.
     pub fn standings(&self, lists: &[(&str, &str, &str)]) -> Result<Vec<Option<Standing>>, String> {
         let hosts = self.session_hosts(&lists.iter().map(|(_, _, holder)| *holder).collect::<Vec<_>>())?;
         let mut m = self.catch_up()?;
-        let me = self.k.device;
         let mut out = Vec::new();
         for ((project, key, _), host) in lists.iter().zip(hosts) {
             let id = self.ids.list(&self.ids.canonical_project(project), key).to_string();
-            let signer = match self.open_list(&mut m, &id) {
-                Ok(None) => {
-                    out.push(None);
-                    continue;
-                }
-                Ok(Some(h)) => Some(h.signer),
+            out.push(match self.open_list(&mut m, &id) {
+                Ok(None) => None,
+                Ok(Some(h)) => Some(self.standing(host, Some(&h))),
                 // One that does not open is not known to be this machine's.
-                Err(_) => None,
-            };
-            out.push(Some(match host {
-                Some((device, _)) if device == me => Standing::Mine,
-                Some((_, ended)) => Standing::Theirs { ended },
-                None if signer == Some(me) => Standing::Mine,
-                None => Standing::Theirs { ended: false },
-            }));
+                Err(_) => Some(self.standing(host, None)),
+            });
         }
         Ok(out)
+    }
+
+    /// `standings` of the lists `held`, as read already.
+    pub fn standings_of(&self, held: &[&Held]) -> Result<Vec<Standing>, String> {
+        let hosts = self.session_hosts(&held.iter().map(|h| h.record.list.holder.session.as_str()).collect::<Vec<_>>())?;
+        Ok(held.iter().zip(hosts).map(|(h, host)| self.standing(host, Some(h))).collect())
+    }
+
+    fn standing(&self, host: Option<(DeviceId, bool)>, held: Option<&Held>) -> Standing {
+        let me = self.k.device;
+        let mine = match (host, held) {
+            (Some((device, ended)), _) if device != me => return Standing::Theirs { ended },
+            (Some(_), _) => true,
+            (None, Some(h)) => h.record.host.as_ref().map_or(h.signer == me, |d| d.eq_ignore_ascii_case(&me.to_string())),
+            (None, None) => false,
+        };
+        if mine { Standing::Mine } else { Standing::Theirs { ended: false } }
+    }
+
+    /// The device to name as the one running `holder` in a list record
+    /// written over `over` (`ListRecord::host`): this one while its daemon
+    /// (in `dir`) has the session, else the one that wrote the session's
+    /// record last, else the one `over` names for the same holder.
+    fn hosting(&self, dir: &Path, holder: &str, over: Option<&Held>) -> Option<String> {
+        if super::lists::here(dir, holder) {
+            return Some(self.k.device.to_string());
+        }
+        let recorded = self.session_hosts(&[holder]).ok().and_then(|h| h.into_iter().next().flatten());
+        recorded.map(|(d, _)| d.to_string()).or_else(|| over.filter(|h| h.record.list.holder.session == holder).and_then(|h| h.record.host.clone()))
     }
 
     /// For each session, the device that wrote its record last and whether
@@ -920,7 +941,8 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
                 let kept = record.clone();
                 // Rulings of decisions no longer on the list go with them.
                 let rulings = over.map(|h| h.record.rulings.clone()).unwrap_or_default().into_iter().chain(new).filter(|r| record.decisions.iter().any(|d| d.id == r.decision)).collect();
-                let record = ListRecord { rulings, ..record };
+                let host = sh.hosting(dir, &record.list.holder.session, over);
+                let record = ListRecord { rulings, host, ..record };
                 let id = sh.ids.list(&sh.ids.canonical_project(project), &key).to_string();
                 let sealed = sh.seal(&record, over, read.gone.get(&id).copied()).map_err(|r| match r {
                     store::Refusal::TooLarge { size, most, .. } => Refusal::Cap { what: format!("list {key:?} sealed for the store ({size} bytes)"), most },
