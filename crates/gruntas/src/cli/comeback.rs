@@ -153,7 +153,7 @@ pub(super) fn room(dir: &Path, origin: Option<&str>, spec: Option<TaskSpec>, wai
 /// it was killed, from where it stopped. Why it waits is told `waiting`.
 pub(super) fn run(l: &Local, waiting: &dyn Fn(Option<String>)) -> Result<Kept, String> {
     let dir = detached::own();
-    let killed = dir.as_deref().and_then(|d| detached::read(d)).and_then(|r| r.back.clone().map(|b| (r, b)));
+    let killed = dir.as_deref().and_then(detached::read).and_then(|r| r.back.clone().map(|b| (r, b)));
     let (Some(dir), Some((rec, back))) = (dir.as_deref(), killed) else {
         let _room = delegate::admitted(&l.cwd, waiting);
         dir.iter().for_each(|d| detached::begin(d));
