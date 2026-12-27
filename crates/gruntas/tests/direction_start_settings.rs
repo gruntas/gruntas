@@ -36,7 +36,9 @@ impl Sandbox {
 
     fn command_in(&self, dir: &Path, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-        c.args(args).env_clear().env("PATH", std::env::var("PATH").unwrap_or_default()).env("HOME", self.root.join("home")).env("GRUNTAS_NO_UPDATE_CHECK", "1").current_dir(dir);
+        // The test's own programs first, where it puts some in `bin`.
+        let path = format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        c.args(args).env_clear().env("PATH", path).env("HOME", self.root.join("home")).env("GRUNTAS_NO_UPDATE_CHECK", "1").current_dir(dir);
         c
     }
 
@@ -187,8 +189,41 @@ fn oc01_trusting_a_chat_says_when_every_command_will_ask_and_why() {
     if gruntas_harness::instances::find_binary("socat", &path).is_some() {
         assert!(said.contains("git config carries a login") && said.contains("remote's address"), "{said}");
     }
-    let why = gruntas_harness::confine::asks_because(&b.repo(), "/nonexistent").unwrap();
-    assert!(why.contains("socat") && why.contains("Install it"), "{why}");
+    let asks = gruntas_harness::confine::asks_because(&b.repo(), "/nonexistent").unwrap();
+    assert!(!asks.claude_only && asks.why.contains("socat") && asks.why.contains("Install it"), "{asks:?}");
+}
+
+/// Where bubblewrap runs but not inside itself, only Claude Code's commands
+/// ask: it says so of Claude Code, and that pi's run. With a login in the
+/// clone's config too, which stops both, it says that of both.
+#[test]
+fn oc01_trusting_a_chat_names_claude_code_where_only_its_commands_will_ask() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let real = gruntas_harness::instances::find_binary("bwrap", &path);
+    let (Some(real), true, true) = (real, gruntas_harness::start_settings::sandboxed(), gruntas_harness::instances::find_binary("socat", &path).is_some()) else {
+        eprintln!("no sandbox here: skipped");
+        return;
+    };
+    let b = Sandbox::new("nests");
+    let bwrap = b.root.join("bin/bwrap");
+    std::fs::create_dir_all(b.root.join("bin")).unwrap();
+    std::fs::write(&bwrap, format!("#!/bin/sh\ncase \"$*\" in *\" {} \"*) echo 'no nesting here' >&2; exit 1;; esac\nexec {} \"$@\"\n", bwrap.display(), real.display())).unwrap();
+    std::fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let trust = |more: &[&str]| {
+        let (ok, screen) = b.at_terminal(&b.repo(), &[&["trust", "--chat"], more].concat(), false);
+        println!("{screen}");
+        assert!(ok, "{screen}");
+        screen.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let said = trust(&[]);
+    assert!(said.contains("On pi they run any command without asking, in a sandbox") && said.contains("On Claude Code, as things are, they ask you about every command: bubblewrap cannot make a sandbox inside a sandbox here: no nesting here"), "{said}");
+    assert!(!said.contains("As things are, they ask") && !said.contains("On Claude Code and pi"), "{said}");
+    let on = |said: String| said.split_whitespace().collect::<String>();
+    assert!(on(trust(&["--json"])).contains(r#""chat_asks_on":["claude"]"#));
+    std::fs::write(b.repo().join(".git/config"), "[remote \"origin\"]\n\turl = https://ada@github.com/a/b.git\n").unwrap();
+    let said = trust(&[]);
+    assert!(said.contains("As things are, they ask you about every command: the project's git config carries a login"), "{said}");
+    assert!(on(trust(&["--json"])).contains(r#""chat_asks_on":["claude","pi"]"#));
 }
 
 /// D13: `gruntas trust --chat` opts the repo in only at a person's

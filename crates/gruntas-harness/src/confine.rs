@@ -82,6 +82,46 @@ const LOGINS: [&str; 4] = [".git-credentials", ".netrc", ".npmrc", ".config/git/
 /// at. Git is told to pass over each that is not tracked (2.1.347's).
 const MASKED: [&str; 14] = [".bash_profile", ".bashrc", ".claude", ".gitconfig", ".gitmodules", ".idea", ".mcp.json", ".profile", ".ripgreprc", ".vscode", ".zprofile", ".zshrc", ".zshenv", ".zlogin"];
 
+/// `git` as a confined command's bash runs it, handed in as an exported
+/// function: no file a command could change for the next one.
+///
+/// After every commit git deletes the refs of a merge or a pick it ended
+/// (`AUTO_MERGE` always, there or not), and to delete any ref it first locks
+/// the clone's `packed-refs`, which is read-only here and stays so. No
+/// setting turns that off (2.56), so the commit is made, the refs stay, and
+/// git prints an error a model takes for the commit's. This deletes them,
+/// which are the worktree's own files, and says nothing. Where the commit
+/// failed, the error is a hook's, and is said.
+const GIT: &str = r#"() {
+  local n=1
+  while :; do
+    case "${!n-}" in
+      -C|-c|--git-dir|--work-tree|--namespace) n=$((n+2));;
+      -*) n=$((n+1));;
+      *) break;;
+    esac
+  done
+  if [ "${!n-}" != commit ]; then command git "$@"; return; fi
+  (
+    set +eux
+    { command git "$@" 2>&1 >&3 3>&- | (
+      s=0
+      while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in *"/packed-refs.lock'"*) s=1;; *) printf '%s\n' "$l" >&2;; esac
+      done
+      exit $s
+    ); s=("${PIPESTATUS[@]}"); } 3>&1
+    if [ "${s[1]}" = 1 ]; then
+      if [ "${s[0]}" = 0 ]; then
+        d=$(command git "${@:1:n-1}" rev-parse --absolute-git-dir) && rm -f "$d/CHERRY_PICK_HEAD" "$d/REVERT_HEAD" "$d/AUTO_MERGE"
+      else
+        echo "error: packed-refs could not be locked: the clone's git directory is read-only here" >&2
+      fi
+    fi
+    exit "${s[0]}"
+  )
+}"#;
+
 /// Where a turn runs, and what is known of this machine.
 pub struct Place<'a> {
     pub gruntas_home: &'a Path,
@@ -214,11 +254,23 @@ fn no_login(common: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Why every command of a session is asked about, and on which harnesses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asks {
+    pub why: String,
+    /// On Claude Code alone: pi's commands still run unasked.
+    pub claude_only: bool,
+}
+
 /// Why every command of a session started from a chat in the clone at `root`
-/// would be asked about here, on Claude Code and pi, as far as is known
-/// before one starts; None where nothing says so.
-pub fn asks_because(root: &Path, path: &str) -> Option<String> {
-    machine(path, true).and_then(|()| no_login(&root.join(".git"))).err()
+/// would be asked about here, on Claude Code and pi or on Claude Code alone,
+/// as far as is known before one starts; None where nothing says so.
+pub fn asks_because(root: &Path, path: &str) -> Option<Asks> {
+    // What stops both first.
+    if let Err(why) = machine(path, false).and_then(|()| no_login(&root.join(".git"))) {
+        return Some(Asks { why, claude_only: false });
+    }
+    machine(path, true).err().map(|why| Asks { why, claude_only: true })
 }
 
 /// The fence `place`'s commands run in unasked, on Claude Code (`claude`)
@@ -438,6 +490,7 @@ fn commands_env(place: &Place, fence: &Fence, scratch: &Path) -> Vec<(String, St
             set(&format!("GIT_{who}_EMAIL"), email.clone());
         }
     }
+    set("BASH_FUNC_git%%", GIT.into());
     for (k, v) in place.turn_env {
         set(k, v.clone());
     }

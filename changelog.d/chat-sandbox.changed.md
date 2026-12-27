@@ -5,7 +5,8 @@
   runs in a sandbox that shows it that project and the public internet,
   and none of your SSH keys, sign-ins, cloud logins, environment
   variables, other projects or local services. In your clone's git
-  directory it can write only what a commit on its own branch needs.
+  directory it can write only what a commit on its own branch needs, and
+  a rebase it leaves unfinished is dropped when its turn ends.
   Where the sandbox can't be shown to be in force, nothing runs unasked,
   and the question says why: most often `socat` is not installed, or a
   remote's address in the clone holds a login. `gruntas trust --chat`

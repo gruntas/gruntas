@@ -140,15 +140,17 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         }
         return Err(fail("cannot_trust", e));
     }
-    // Said before a session is started and every command of it asks.
+    // Said before a session is started and every command of it asks: why, and
+    // whether on Claude Code alone.
     #[cfg(unix)]
-    let asks = (at.is_some() && start_settings::sandboxed()).then(|| gruntas_harness::confine::asks_because(&root, &ctx.env("PATH"))).flatten();
+    let asks = (at.is_some() && start_settings::sandboxed()).then(|| gruntas_harness::confine::asks_because(&root, &ctx.env("PATH"))).flatten().map(|a| (a.why, a.claude_only));
     #[cfg(not(unix))]
-    let asks: Option<String> = None;
+    let asks: Option<(String, bool)> = None;
     if ctx.format != Format::Human {
         let mut data = json!({ "directory": shown, "trusted": true });
         if at.is_some() {
-            data["chat_asks_because"] = json!(asks);
+            data["chat_asks_because"] = json!(asks.as_ref().map(|(why, _)| why));
+            data["chat_asks_on"] = json!(asks.as_ref().map(|(_, claude_only)| if *claude_only { vec!["claude"] } else { vec!["claude", "pi"] }));
             data["chat"] = json!(true);
             data["chat_expires"] = json!(chats.ends_ms(&root).and_then(stamp));
         }
@@ -164,7 +166,8 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "It takes sessions from a chat now, for {OPT_IN_DAYS} days, until {until}, at most {CHAT_STARTS_A_DAY} a day.");
         let _ = match &asks {
             None => writeln!(ctx.io.stdout, "On Claude Code and pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Codex they ask you about every command."),
-            Some(why) => writeln!(ctx.io.stdout, "As things are, they ask you about every command: {why}. Once that is put right, on Claude Code and pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Codex they always ask."),
+            Some((why, true)) => writeln!(ctx.io.stdout, "On pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Claude Code, as things are, they ask you about every command: {why}. Once that is put right, they run any there too. On Codex they always ask."),
+            Some((why, false)) => writeln!(ctx.io.stdout, "As things are, they ask you about every command: {why}. Once that is put right, on Claude Code and pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Codex they always ask."),
         };
         let _ = writeln!(ctx.io.stdout, "Merges, deploys and anything outside the sandbox still ask you. Chat messages are not signed: whoever can write in your chat can start work here and read this project's code, and any secret kept in it, such as an .env.");
         let _ = writeln!(ctx.io.stdout, "To renew it, run {OPT_IN_COMMAND} here again. To end it now, gruntas trust --chat --revoke.");

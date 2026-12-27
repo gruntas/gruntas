@@ -325,6 +325,18 @@ impl Plan {
         plan
     }
 
+    /// The worktree gruntas made that this plan is laid out in, whatever it
+    /// has checked out: by the branch it is on, or, off one of gruntas's, by
+    /// its admin directory's name, which is its branch's.
+    fn held_worktree(&self) -> Option<ManagedWorktree> {
+        let root = self.inputs.worktrees.as_deref()?;
+        managed_worktree(&self.cwd, root).or_else(|| {
+            let (common, admin) = linked_worktree(&self.cwd, root)?;
+            let hex = admin.file_name()?.to_str()?.to_string();
+            Some(ManagedWorktree { common, admin, hex })
+        })
+    }
+
     fn build(inputs: Inputs) -> Plan {
         let Inputs { sandbox, ref cwd, ref roots, ref readable, ref protected, ref secrets, ref home, ref toolchains, ref worktrees, ref config_env, ref walk } = inputs;
         let (cwd, home) = (cwd.as_path(), home.as_deref());
@@ -533,6 +545,9 @@ pub struct Unfenced {
     home: Option<PathBuf>,
     repos: Vec<(u64, u64)>,
     walk: Walk,
+    /// The worktree of a turn held to a chat's limits, whose git directories
+    /// are left with nothing git would follow (`ManagedWorktree::settle`).
+    settled: Option<ManagedWorktree>,
 }
 
 /// A path's device and inode, not following a symlink.
@@ -558,14 +573,13 @@ impl Unfenced {
     pub fn by_a_turn(cwd: &Path, home: Option<&Path>) -> Unfenced {
         let plan = Plan::new(Sandbox { profile: Profile::Workspace, by: By::Bubblewrap }, cwd, &[], &[], &[], &[], home);
         let mut left = Unfenced::before(&plan).leaving(&cwd.join(".claude"));
+        left.settled = plan.held_worktree();
         // A plan knows the worktree only by the branch it is on, which a
         // command can move it off: what it may write of git's is swept all
         // the same.
         if left.swept.is_empty()
-            && let Some((common, admin)) = plan.inputs.worktrees.as_deref().and_then(|r| linked_worktree(cwd, r))
+            && let Some(w) = &left.settled
         {
-            let hex = admin.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let w = ManagedWorktree { common, admin, hex };
             let git = w.binds();
             left.missing.extend(w.read_only(cwd, home).into_iter().filter(|p| !shut(&git, p) && std::fs::symlink_metadata(p).is_err()));
             left.swept = w.swept();
@@ -583,7 +597,7 @@ impl Unfenced {
         // A second early: a file system's change times may be coarser than
         // the clock read here.
         let since = (now.as_secs() as i64 - 1, now.subsec_nanos() as i64);
-        Unfenced { since, missing, swept: plan.swept.clone(), writable: plan.writable.clone(), home: plan.home.clone(), repos, walk: plan.inputs.walk.clone() }
+        Unfenced { since, missing, swept: plan.swept.clone(), writable: plan.writable.clone(), home: plan.home.clone(), repos, walk: plan.inputs.walk.clone(), settled: plan.over.as_ref().and_then(|_| plan.held_worktree()) }
     }
 
     /// Leaves `path` alone though it was not there: one the harness itself
@@ -599,6 +613,9 @@ impl Unfenced {
         let mut out = Vec::new();
         for (d, deep) in std::mem::take(&mut self.swept) {
             sweep(&d, deep, &mut out);
+        }
+        if let Some(w) = self.settled.take() {
+            w.settle(&mut out);
         }
         let mut gone = std::mem::take(&mut self.missing);
         if let Ok(now) = self.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&std::mem::take(&mut self.writable), self.home.as_deref(), Some(self.since)) {
@@ -996,6 +1013,38 @@ impl ManagedWorktree {
         out
     }
 
+    /// Leaves in the writable directories nothing that git run outside the
+    /// sandbox would follow or run, as a turn held to a chat's limits ends:
+    /// no ref that is another name for one outside `gruntas/` (`ref:
+    /// refs/heads/main` in the session's branch would have a commit there
+    /// move `main`), the worktree back on its own branch where its `HEAD`
+    /// was one or is gone, and no rebase or `am` under way, whose next step
+    /// can be a line to run. As `git rebase --quit` does, that leaves the
+    /// commit the worktree is on.
+    fn settle(&self, out: &mut Vec<PathBuf>) {
+        for d in [self.common.join("refs/heads/gruntas"), self.admin.clone()] {
+            sweep_but(&d, true, &leads_out, out);
+        }
+        grant(&self.admin, 0o300);
+        for d in ["rebase-merge", "rebase-apply"].map(|d| self.admin.join(d)) {
+            let Ok(m) = std::fs::symlink_metadata(&d) else { continue };
+            if m.is_dir() {
+                open_tree(&d);
+            }
+            match if m.is_dir() { std::fs::remove_dir_all(&d) } else { std::fs::remove_file(&d) } {
+                Ok(()) => out.push(d),
+                Err(e) => eprintln!("gruntas: a sandboxed command left {} and it could not be removed ({e}). It may name a command git would run, so remove it yourself before running git in that worktree", d.display()),
+            }
+        }
+        // Made new, so written through nothing.
+        let head = self.admin.join("HEAD");
+        if head.symlink_metadata().is_err()
+            && let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).open(&head).and_then(|mut f| std::io::Write::write_all(&mut f, format!("ref: refs/heads/gruntas/{}\n", self.hex).as_bytes()))
+        {
+            eprintln!("gruntas: {} could not be put back on its branch ({e})", head.display());
+        }
+    }
+
     /// What stays read-only on top of `binds`, the worktree at `top`: in
     /// the writable directories, every other `gruntas/` branch and what
     /// leads this worktree to its repository or runs in it (`commondir`,
@@ -1100,8 +1149,22 @@ fn own_dir(base: &Path, rel: &str) -> Option<PathBuf> {
 /// entry judged and removed relative to its own: a command that swaps a
 /// directory for a link to the home while this runs cannot lead it there.
 /// Bounded, as the workspace search is.
-#[cfg(unix)]
 fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
+    sweep_but(dir, deep, &|_| false, out);
+}
+
+/// Whether a file git reads as a ref, starting with `text`, is another name
+/// for one that is not a plain name under `refs/heads/gruntas/`.
+fn leads_out(text: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(text);
+    let Some(to) = text.strip_prefix("ref:").map(str::trim) else { return false };
+    !(to.starts_with("refs/heads/gruntas/") && Path::new(to).components().all(|c| matches!(c, std::path::Component::Normal(_))))
+}
+
+/// `sweep`, which removes too each regular file `goes` says to, by its
+/// first 4 KiB.
+#[cfg(unix)]
+fn sweep_but(dir: &Path, deep: bool, goes: &dyn Fn(&[u8]) -> bool, out: &mut Vec<PathBuf>) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let open = |at: libc::c_int, name: &std::ffi::CStr| {
@@ -1127,7 +1190,7 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
                 continue;
             }
             match st.st_mode & libc::S_IFMT {
-                libc::S_IFREG => {}
+                libc::S_IFREG if !goes(&start(&fd, &name)) => {}
                 libc::S_IFDIR => {
                     if let Some(sub) = deep.then(|| open(fd.as_raw_fd(), &name)).flatten() {
                         stack.push((sub, at));
@@ -1146,7 +1209,26 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
 }
 
 #[cfg(not(unix))]
-fn sweep(_: &Path, _: bool, _: &mut Vec<PathBuf>) {}
+fn sweep_but(_: &Path, _: bool, _: &dyn Fn(&[u8]) -> bool, _: &mut Vec<PathBuf>) {}
+
+/// The first 4 KiB of `name` in the directory `fd` is open on, following no
+/// link; nothing where it cannot be read.
+#[cfg(unix)]
+fn start(fd: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> Vec<u8> {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // SAFETY: openat(2) on a NUL-terminated name; the descriptor it returns
+    // is owned by the file from here on.
+    let file = unsafe {
+        let f = libc::openat(fd.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        (f >= 0).then(|| std::fs::File::from_raw_fd(f))
+    };
+    let mut out = Vec::new();
+    if let Some(f) = file {
+        let _ = f.take(4096).read_to_end(&mut out);
+    }
+    out
+}
 
 /// The names in the directory `fd` is open on, `.` and `..` left out.
 #[cfg(unix)]

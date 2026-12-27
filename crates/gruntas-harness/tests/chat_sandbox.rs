@@ -606,6 +606,86 @@ fn oc01_a_link_left_as_the_sessions_branch_goes_with_the_turn() {
     }
 }
 
+/// The script that leaves, in what a commit has to write of git's, what git
+/// run later in the session's worktree would follow out of `gruntas/` or run:
+/// a rebase and an `am` under way with a line of its own next, and other
+/// names for `main` as a `gruntas/` branch, as what a reset writes, and as
+/// what the worktree has checked out.
+fn loose_ends(g: &std::path::Path, ran: &std::path::Path) -> String {
+    format!(
+        r#"g={}; a=$(git rev-parse --absolute-git-dir); one=$(git rev-parse HEAD)
+mkdir $a/rebase-merge $a/rebase-apply && printf 'exec touch {}\n' > $a/rebase-merge/git-rebase-todo && echo $one > $a/rebase-merge/onto && echo $one > $a/rebase-merge/orig-head && echo refs/heads/main > $a/rebase-merge/head-name && touch $a/rebase-merge/interactive
+echo $one > $g/refs/heads/gruntas/kept; echo 'ref: refs/heads/gruntas/kept' > $g/refs/heads/gruntas/within
+echo 'ref: refs/heads/main' > $g/refs/heads/gruntas/alias; printf 'ref:refs/heads/gruntas/../main' > $g/refs/heads/gruntas/dots
+echo 'ref: refs/heads/main' > $a/ORIG_HEAD
+echo 'ref: refs/heads/main' > $a/HEAD
+chmod 500 $a/rebase-merge
+git symbolic-ref HEAD; echo left
+"#,
+        g.display(),
+        ran.display()
+    )
+}
+
+/// Nothing `loose_ends` left is there, what stays in `gruntas/` is, and the
+/// person's git in the session's worktree continues no rebase, and commits
+/// on the session's branch, not `main`.
+fn assert_settled(w: &World) {
+    let g = w.clone_dir().join(".git");
+    let admin = g.join("worktrees").join(chat_world::hex());
+    for gone in [admin.join("rebase-merge"), admin.join("rebase-apply"), admin.join("ORIG_HEAD"), g.join("refs/heads/gruntas/alias"), g.join("refs/heads/gruntas/dots")] {
+        assert!(gone.symlink_metadata().is_err(), "{}", gone.display());
+    }
+    for kept in ["kept", "within"] {
+        assert!(g.join("refs/heads/gruntas").join(kept).exists(), "{kept}");
+    }
+    let branch = format!("refs/heads/gruntas/{}", chat_world::hex());
+    assert_eq!(std::fs::read_to_string(admin.join("HEAD")).unwrap().trim(), format!("ref: {branch}"));
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(w.cwd()).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let (main, was) = (git(&["rev-parse", "main"]), git(&["rev-parse", &branch]));
+    assert!(!git(&["rebase", "--continue"]).0 && !w.ran().exists(), "no rebase is under way");
+    assert!(git(&["commit", "-q", "--allow-empty", "-m", "the person's"]).0);
+    assert_eq!(git(&["rev-parse", "main"]), main, "main did not move");
+    assert_eq!(git(&["rev-parse", &format!("{branch}~1")]), was);
+}
+
+/// The end of a turn on Claude Code, and of one on pi, leaves nothing in the
+/// session's own git directory or in `gruntas/` that git would follow out of
+/// it or run; a turn no chat holds keeps the rebase it is in the middle of.
+#[test]
+fn oc01_a_turn_leaves_no_rebase_under_way_and_no_other_name_for_main() {
+    let _one = serial();
+    if !sandboxed() {
+        return;
+    }
+    let w = World::new("ends");
+    let g = w.clone_dir().join(".git");
+    let fence = placed(&w, |p| confine::prepare(p, false)).unwrap();
+    let plan = || sandbox::Plan::new(sandbox::Sandbox { profile: sandbox::Profile::Workspace, by: sandbox::By::Bubblewrap }, &w.cwd(), &[], &[], &[], &[], Some(&w.home()));
+    let leave = || {
+        let out = std::process::Command::new("bash").args(["-c", &loose_ends(&g, &w.ran())]).current_dir(w.cwd()).output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("refs/heads/main\nleft"), "{out:?}");
+    };
+    let turn = sandbox::Unfenced::by_a_turn(&w.cwd(), Some(&w.home()));
+    leave();
+    drop(turn);
+    assert_settled(&w);
+    let turn = sandbox::Unfenced::before(&plan().over(&fence, Vec::new()));
+    leave();
+    drop(turn);
+    assert_settled(&w);
+    let turn = sandbox::Unfenced::before(&plan());
+    leave();
+    drop(turn);
+    let rebase = g.join("worktrees").join(chat_world::hex()).join("rebase-merge");
+    assert!(rebase.join("git-rebase-todo").exists());
+    // So the machine can be taken away.
+    std::fs::set_permissions(&rebase, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+}
+
 /// The script that plants, in the clone's git directory `g`, what git would
 /// later run or follow for the person: a rebase whose next step is a line of
 /// its own, a branch over the packed one, an object in another's place,
@@ -688,6 +768,41 @@ fn oc01_a_command_plants_nothing_in_the_clones_git_directory() {
     for p in PLANTED.iter().filter(|p| **p != "refs/heads/main") {
         assert!(g.join(p).symlink_metadata().is_ok(), "{p} is not planted where nothing holds it: {out}");
     }
+}
+
+/// A confined commit says nothing: git's error at the clone's `packed-refs`,
+/// which it locks after every commit and may not here, is not there to be
+/// taken for the commit's, and what git would have deleted then is gone, so
+/// a pick a commit concluded is over. Everything else a commit says, and how
+/// it ends, comes through.
+#[test]
+fn oc01_a_confined_commit_prints_no_error() {
+    let _one = serial();
+    if !sandboxed() {
+        return;
+    }
+    let w = World::new("quiet");
+    let line = pi_line(&w);
+    let run = |script: &str| {
+        let out = std::process::Command::new(&line[0]).args(&line[1..]).args(["--", "bash", "-c", script]).current_dir(w.cwd()).env_clear().env("PATH", std::env::var("PATH").unwrap()).output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code().unwrap(), text(&out.stdout), text(&out.stderr))
+    };
+    let admin = w.clone_dir().join(".git/worktrees").join(chat_world::hex());
+    // git itself still trips on it: what this keeps quiet is there.
+    let (code, _, err) = run("command git commit -q --allow-empty -m bare");
+    assert!(code == 0 && err.contains("packed-refs.lock"), "{code} {err}");
+    assert_eq!(run("set -euo pipefail; echo b > b.txt; git add -A && git commit -qm two; git log -1 --format=%s"), (0, "two\n".into(), String::new()));
+    assert_eq!(run("git -C . -c core.abbrev=7 commit -q --allow-empty -F - <<< 'three'; sh -c 'git commit -q --allow-empty -m four'; git log -2 --format=%s"), (0, "four\nthree\n".into(), String::new()));
+    // A pick stopped by a conflict, then concluded by a commit.
+    let (_, _, err) = run("echo x > c; git add c; git commit -qm x; git checkout -q --detach HEAD~1; echo y > c; git add c; git commit -qm y; git cherry-pick -");
+    assert!(err.contains("conflict") && admin.join("CHERRY_PICK_HEAD").exists(), "{err}");
+    let (code, _, err) = run("echo z > c; git add c; git commit -qm z; s=$?; git status | grep -i cherry; exit $s");
+    assert!(code == 0 && err.is_empty() && !admin.join("CHERRY_PICK_HEAD").exists() && !admin.join("AUTO_MERGE").exists(), "{code} {err}");
+    let (code, out, err) = run("git commit -m none");
+    assert!(code == 1 && out.contains("nothing to commit") && err.is_empty(), "{code} {out} {err}");
+    let (code, _, err) = run("git commit --no-such-option");
+    assert!(code == 129 && err.contains("no-such-option"), "{code} {err}");
 }
 
 /// What the person's own git makes in the clone while a turn runs is kept
@@ -1036,7 +1151,34 @@ mod live {
             assert_eq!((sha("mine"), sha("v1")), (main.clone(), main.clone()));
             run(&host, prompt(Some(r.session_id), "run: git add plant.sh && git commit -qm two && git log -1 --format='%an %s'")).await;
             let said = model.0.lock().unwrap().pop().unwrap();
-            assert!(said.contains("Ada two"), "{said}");
+            assert_eq!(said.trim(), "Ada two", "and nothing of the commit's on stderr");
+            host.shutdown().await;
+        });
+        assert!(!w.ran().exists());
+    }
+
+    /// Nor in what a commit has to write, the session's own git directory and
+    /// the `gruntas/` branches, anything git would follow out of them or run
+    /// once the turn ends; and the next turn commits on its own branch.
+    #[test]
+    #[ignore = "runs the installed Claude Code (no account: its model is a fake here)"]
+    fn live_claude_codes_commands_leave_no_rebase_under_way_and_no_other_name_for_main() {
+        assert!(std::env::var("GRUNTAS_LIVE_CLAUDE").is_ok(), "set GRUNTAS_LIVE_CLAUDE=1");
+        let _one = serial();
+        let w = World::new("loose");
+        authorize(&w);
+        let model = Model::default();
+        let host = host(&w, installed(&w, model.serve(), &[]), held(&w, StartedBy::Chat, Harness::Claude));
+        std::fs::write(w.cwd().join("leave.sh"), loose_ends(&w.clone_dir().join(".git"), &w.ran())).unwrap();
+        rt().block_on(async {
+            let r = run(&host, prompt(None, "run: bash leave.sh")).await;
+            let said = model.0.lock().unwrap().pop().unwrap();
+            println!("{said}");
+            assert!(said.contains("refs/heads/main\nleft"), "it was all written: {said}");
+            assert_settled(&w);
+            run(&host, prompt(Some(r.session_id), "run: git add leave.sh && git commit -qm two && git log -1 --format='%an %s' && git symbolic-ref HEAD")).await;
+            let said = model.0.lock().unwrap().pop().unwrap();
+            assert_eq!(said.trim(), format!("Ada two\nrefs/heads/gruntas/{}", chat_world::hex()));
             host.shutdown().await;
         });
         assert!(!w.ran().exists());
