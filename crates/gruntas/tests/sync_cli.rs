@@ -2195,7 +2195,8 @@ fn oc07_a_task_outlives_the_service_that_started_it() {
 /// OC07: with commands let on B, a task that stays on B still runs none in
 /// `plan`, its directory's or its asker's: it is refused before it starts,
 /// saying why, delegated at once or queued in the backlog, and one that runs
-/// none runs in `plan`. In no such mode it runs them.
+/// none runs in `plan`. So it is where only the checkout's own
+/// `settings.local.json` says `plan`. In no such mode it runs them.
 #[test]
 fn oc07_a_task_here_is_held_to_plan() {
     let w = World::new("oc07-plan");
@@ -2230,20 +2231,33 @@ fn oc07_a_task_here_is_held_to_plan() {
     assert!(!err && modes()[before..] == ["plan"], "{said} {:?}", modes());
     // Queued by that session, it is held to its mode in the backlog's own
     // process too, which knows no session.
-    let (said, err, queued) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "detach": true}));
-    assert!(!err, "{said}");
-    let deadline = Instant::now() + Duration::from_secs(90);
-    loop {
-        let (said, _, now) = mcp.call("gruntas_backlog", serde_json::json!({"task_id": queued["task_id"]}));
-        if now["status"] == "failed" {
-            assert!(said.contains("plan mode, which runs no commands"), "{said}");
-            break;
+    let queued_is_refused = |mcp: &mut Mcp| {
+        let (said, err, queued) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "detach": true}));
+        assert!(!err, "{said}");
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let (said, _, now) = mcp.call("gruntas_backlog", serde_json::json!({"task_id": queued["task_id"]}));
+            if now["status"] == "failed" {
+                assert!(said.contains("plan mode, which runs no commands"), "{said}");
+                break;
+            }
+            assert!(now["status"] != "done" && Instant::now() < deadline, "{said}");
+            std::thread::sleep(Duration::from_millis(250));
         }
-        assert!(now["status"] != "done" && Instant::now() < deadline, "{said}");
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    assert_eq!(modes()[before..], ["plan"], "it was not started");
+        assert_eq!(modes()[before..], ["plan"], "it was not started");
+    };
+    queued_is_refused(&mut mcp);
+    // The directory's plan is in a file git ignores, which the worktree a
+    // queued task runs in lacks: the clone's holds it.
+    let local = b.repo.join(".claude/settings.local.json");
+    std::fs::create_dir_all(b.repo.join(".claude")).unwrap();
+    std::fs::write(b.repo.join(".git/info/exclude"), ".claude/settings.local.json\n").unwrap();
+    std::fs::write(&local, serde_json::json!({"permissions": {"defaultMode": "plan"}}).to_string()).unwrap();
     let mut mcp = Mcp::start(&b);
+    let (said, err, _) = delegate(&mut mcp, true);
+    assert!(err && said.contains("plan mode, which runs no commands"), "{said}");
+    queued_is_refused(&mut mcp);
+    std::fs::remove_file(&local).unwrap();
     let (_, _, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": WRITES, "host": "b"}));
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
     assert!(!err && b.repo.join("ran.txt").exists(), "{said}");
@@ -2558,7 +2572,7 @@ fn alloc_10_with_this_machine_busy_gruntas_mcp_runs_the_task_on_the_other() {
     mid_work(&b);
     let _ci = all_build_slots(&b);
     let mut mcp = Mcp::start(&b);
-    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED}));
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "commands": false}));
     assert!(!err, "{said}");
     let id = started["task_id"].as_str().unwrap().to_string();
     // Collected a little at a time, so a task still waiting for room fails

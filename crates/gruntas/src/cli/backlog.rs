@@ -456,6 +456,10 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let root = gruntas_api::home::worktrees_root(&env).ok_or("gruntas found no home directory for its worktrees")?;
     let landing = handoff::apply(&bundle, &repo, &root)?;
+    // Held to the clone's own settings, in the same directory of it.
+    let top = landing.worktree.path.canonicalize().unwrap_or_else(|_| landing.worktree.path.clone());
+    let there = landing.cwd.strip_prefix(&top).map_or(repo.clone(), |sub| repo.join(sub));
+    let _ = super::delegate::CLONE.set(there.ancestors().find(|d| d.is_dir()).unwrap_or(&repo).to_path_buf());
     // A child run here works in this process's directory: the landing.
     std::env::set_current_dir(&landing.cwd).map_err(|e| format!("{} could not be entered: {e}", landing.cwd.display()))?;
     let placer = super::delegate::placer().ok_or("gruntas is not set up to sync on this machine")?;

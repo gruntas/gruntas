@@ -156,7 +156,7 @@ fn named(registry: &Registry, name: &str) -> Result<ModelRef, String> {
 /// itself.
 pub fn run_local() -> RunLocal {
     Box::new(|spec, model, w| {
-        let mode = mode(&spec.cwd, spec.permission_mode.or(spec.session_mode), spec.commands)?;
+        let mode = mode(CLONE.get().unwrap_or(&spec.cwd), &spec.cwd, spec.permission_mode.or(spec.session_mode), spec.commands)?;
         let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: Some(mode), budget: spec.budget, cwd: spec.cwd.clone(), only: spec.only.clone() };
         if OWN_PROCESS.load(std::sync::atomic::Ordering::SeqCst) {
             let _room = admitted(&l.cwd, w.waiting);
@@ -200,12 +200,22 @@ const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
 /// itself.
 pub(super) static OWN_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The directory of this machine's clone a backlog task's worktree stands
+/// for (OC07): its mode is the task's, as it is one another machine sent's,
+/// since a worktree lacks what git ignores, `.claude/settings.local.json`.
+pub(super) static CLONE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
 /// The mode a task in `cwd` runs in here (`host_command::local_mode`): of
-/// the directory's own mode, the one it was `asked` for in, and whether the
-/// person let tasks run `commands`. One that will run them and would run in
-/// `plan`, which runs none, is refused before it starts.
-fn mode(cwd: &std::path::Path, asked: Option<PermissionMode>, commands: bool) -> Result<PermissionMode, String> {
-    let own = super::host::own_ctx(&super::flags::Flags::default(), |ctx| own_mode(ctx, cwd))?;
+/// the own mode of `clone`, the directory whose settings are the person's
+/// (`cwd` itself, but for a worktree's), the one it was `asked` for in, and
+/// whether the person let tasks run `commands`. `cwd`'s own `plan` holds it
+/// too. One that will run them and would run in `plan`, which runs none, is
+/// refused before it starts.
+fn mode(clone: &std::path::Path, cwd: &std::path::Path, asked: Option<PermissionMode>, commands: bool) -> Result<PermissionMode, String> {
+    let own = super::host::own_ctx(&super::flags::Flags::default(), |ctx| match own_mode(ctx, cwd)? {
+        own if own == PermissionMode::Plan || clone == cwd => Ok(own),
+        _ => own_mode(ctx, clone),
+    })?;
     let mode = gruntas_client::host_command::local_mode(own, asked, commands, commands_let());
     if commands && mode == PermissionMode::Plan {
         let whose = if own == PermissionMode::Plan { "this directory's settings start it in" } else { "what asked for it is in" };
