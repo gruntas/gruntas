@@ -549,7 +549,10 @@ line instead of running it with your own shell tool: `{"command": "cargo test
 --workspace"}`. It runs on whichever of your machines has room, against this
 working tree's exact state (uncommitted changes included), in a fresh worktree
 there, with no agent and no model, and answers with the exit code and the last
-100 lines of output. Name the files it writes that you need in `artifacts`
+100 lines of output. Uncommitted changes not known to be your session's own are
+left out and named in `left_out`: another session's, and a file a command
+deleted, which is there again when yours runs. Commit what it needs. Name the
+files it writes that you need in `artifacts`
 (`["target/nextest/junit.xml", "coverage/**"]`): those are copied into your
 working tree, and nothing else it writes is. If it outlasts `wait_seconds`
 (540 by default) it answers with a `task_id`; keep working and collect it with

@@ -48,7 +48,7 @@ pub(super) fn chats(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 /// What a person is told before they let tasks run commands here.
-const RISK: &str = "This lets a task sent from any of your own machines run any command on this one, as you, with nobody asked first.\nAn agent chooses the commands: it can delete files, install software, use the keys and logins kept here and reach your network.\nA prompt it reads in a repository or on a web page can steer it, and anyone who controls one of your other machines can send it.\nYour deny rules here still hold. Tasks from teammates and from a phone or a browser are not let run commands by it.";
+const RISK: &str = "This lets a task sent from any of your own machines run any command on this one, as you, with nobody asked first.\nAn agent chooses the commands: it can delete files, install software, use the keys and logins kept here and reach your network.\nA prompt it reads in a repository or on a web page can steer it, and anyone who controls one of your other machines can send it.\nYour deny rules here still hold, but not those in a repository's .claude/settings.local.json: a task's worktree lacks that file. Tasks from teammates and from a phone or a browser are not let run commands by it.";
 
 /// `gruntas server commands on|off` (OC07).
 pub(super) fn commands(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
