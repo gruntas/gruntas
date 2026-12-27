@@ -621,7 +621,7 @@ fn list_spoken(store: Option<&Store>, project: &str, key: &str, class: Class) ->
 /// What an input-required session waits for, in words: its agent's report
 /// (its summary, and what it says it is blocked on), the tool a permission
 /// prompt asks for, or why gruntas stopped it. None when nobody said.
-fn waits_for(t: &Task) -> Option<String> {
+pub(crate) fn waits_for(t: &Task) -> Option<String> {
     let g = &t.metadata.gruntas;
     let said = t.status.message.as_ref().map(|m| (m, lists_clean(&m.summary()))).filter(|(_, s)| !s.is_empty());
     if g.state_source == Some(gruntas_client::status::Provenance::Harness) {

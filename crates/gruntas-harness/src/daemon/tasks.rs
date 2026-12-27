@@ -95,6 +95,10 @@ pub struct Worker {
     pub mid_turn: bool,
 }
 
+/// The id of the message saying why rollover could not move a session
+/// (`held`).
+const HELD: &str = "rollover";
+
 /// The most launched sessions kept: past it, the first by id goes.
 const MOST_LAUNCHED: usize = 64;
 
@@ -135,6 +139,10 @@ pub struct Asked {
     command: Option<String>,
     /// When it was asked for, RFC 3339.
     at: String,
+    /// The call as the board says it (`permission`); none when the prompt
+    /// named no tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    what: Option<String>,
 }
 
 /// Where a session's turn stands, by its hooks.
@@ -215,12 +223,6 @@ impl Tasks {
 
     pub fn get(&self, session_id: &str) -> Option<&Task> {
         self.tasks.get(session_id).map(|e| &e.task)
-    }
-
-    /// Whether session `id` continued on the other harness: its summary
-    /// says where, whatever it last reported.
-    pub fn continued(&self, id: &str) -> bool {
-        self.tasks.get(id).is_some_and(|e| e.continued_on.is_some())
     }
 
     pub fn tasks(&self) -> impl Iterator<Item = &Task> {
@@ -305,11 +307,13 @@ impl Tasks {
                 set_state(&mut e.task, state, source, now);
             }),
             Activity::PermissionRequest { session_id, tool_name, tool_input } => self.change(session_id, now, |e| {
-                if !e.task.status.state.is_terminal() {
+                // At the cap it waits for that, whatever it still asks.
+                if !e.task.status.state.is_terminal() && !e.capped {
                     set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
-                    e.task.metadata.gruntas.waiting_on = tool_name.as_deref().map(|t| Field::harness(permission(t, tool_input.as_ref())));
+                    let what = tool_name.as_deref().map(|t| permission(t, tool_input.as_ref()));
+                    e.task.metadata.gruntas.waiting_on = what.clone().map(Field::harness);
                     let command = tool_input.as_ref().and_then(|i| i["command"].as_str()).map(letters).filter(|c| !c.is_empty());
-                    e.asked.push(Asked { command, at: now.to_string() });
+                    e.asked.push(Asked { command, at: now.to_string(), what });
                 }
             }),
             // A report (SL03's `gruntas_report`) is the agent's own state:
@@ -375,8 +379,9 @@ impl Tasks {
     }
 
     /// The calls `ran` that `session_id` asked for run now, so they were
-    /// allowed: once it asks for no other, the session is back to its
-    /// agent's last state. Whether it changed.
+    /// allowed: it waits on the last it asked for of the others, and once it
+    /// asks for no other the session is back to its agent's last state.
+    /// Whether it changed.
     pub fn running(&mut self, session_id: &str, ran: &[Asked], now: &str) -> bool {
         let Some(e) = self.tasks.get_mut(session_id).filter(|e| e.prompted()) else { return false };
         let before = e.asked.len();
@@ -384,9 +389,12 @@ impl Tasks {
         if e.asked.len() == before {
             return false;
         }
-        if e.asked.is_empty() {
-            let (state, source) = e.last_state();
-            set_state(&mut e.task, state, source, now);
+        match e.asked.last() {
+            Some(a) => e.task.metadata.gruntas.waiting_on = a.what.clone().map(Field::harness),
+            None => {
+                let (state, source) = e.last_state();
+                set_state(&mut e.task, state, source, now);
+            }
         }
         true
     }
@@ -531,8 +539,8 @@ impl Tasks {
     /// A session rollover could not move (D4): input-required, saying why.
     pub fn held(&mut self, session_id: &str, why: &str, now: &str) -> bool {
         self.change(session_id, now, |e| {
-            set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
-            e.task.status.message = Some(gruntas_client::status::Message::text("rollover", why));
+            e.stopped(now);
+            e.task.status.message = Some(Message::text(HELD, why));
         })
     }
 
@@ -550,9 +558,16 @@ impl Tasks {
     pub fn capped(&mut self, session_id: &str, reason: &str, now: &str) -> bool {
         self.change(session_id, now, |e| {
             e.capped = true;
-            set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
+            e.stopped(now);
             e.task.status.message = Some(gruntas_client::status::Message::text(format!("capped-{now}"), reason));
         })
+    }
+
+    /// Whether gruntas itself says what `session_id` waits for or where it
+    /// went (stopped at the cap, not moved by rollover, continued on the
+    /// other harness), which its agent's last report does not.
+    pub fn says_why(&self, session_id: &str) -> bool {
+        self.tasks.get(session_id).is_some_and(|e| e.capped || e.continued_on.is_some() || (e.prompted() && e.task.status.message.as_ref().is_some_and(|m| m.message_id == HELD)))
     }
 
     /// Whether `session_id` was stopped at the spend cap.
@@ -583,11 +598,12 @@ impl Tasks {
     /// the session's registration and stay on the board once it ends.
     /// Whether it changed.
     pub fn take_reported(&mut self, reported: &Task) -> bool {
+        // Its summary says why it stopped, or where it went.
+        let says = self.says_why(&reported.id);
         let Some(e) = self.tasks.get_mut(&reported.id) else { return false };
         let before = e.clone();
         let (t, g) = (&mut e.task, &reported.metadata.gruntas);
-        // Capped or continued elsewhere, its summary says why or where.
-        if !e.capped && e.continued_on.is_none() {
+        if !says {
             t.status.message.clone_from(&reported.status.message);
         }
         t.history.clone_from(&reported.history);
@@ -777,6 +793,14 @@ impl Entry {
     /// harness said.
     fn prompted(&self) -> bool {
         self.task.status.state == TaskState::InputRequired && self.task.metadata.gruntas.state_source == Some(Provenance::Harness) && !self.capped
+    }
+
+    /// Stopped by gruntas, which says why: input-required, and for no
+    /// permission prompt it was at.
+    fn stopped(&mut self, now: &str) {
+        set_state(&mut self.task, TaskState::InputRequired, Provenance::Harness, now);
+        self.task.metadata.gruntas.waiting_on = None;
+        self.asked.clear();
     }
 
     /// The agent's last state: what it reported, else working as far as
@@ -1044,6 +1068,7 @@ mod tests {
     fn oc06_an_allowed_command_that_runs_is_no_wait_and_an_open_prompt_is() {
         let ask = |tool: &str, input: serde_json::Value| Activity::PermissionRequest { session_id: "s".into(), tool_name: Some(tool.into()), tool_input: Some(input) };
         let waits = (TaskState::InputRequired, Some(Provenance::Harness));
+        let waits_on = |t: &Tasks| t.get("s").unwrap().metadata.gruntas.waiting_on.as_ref().map(|w| w.value.clone());
         let long = "read -r; echo 'it is long' \"$HOME\"\n# two lines";
         let mut t = Tasks::default();
         t.apply(&reg("s"), T0);
@@ -1058,7 +1083,7 @@ mod tests {
         let me = std::process::id();
         let ran = running_of(&processes, me, &asked);
         assert!(running_of(&processes, 1, &asked).is_empty(), "another process's child");
-        let call = |command: &str, at: &str| Asked { command: Some(letters(command)), at: at.into() };
+        let call = |command: &str, at: &str| Asked { command: Some(letters(command)), at: at.into(), what: Some(permission("Bash", Some(&serde_json::json!({ "command": command })))) };
         let begins = call(long.lines().next().unwrap(), T1);
         assert!(running_of(&processes, me, &[begins]).is_empty(), "a longer command that begins the same");
         let later = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60)).to_string();
@@ -1068,10 +1093,17 @@ mod tests {
         assert_eq!(ran, [call(long, T1)]);
         assert!(t.running("s", &ran, T2));
         assert_eq!(state(&t, "s"), waits, "the other prompt is still open");
+        assert_eq!(waits_on(&t).as_deref(), Some("Bash(rm -rf build)"));
         assert!(!t.running("s", &ran, T2));
         assert!(t.running("s", &[call("rm -rf build", T1)], T2));
         assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
         assert!(t.asking().is_empty());
+        // Of two, the one asked for last runs: it waits on the first.
+        t.apply(&ask("Bash", serde_json::json!({ "command": "git push" })), T1);
+        t.apply(&ask("Bash", serde_json::json!({ "command": "cargo test" })), T1);
+        assert!(t.running("s", &[call("cargo test", T1)], T2));
+        assert_eq!((state(&t, "s"), waits_on(&t).as_deref()), (waits, Some("Bash(git push)")));
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
 
         t.apply(&ask("WebFetch", serde_json::json!({ "url": "https://example.com" })), T2);
         assert!(t.asking().is_empty(), "no command to look for");
@@ -1080,6 +1112,40 @@ mod tests {
         t.apply(&Activity::Active { session_id: "s".into() }, T2);
         t.apply(&ask("Bash", serde_json::json!({ "command": "ls" })), T2);
         assert_eq!(t.asking(), [("s".to_string(), vec![call("ls", T2)])]);
+    }
+
+    /// A session gruntas stopped, at the spend cap or unmoved by rollover,
+    /// says why on the board: no prompt it was at then, its command seen
+    /// running later, or its agent's last report hides that.
+    #[test]
+    fn oc06_a_session_gruntas_stopped_says_why_whatever_it_was_asking() {
+        let ask = Activity::PermissionRequest { session_id: "s".into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({ "command": "cargo test" })) };
+        let dir = std::env::temp_dir().join(format!("gruntas-oc06-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut registry = crate::daemon::registry::Registry::default();
+        let Activity::Register(mut r) = reg("s") else { unreachable!() };
+        r.harness_pid = Some(std::process::id());
+        registry.apply(&Activity::Register(r));
+        registry.apply(&report("s", TaskState::Working));
+        registry.save(&dir).unwrap();
+        for cap in [true, false] {
+            let mut t = Tasks::default();
+            t.apply(&reg("s"), T0);
+            t.apply(&report("s", TaskState::Working), T0);
+            t.apply(&ask, T1);
+            let asked = t.asking().remove(0).1;
+            assert!(if cap { t.capped("s", "The spend cap is reached", T1) } else { t.held("s", "The spend cap is reached", T1) });
+            assert!(!t.running("s", &asked, T2), "it waits for no prompt");
+            if cap {
+                t.apply(&ask, T2);
+            }
+            assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
+            t.save(&dir).unwrap();
+            let board = crate::sync::boards::tasks(&dir);
+            assert_eq!(crate::sync::rings::waits_for(&board[0]).as_deref(), Some("The spend cap is reached"), "cap: {cap}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn report(id: &str, state: TaskState) -> Activity {

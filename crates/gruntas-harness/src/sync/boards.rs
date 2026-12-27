@@ -136,7 +136,7 @@ pub fn tasks(dir: &Path) -> Vec<Task> {
         .map(|t| {
             let mut t = t.clone();
             if let Some(r) = registry.task(&t.id) {
-                if !kept.continued(&t.id) {
+                if !kept.says_why(&t.id) {
                     t.status.message.clone_from(&r.status.message);
                 }
                 t.history.clone_from(&r.history);
