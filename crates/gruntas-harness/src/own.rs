@@ -11,19 +11,28 @@
 //! **What its commands changed** no log says. A changed file no session's
 //! edit tools named is the asker's when it could be nobody else's: no other
 //! session has worked in this checkout since the asker started (`others`),
-//! and the file changed since then. Otherwise it is left out, and the asker
-//! told so (`Own::left`): a snapshot short of a file is seen at once, where
-//! another session's half-made change is not.
+//! and the file changed since then. So is one of an agent gruntas cannot
+//! tell, where no session has worked at all. A deleted file says nothing of
+//! when it went, so one no edit tool named is nobody's. What is not the
+//! asker's is left out, and the asker told so (`Own::left`): a snapshot
+//! short of a file is seen at once, where another session's half-made change
+//! is not.
 //!
 //! **A file two sessions changed** cannot be told apart by its content, so
-//! the task is refused, naming it.
+//! the task is refused, naming it. The other may be long over: a session
+//! that ended before the asker started (`Session::before`) and left its edit
+//! uncommitted is in the file still. Its edit is taken for committed once
+//! the file has a commit later than it.
+//!
+//! What a session's commands did to a file the asker then edited no log
+//! says, nor what one with no log to read edited: neither refuses the task.
 //!
 //! A person at a terminal is no session: their checkout is theirs, and goes
 //! whole.
 
 use serde_json::Value;
-use std::collections::BTreeSet;
-use std::io::BufRead as _;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead as _, Read as _};
 use std::path::{Component, Path, PathBuf};
 
 /// A session that works, or worked, in the checkout.
@@ -34,6 +43,9 @@ pub struct Session {
     pub log: Option<PathBuf>,
     /// Where it started, which its relative paths are read from.
     pub cwd: Option<PathBuf>,
+    /// It was last active before the asker started: only what it left
+    /// uncommitted counts.
+    pub before: bool,
 }
 
 /// Who asks for a task.
@@ -76,7 +88,9 @@ impl Own {
 /// What a session changed, as its log says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Edits {
-    pub files: BTreeSet<PathBuf>,
+    /// Each file its edit tools named, and when one last did, in
+    /// milliseconds since the Unix epoch.
+    pub files: BTreeMap<PathBuf, i64>,
     /// When it started, in milliseconds since the Unix epoch.
     pub started_ms: Option<i64>,
 }
@@ -119,8 +133,10 @@ fn started(log: &Path) -> Option<i64> {
     own.or_else(|| crate::transcript_head::parse(&head).started.map(|t| t.as_millisecond()))
 }
 
-fn read_log(log: &Path, cwd: &Path, out: &mut BTreeSet<PathBuf>) -> std::io::Result<()> {
+fn read_log(log: &Path, cwd: &Path, out: &mut BTreeMap<PathBuf, i64>) -> std::io::Result<()> {
     let mut cwd = cwd.to_path_buf();
+    // A line that says no time is no later than its log's last write.
+    let wrote = written_ms(log).unwrap_or(i64::MAX);
     for line in std::io::BufReader::new(std::fs::File::open(log)?).split(b'\n') {
         let line = line?;
         let text = String::from_utf8_lossy(&line);
@@ -131,7 +147,13 @@ fn read_log(log: &Path, cwd: &Path, out: &mut BTreeSet<PathBuf>) -> std::io::Res
         if let Some(c) = v["cwd"].as_str().filter(|c| Path::new(c).is_absolute()) {
             cwd = c.into();
         }
-        walk(&v, &cwd, out);
+        let mut named = BTreeSet::new();
+        walk(&v, &cwd, &mut named);
+        let at = v["timeMs"].as_i64().or_else(|| v["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())).unwrap_or(wrote);
+        for file in named {
+            let last = out.entry(file).or_insert(at);
+            *last = at.max(*last);
+        }
     }
     Ok(())
 }
@@ -215,6 +237,13 @@ fn changed(top: &Path) -> Result<Vec<String>, String> {
     Ok(out.stdout.split(|b| *b == 0).filter(|e| e.len() > 3).map(|e| String::from_utf8_lossy(&e[3..]).into_owned()).collect())
 }
 
+/// When the file `rel` of the repository whose top is `top` was last
+/// committed, on the branch that is out: none when it never was.
+fn committed_ms(top: &Path, rel: &str) -> Option<i64> {
+    let out = gruntas_api::git::query(top).ok()?.args(["--literal-pathspecs", "log", "-1", "--format=%ct", "--", rel]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse::<i64>().ok().map(|s| s * 1000)
+}
+
 /// `asker`'s own part of the uncommitted changes in the checkout `cwd` is
 /// in, which `others` have worked in too (see the module's docs). `Err`
 /// names a file both changed.
@@ -226,7 +255,14 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
     if top.join(".git").symlink_metadata().is_err() {
         return Ok(Own::default());
     }
-    let theirs: BTreeSet<PathBuf> = others.iter().filter_map(edits).flat_map(|e| e.files).collect();
+    let theirs: BTreeSet<PathBuf> = others.iter().filter(|s| !s.before).filter_map(edits).flat_map(|e| e.files.into_keys()).collect();
+    let mut earlier: BTreeMap<PathBuf, i64> = BTreeMap::new();
+    for (file, at) in others.iter().filter(|s| s.before).filter_map(edits).flat_map(|e| e.files) {
+        let last = earlier.entry(file).or_insert(at);
+        *last = at.max(*last);
+    }
+    // None of them at work since the asker started.
+    let alone = others.iter().all(|s| s.before);
     let mine = match asker {
         Asker::Session(s) => edits(s),
         _ => None,
@@ -234,43 +270,58 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
     let (mut only, mut left) = (Vec::new(), Vec::new());
     for rel in changed(&top)? {
         let path = resolved(top.join(&rel));
-        let (my, their) = (mine.as_ref().is_some_and(|m| m.files.contains(&path)), theirs.contains(&path));
+        let my = mine.as_ref().is_some_and(|m| m.files.contains_key(&path));
+        let their = theirs.contains(&path) || earlier.get(&path).is_some_and(|at| committed_ms(&top, &rel).is_none_or(|c| c < *at));
         if my && their {
-            return Err(format!("{rel} has uncommitted changes of this session and of another that works in this checkout, and a task takes only this session's own. Commit yours, or work in a checkout of your own (gruntas worktrees add), then send the task again"));
+            return Err(format!("{rel} has uncommitted changes of this session and of another that works, or worked, in this checkout, and a task takes only this session's own. Commit yours, or work in a checkout of your own (gruntas worktrees add), then send the task again"));
         }
         let own = my
             || (!their
-                && match (&mine, asker) {
+                && match &mine {
                     // Nobody else's: no other session has been here since
                     // this one started, and it changed since then.
-                    (Some(m), _) => others.is_empty() && since(&path, m.started_ms),
-                    (None, Asker::Session(_)) => others.is_empty(),
-                    // What no session is known to have changed: with no
-                    // session to ask for it, the person's.
-                    (None, _) => true,
+                    Some(m) => alone && since(&path, m.started_ms),
+                    // An agent whose log is not known started no one knows
+                    // when, so any session that worked here may have.
+                    None => others.is_empty(),
                 });
         if own { only.push(rel) } else { left.push(rel) }
     }
     Ok(Own { only: (!left.is_empty()).then_some(only), left })
 }
 
-/// Whether the file at `path` changed at `started_ms` or later. A deleted
-/// one says nothing of when, and is taken as changed since.
+/// Whether the file at `path` is there and changed at `started_ms` or
+/// later. One deleted says nothing of when: another session may have, before.
 fn since(path: &Path, started_ms: Option<i64>) -> bool {
-    let Some(started) = started_ms else { return false };
-    let Ok(m) = path.symlink_metadata() else { return true };
-    m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|d| d.as_millis() as i64 >= started)
+    started_ms.zip(written_ms(path)).is_some_and(|(started, at)| at >= started)
+}
+
+/// When the file at `path` was last written, in milliseconds since the Unix
+/// epoch.
+fn written_ms(path: &Path) -> Option<i64> {
+    let at = path.symlink_metadata().and_then(|m| m.modified()).ok()?;
+    at.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64)
 }
 
 /// The sessions other than `me` (every id the asking session goes by) that
-/// have worked in the checkout `cwd` is in since `since_ms`: those
-/// registered with the daemon whose directory is `daemon` now, those its
-/// status remembers, and those in gruntas's own logs under `sessions`.
+/// have worked in the checkout `cwd` is in, `Session::before` those last
+/// active before `since_ms`: those registered with the daemon whose
+/// directory is `daemon` now, those its status remembers, and those in
+/// gruntas's own logs under `sessions`. One the asker continues, from
+/// another account or harness, is no other.
 #[cfg(unix)]
 pub fn others(daemon: Option<&Path>, sessions: Option<&Path>, cwd: &Path, me: &[String], since_ms: Option<i64>) -> Vec<Session> {
     let top = crate::trust::root(cwd);
     let here = |dir: &str| crate::trust::root(Path::new(dir)) == top;
-    let recent = |at_ms: Option<i64>| at_ms.zip(since_ms).is_none_or(|(at, since)| at >= since);
+    let before = |at_ms: Option<i64>| at_ms.zip(since_ms).is_some_and(|(at, since)| at < since);
+    let tasks = daemon.map(crate::daemon::tasks::Tasks::read).unwrap_or_default();
+    let mut me = me.to_vec();
+    let mut n = 0;
+    while n < me.len() {
+        let from = tasks.get(&me[n]).and_then(|t| t.metadata.gruntas.continued_from.as_ref()).map(|f| f.value.clone());
+        me.extend(from.filter(|f| !me.contains(f)));
+        n += 1;
+    }
     let mut out: Vec<Session> = Vec::new();
     let mut add = |s: Session| {
         if !me.contains(&s.id) && !out.iter().any(|o| o.id == s.id) {
@@ -280,38 +331,39 @@ pub fn others(daemon: Option<&Path>, sessions: Option<&Path>, cwd: &Path, me: &[
     if let Some(dir) = daemon {
         for r in crate::daemon::registry::Registry::read(dir).sessions() {
             if r.cwd.as_deref().is_some_and(here) {
-                add(Session { id: r.session_id.clone(), log: r.transcript_path.clone().map(Into::into), cwd: r.cwd.clone().map(Into::into) });
+                add(Session { id: r.session_id.clone(), log: r.transcript_path.clone().map(Into::into), cwd: r.cwd.clone().map(Into::into), before: false });
             }
         }
-        for t in crate::daemon::tasks::Tasks::read(dir).tasks() {
-            let g = &t.metadata.gruntas;
-            let last = g.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
-            if g.worktree.as_ref().is_some_and(|w| here(&w.value)) && recent(last) {
-                add(Session { id: t.id.clone(), ..Session::default() });
-            }
+    }
+    for t in tasks.tasks() {
+        let g = &t.metadata.gruntas;
+        let last = g.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
+        if let Some(w) = g.worktree.as_ref().filter(|w| here(&w.value)) {
+            // One that ended is no longer registered, and its log says still
+            // what it left here.
+            let (log, cwd) = tasks.log_of(&t.id).unzip();
+            add(Session { id: t.id.clone(), log: log.map(Into::into), cwd: cwd.or(Some(&w.value)).map(Into::into), before: before(last) });
         }
     }
     for e in sessions.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
         let log = e.path().join(crate::log::EVENTS_FILE);
-        let wrote = log.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-        if wrote.is_none() || !recent(wrote) {
-            continue;
-        }
+        let Some(wrote) = written_ms(&log) else { continue };
         let Some(cwd) = started_in(&log).filter(|c| here(c)) else { continue };
         // One that ran on a backend is that backend's session too, which
         // registers by its own id: the asker's own is not another.
         if vendors(&log).iter().any(|v| me.contains(v)) {
             continue;
         }
-        add(Session { id: e.file_name().to_string_lossy().into_owned(), log: Some(log), cwd: Some(cwd.into()) });
+        add(Session { id: e.file_name().to_string_lossy().into_owned(), log: Some(log), cwd: Some(cwd.into()), before: before(Some(wrote)) });
     }
     out
 }
 
 /// The directory a gruntas log's session started in.
 fn started_in(log: &Path) -> Option<String> {
-    let head = crate::transcript_head::head_bytes(log)?;
-    let first: Value = serde_json::from_slice(head.split(|b| *b == b'\n').next()?).ok()?;
+    let mut line = Vec::new();
+    std::io::BufReader::new(std::fs::File::open(log).ok()?).take(crate::transcript_head::HEAD_BYTES).read_until(b'\n', &mut line).ok()?;
+    let first: Value = serde_json::from_slice(&line).ok()?;
     (first["type"] == "session.started").then(|| first["cwd"].as_str().map(str::to_string))?
 }
 
@@ -330,14 +382,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("app/src")).unwrap();
         let top = d.canonicalize().unwrap().join("app");
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&top).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
-        git(&["init", "--quiet"]);
+        git(&top, &["init", "--quiet"]);
         for f in ["src/a.rs", "src/b.rs", "src/c.rs", "old.txt"] {
             std::fs::write(top.join(f), "base\n").unwrap();
         }
-        git(&["add", "."]);
-        git(&["commit", "--quiet", "-m", "base"]);
+        git(&top, &["add", "."]);
+        git(&top, &["commit", "--quiet", "-m", "base"]);
         top
+    }
+
+    fn git(top: &Path, args: &[&str]) {
+        assert!(std::process::Command::new("git").current_dir(top).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
+    }
+
+    /// The file at `path` last written an hour ago.
+    fn an_hour_old(path: &Path) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
     }
 
     /// A Claude Code session of `top` that started at `at` and edited `files`.
@@ -348,7 +409,7 @@ mod tests {
             text.push_str(&format!("\n{}", serde_json::json!({"type": "assistant", "cwd": top, "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": top.join(f), "old_string": "a", "new_string": "b"}}]}})));
         }
         std::fs::write(&log, text).unwrap();
-        Session { id: id.into(), log: Some(log), cwd: Some(top.into()) }
+        Session { id: id.into(), log: Some(log), cwd: Some(top.into()), before: false }
     }
 
     const LONG_AGO: &str = "2020-01-01T00:00:00Z";
@@ -371,9 +432,15 @@ mod tests {
         // The other's snapshot, the other way round.
         let own = state(&top, &Asker::Session(theirs.clone()), std::slice::from_ref(&mine)).unwrap();
         assert_eq!(own.only, Some(vec!["src/b.rs".to_string(), "their-new.rs".into()]));
-        // An agent gruntas cannot name still never takes a known session's.
-        let own = state(&top, &Asker::Unknown, &[mine.clone(), theirs]).unwrap();
-        assert_eq!(own.only, Some(vec!["by-a-command.txt".to_string()]));
+        // An agent gruntas cannot name takes nothing where another worked,
+        // with a log or without: what no log names may be a command of that
+        // one's. Alone, it takes it all.
+        for there in [vec![mine.clone(), theirs], vec![Session { id: "no log".into(), ..Session::default() }]] {
+            let own = state(&top, &Asker::Unknown, &there).unwrap();
+            assert_eq!((own.only.as_deref(), own.left.len()), (Some(&[][..]), 5));
+            assert!(own.note().unwrap().contains("by-a-command.txt"));
+        }
+        assert_eq!(state(&top, &Asker::Unknown, &[]).unwrap(), Own::default());
         // A person's checkout is theirs.
         assert_eq!(state(&top, &Asker::Person, &[mine]).unwrap(), Own::default());
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
@@ -390,22 +457,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
+    /// OC07: a session that ended before the asker started and left its edit
+    /// uncommitted is in the file the asker then edited: refused. A file it
+    /// edited and a command of the asker's then changed is left out. Once
+    /// committed, what it did is no one's.
+    #[test]
+    fn oc07_an_earlier_sessions_uncommitted_edit_never_travels() {
+        let top = repo("earlier");
+        for f in ["src/a.rs", "src/b.rs"] {
+            std::fs::write(top.join(f), "changed\n").unwrap();
+        }
+        let ended = |files: &[&str]| Session { before: true, ..claude(&top, "ended", LONG_AGO, files) };
+        let mine = || Asker::Session(claude(&top, "mine", "2020-01-02T00:00:00Z", &["src/a.rs"]));
+        let why = state(&top, &mine(), &[ended(&["src/a.rs"])]).unwrap_err();
+        assert!(why.starts_with("src/a.rs has uncommitted changes of this session and of another"), "{why}");
+        let own = state(&top, &mine(), &[ended(&["src/b.rs"])]).unwrap();
+        assert_eq!((own.only, own.left), (Some(vec!["src/a.rs".to_string()]), vec!["src/b.rs".to_string()]));
+        assert_eq!(state(&top, &mine(), &[ended(&["src/c.rs"])]).unwrap(), Own::default(), "it left nothing here");
+        // Edited, then committed: what is uncommitted now came after.
+        let ended = ended(&["src/a.rs", "src/b.rs"]);
+        an_hour_old(ended.log.as_ref().unwrap());
+        git(&top, &["commit", "--quiet", "-am", "the ended session's"]);
+        std::fs::write(top.join("src/a.rs"), "changed again\n").unwrap();
+        assert_eq!(state(&top, &mine(), &[ended]).unwrap(), Own::default());
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: the sessions that worked here and ended before the asker
+    /// started are found, in the daemon's status and in gruntas's own logs,
+    /// each with its log; the one the asker continues is no other.
+    #[cfg(unix)]
+    #[test]
+    fn oc07_an_ended_session_is_found_with_its_log() {
+        use crate::daemon::tasks::{Git, Tasks};
+        use crate::protocol::Activity;
+        let top = repo("ended");
+        let dir = top.parent().unwrap().join("daemon");
+        let sessions = top.parent().unwrap().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(sessions.join("own")).unwrap();
+        let mut tasks = Tasks::default();
+        for id in ["ended", "carried-on"] {
+            let log = claude(&top, id, LONG_AGO, &["src/a.rs"]).log.unwrap();
+            let r = serde_json::from_value(serde_json::json!({"sessionId": id, "harness": "claude", "cwd": top, "transcriptPath": log})).unwrap();
+            tasks.apply(&Activity::Register(r), LONG_AGO);
+            tasks.set_git(id, Some(Git { branch: None, head: None, worktree: top.display().to_string(), dirty: true }));
+        }
+        tasks.apply(&Activity::Continued { from: "carried-on".into(), to: "mine".into() }, LONG_AGO);
+        tasks.apply(&Activity::Register(serde_json::from_value(serde_json::json!({"sessionId": "mine", "harness": "claude", "cwd": top})).unwrap()), LONG_AGO);
+        for id in ["ended", "carried-on"] {
+            tasks.apply(&Activity::Deregister { session_id: id.into() }, LONG_AGO);
+        }
+        tasks.save(&dir).unwrap();
+        let log = sessions.join("own").join(crate::log::EVENTS_FILE);
+        std::fs::write(&log, format!("{}\n", serde_json::json!({"type": "session.started", "cwd": top, "timeMs": 1}))).unwrap();
+        an_hour_old(&log);
+        let found = |since: i64| others(Some(&dir), Some(&sessions), &top, &["mine".into()], Some(since));
+        let there = found(jiff::Timestamp::now().as_millisecond());
+        assert_eq!(there.iter().map(|s| (s.id.as_str(), s.before, s.log.is_some())).collect::<Vec<_>>(), [("ended", true, true), ("own", true, true)]);
+        std::fs::write(top.join("src/a.rs"), "changed\n").unwrap();
+        assert!(state(&top, &Asker::Session(claude(&top, "mine", "2020-01-02T00:00:00Z", &["src/a.rs"])), &there).is_err());
+        assert!(found(1).iter().all(|s| !s.before), "at work since it started");
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
     /// OC07: alone in the checkout, what its commands changed since it
     /// started is a session's own; what was changed before it started, by
-    /// whoever, is not.
+    /// whoever, is not, nor a file deleted, which nothing dates.
     #[test]
     fn oc07_alone_a_sessions_commands_changes_are_its_own() {
         let top = repo("alone");
         std::fs::write(top.join("old.txt"), "someone's, from before\n").unwrap();
-        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        std::fs::File::options().write(true).open(top.join("old.txt")).unwrap().set_modified(before).unwrap();
+        an_hour_old(&top.join("old.txt"));
         std::fs::write(top.join("by-a-command.txt"), "x\n").unwrap();
         std::fs::remove_file(top.join("src/c.rs")).unwrap();
         let start = jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_secs(600)).unwrap().to_string();
         let own = state(&top, &Asker::Session(claude(&top, "mine", &start, &[])), &[]).unwrap();
-        assert_eq!((own.only, own.left), (Some(vec!["src/c.rs".to_string(), "by-a-command.txt".into()]), vec!["old.txt".to_string()]));
+        assert_eq!((own.only, own.left), (Some(vec!["by-a-command.txt".to_string()]), vec!["old.txt".to_string(), "src/c.rs".into()]));
         // Nothing left out: the whole state, as before.
-        std::process::Command::new("git").current_dir(&top).args(["checkout", "--quiet", "old.txt"]).output().unwrap();
+        git(&top, &["checkout", "--quiet", "old.txt", "src/c.rs"]);
         assert_eq!(state(&top, &Asker::Session(claude(&top, "mine", &start, &[])), &[]).unwrap(), Own::default());
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
@@ -420,8 +550,8 @@ mod tests {
         let read = |name: &str, lines: &[Value]| {
             let log = d.join(name);
             std::fs::write(&log, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-            let files = edits(&Session { id: "s".into(), log: Some(log), cwd: Some(d.clone()) }).unwrap().files;
-            files.into_iter().map(|p| p.strip_prefix(&d).unwrap().display().to_string()).collect::<Vec<_>>()
+            let files = edits(&Session { id: "s".into(), log: Some(log), cwd: Some(d.clone()), before: false }).unwrap().files;
+            files.into_keys().map(|p| p.strip_prefix(&d).unwrap().display().to_string()).collect::<Vec<_>>()
         };
         let sub = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": d.join("sub.rs")}}]}});
         std::fs::write(d.join("s/subagents/agent-1.jsonl"), sub.to_string()).unwrap();

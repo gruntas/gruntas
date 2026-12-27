@@ -426,9 +426,9 @@ pub(crate) fn asker(env: &dyn Fn(&str) -> String, person: bool) -> (Asker, Vec<S
     let cwd = std::env::current_dir().ok();
     let asker = match (&registered, own_log, ids.first()) {
         // Its harness's transcript names each file as it was edited.
-        (Some(r), _, _) if r.transcript_path.is_some() => Asker::Session(Session { id: r.session_id.clone(), log: r.transcript_path.clone().map(Into::into), cwd: r.cwd.clone().map(Into::into).or(cwd) }),
-        (_, Some(log), Some(id)) => Asker::Session(Session { id: id.clone(), log: Some(log), cwd }),
-        (_, _, Some(id)) => Asker::Session(Session { id: id.clone(), log: None, cwd }),
+        (Some(r), _, _) if r.transcript_path.is_some() => Asker::Session(Session { id: r.session_id.clone(), log: r.transcript_path.clone().map(Into::into), cwd: r.cwd.clone().map(Into::into).or(cwd), before: false }),
+        (_, Some(log), Some(id)) => Asker::Session(Session { id: id.clone(), log: Some(log), cwd, before: false }),
+        (_, _, Some(id)) => Asker::Session(Session { id: id.clone(), log: None, cwd, before: false }),
         _ if person => Asker::Person,
         _ => Asker::Unknown,
     };
