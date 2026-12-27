@@ -21,8 +21,10 @@
 //! **A file two sessions changed** cannot be told apart by its content, so
 //! the task is refused, naming it. The other may be long over: a session
 //! that ended before the asker started (`Session::before`) and left its edit
-//! uncommitted is in the file still. Its edit is taken for committed once
-//! the file has a commit later than it.
+//! uncommitted is in the file still. An edit is taken for committed once the
+//! file has a commit later than it, on the branch that is out or made in this
+//! checkout on another (`committed_ms`). One stashed or discarded nothing
+//! says, so it refuses the task until the asker commits.
 //!
 //! What a session's commands did to a file the asker then edited no log
 //! says, nor what one with no log to read edited: neither refuses the task.
@@ -238,10 +240,18 @@ fn changed(top: &Path) -> Result<Vec<String>, String> {
 }
 
 /// When the file `rel` of the repository whose top is `top` was last
-/// committed, on the branch that is out: none when it never was.
+/// committed, on the branch that is out or by a commit made in this checkout
+/// on any (its HEAD's reflog, which no other worktree writes): none when it
+/// never was.
 fn committed_ms(top: &Path, rel: &str) -> Option<i64> {
-    let out = gruntas_api::git::query(top).ok()?.args(["--literal-pathspecs", "log", "-1", "--format=%ct", "--", rel]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse::<i64>().ok().map(|s| s * 1000)
+    let log = |args: &[&str]| -> Option<String> {
+        let out = gruntas_api::git::query(top).ok()?.args(["--literal-pathspecs", "log"]).args(args).args(["--", rel]).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let here = log(&["-1", "--format=%ct commit"]).unwrap_or_default();
+    // What else moved HEAD, a checkout or a pull, committed nothing.
+    let made = log(&["-g", "--format=%ct %gs", "HEAD"]).unwrap_or_default();
+    here.lines().chain(made.lines()).filter_map(|l| l.split_once(' ')).filter(|(_, how)| how.starts_with("commit")).filter_map(|(at, _)| at.parse::<i64>().ok()).max().map(|s| s * 1000)
 }
 
 /// `asker`'s own part of the uncommitted changes in the checkout `cwd` is
@@ -255,10 +265,14 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
     if top.join(".git").symlink_metadata().is_err() {
         return Ok(Own::default());
     }
-    let theirs: BTreeSet<PathBuf> = others.iter().filter(|s| !s.before).filter_map(edits).flat_map(|e| e.files.into_keys()).collect();
-    let mut earlier: BTreeMap<PathBuf, i64> = BTreeMap::new();
-    for (file, at) in others.iter().filter(|s| s.before).filter_map(edits).flat_map(|e| e.files) {
-        let last = earlier.entry(file).or_insert(at);
+    let changed = changed(&top)?;
+    // Nothing to tell apart: no session's log is read.
+    if changed.is_empty() {
+        return Ok(Own::default());
+    }
+    let mut theirs: BTreeMap<PathBuf, i64> = BTreeMap::new();
+    for (file, at) in others.iter().filter_map(edits).flat_map(|e| e.files) {
+        let last = theirs.entry(file).or_insert(at);
         *last = at.max(*last);
     }
     // None of them at work since the asker started.
@@ -268,16 +282,19 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
         _ => None,
     };
     let (mut only, mut left) = (Vec::new(), Vec::new());
-    for rel in changed(&top)? {
+    for rel in changed {
         let path = resolved(top.join(&rel));
-        let my = mine.as_ref().is_some_and(|m| m.files.contains_key(&path));
-        let their = theirs.contains(&path) || earlier.get(&path).is_some_and(|at| committed_ms(&top, &rel).is_none_or(|c| c < *at));
-        if my && their {
-            return Err(format!("{rel} has uncommitted changes of this session and of another that works, or worked, in this checkout, and a task takes only this session's own. Commit yours, or work in a checkout of your own (gruntas worktrees add), then send the task again"));
+        let my = mine.as_ref().and_then(|m| m.files.get(&path));
+        let committed = std::cell::LazyCell::new(|| committed_ms(&top, &rel));
+        let uncommitted = |at: &i64| committed.is_none_or(|c| c < *at);
+        let their = theirs.get(&path).is_some_and(uncommitted);
+        // The asker's own edit committed, what is left is the other's.
+        if their && my.is_some_and(uncommitted) {
+            return Err(format!("{rel} has uncommitted changes of this session, and may have some of another that edited it in this checkout too: nothing shows that one's were committed, and a task takes only this session's own. Commit yours, or work in a checkout of your own (gruntas worktrees add), then send the task again"));
         }
-        let own = my
-            || (!their
-                && match &mine {
+        let own = !their
+            && (my.is_some()
+                || match &mine {
                     // Nobody else's: no other session has been here since
                     // this one started, and it changed since then.
                     Some(m) => alone && since(&path, m.started_ms),
@@ -453,7 +470,7 @@ mod tests {
         let (mine, theirs) = (claude(&top, "mine", LONG_AGO, &["src/a.rs"]), claude(&top, "theirs", LONG_AGO, &["src/a.rs"]));
         std::fs::write(top.join("src/a.rs"), "changed\n").unwrap();
         let why = state(&top, &Asker::Session(mine), &[theirs]).unwrap_err();
-        assert!(why.starts_with("src/a.rs has uncommitted changes of this session and of another"), "{why}");
+        assert!(why.starts_with("src/a.rs has uncommitted changes of this session, and may have some of another"), "{why}");
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
@@ -470,7 +487,7 @@ mod tests {
         let ended = |files: &[&str]| Session { before: true, ..claude(&top, "ended", LONG_AGO, files) };
         let mine = || Asker::Session(claude(&top, "mine", "2020-01-02T00:00:00Z", &["src/a.rs"]));
         let why = state(&top, &mine(), &[ended(&["src/a.rs"])]).unwrap_err();
-        assert!(why.starts_with("src/a.rs has uncommitted changes of this session and of another"), "{why}");
+        assert!(why.starts_with("src/a.rs has uncommitted changes of this session, and may have some of another"), "{why}");
         let own = state(&top, &mine(), &[ended(&["src/b.rs"])]).unwrap();
         assert_eq!((own.only, own.left), (Some(vec!["src/a.rs".to_string()]), vec!["src/b.rs".to_string()]));
         assert_eq!(state(&top, &mine(), &[ended(&["src/c.rs"])]).unwrap(), Own::default(), "it left nothing here");
@@ -480,6 +497,78 @@ mod tests {
         git(&top, &["commit", "--quiet", "-am", "the ended session's"]);
         std::fs::write(top.join("src/a.rs"), "changed again\n").unwrap();
         assert_eq!(state(&top, &mine(), &[ended]).unwrap(), Own::default());
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: another session's edit committed since refuses nothing, whether
+    /// that session is over or open, and the commit on this branch or made
+    /// here on another. One it stashed, or committed in another worktree, is
+    /// not known to be gone: refused, saying no more than that it may be there.
+    #[test]
+    fn oc07_an_edit_committed_since_refuses_nothing() {
+        let top = repo("since");
+        let mine = || Asker::Session(claude(&top, "mine", LONG_AGO, &["src/a.rs", "src/b.rs"]));
+        let theirs = |file: &str, before: bool| {
+            let s = Session { before, ..claude(&top, "theirs", LONG_AGO, &[file]) };
+            an_hour_old(s.log.as_ref().unwrap());
+            s
+        };
+        let write = |file: &str, text: &str| std::fs::write(top.join(file), text).unwrap();
+        // The base commit is older than any edit here.
+        let old = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&top).env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
+        old(&["commit", "--quiet", "--amend", "--no-edit"]);
+        git(&top, &["reflog", "expire", "--expire=all", "--all"]);
+        let main = || git(&top, &["checkout", "--quiet", "-"]);
+
+        // Stashed: nothing says so.
+        write("src/a.rs", "theirs\n");
+        git(&top, &["stash", "--quiet"]);
+        write("src/a.rs", "mine\n");
+        for before in [true, false] {
+            let why = state(&top, &mine(), &[theirs("src/a.rs", before)]).unwrap_err();
+            assert!(why.contains("may have some of another"), "{why}");
+        }
+        git(&top, &["checkout", "--quiet", "src/a.rs"]);
+        // Committed by another worktree, on a branch of its own.
+        let other = top.parent().unwrap().join("other");
+        git(&top, &["worktree", "add", "--quiet", "-b", "elsewhere", other.to_str().unwrap()]);
+        std::fs::write(other.join("src/a.rs"), "elsewhere\n").unwrap();
+        git(&other, &["commit", "--quiet", "-am", "elsewhere"]);
+        write("src/a.rs", "mine\n");
+        assert!(state(&top, &mine(), &[theirs("src/a.rs", true)]).is_err(), "that commit says nothing of this checkout");
+        git(&top, &["checkout", "--quiet", "src/a.rs"]);
+        // Committed here, on another branch.
+        git(&top, &["checkout", "--quiet", "-b", "theirs"]);
+        write("src/a.rs", "theirs\n");
+        git(&top, &["commit", "--quiet", "-am", "theirs"]);
+        main();
+        write("src/a.rs", "mine\n");
+        for before in [true, false] {
+            assert_eq!(state(&top, &mine(), &[theirs("src/a.rs", before)]).unwrap(), Own::default(), "before: {before}");
+        }
+        // Committed here, on this one, by a session still open.
+        write("src/b.rs", "theirs\n");
+        git(&top, &["commit", "--quiet", "-m", "theirs", "src/b.rs"]);
+        write("src/b.rs", "mine\n");
+        assert_eq!(state(&top, &mine(), &[theirs("src/b.rs", false)]).unwrap(), Own::default());
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: the asker's own edit committed, as a refusal tells it to, what
+    /// is uncommitted is the other's: left out, and the task goes.
+    #[test]
+    fn oc07_once_the_asker_commits_the_others_edit_is_left_out() {
+        let top = repo("mine-committed");
+        std::fs::write(top.join("src/a.rs"), "mine\n").unwrap();
+        let mine = claude(&top, "mine", LONG_AGO, &["src/a.rs"]);
+        an_hour_old(mine.log.as_ref().unwrap());
+        git(&top, &["commit", "--quiet", "-am", "mine"]);
+        std::fs::write(top.join("src/a.rs"), "theirs\n").unwrap();
+        // Edited after that commit, whose time is to the second.
+        let theirs = claude(&top, "theirs", LONG_AGO, &["src/a.rs"]);
+        std::fs::File::options().write(true).open(theirs.log.as_ref().unwrap()).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+        let own = state(&top, &Asker::Session(mine), &[theirs]).unwrap();
+        assert_eq!((own.only, own.left), (Some(Vec::new()), vec!["src/a.rs".to_string()]));
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
