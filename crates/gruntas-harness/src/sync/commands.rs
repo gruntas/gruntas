@@ -2206,6 +2206,27 @@ mod tests {
         }
     }
 
+    /// OC07: a task that stays on the machine is held as one sent there is:
+    /// in `plan`, the directory's or the asker's, whatever the person let.
+    /// Only a directory that asks nobody runs it in its own mode, let or not.
+    #[test]
+    fn oc07_a_task_here_is_held_to_the_modes_a_sent_one_is() {
+        use host_command::{local_mode, task_mode};
+        use PermissionMode::*;
+        for asked in [None, Some(Default), Some(AcceptEdits), Some(Plan), Some(BypassPermissions), Some(Unhinged)] {
+            for (commands, let_run) in [(false, false), (true, false), (false, true), (true, true)] {
+                for own in [Default, AcceptEdits, Plan] {
+                    assert_eq!(local_mode(own, asked, commands, let_run), task_mode(own, asked, commands, let_run), "{own:?} {asked:?}");
+                }
+                assert_eq!(local_mode(Plan, asked, commands, let_run), Plan);
+            }
+            assert_eq!(local_mode(BypassPermissions, asked, true, true), task_mode(BypassPermissions, asked, true, true));
+        }
+        assert_eq!(local_mode(Default, Some(Plan), true, true), Plan, "a session in plan");
+        assert_eq!(local_mode(Default, None, true, true), BypassPermissions);
+        assert_eq!((local_mode(BypassPermissions, None, true, false), local_mode(BypassPermissions, Some(AcceptEdits), true, false)), (BypassPermissions, AcceptEdits));
+    }
+
     /// The record a child leaves for its bridge reads back as written, and a
     /// session that is no task's has none.
     #[test]

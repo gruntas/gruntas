@@ -17,6 +17,7 @@
 
 use super::{IdKey, Kind, Opened, Reader, RecordId, Refusal, Sealed, Stored, Write, Writer};
 use crate::device_chain::Kind as DeviceKind;
+use crate::protocol::PermissionMode;
 use serde::{Deserialize, Serialize};
 
 /// The most bytes a task's prompt takes.
@@ -43,7 +44,14 @@ pub enum TaskState {
     Waiting,
     /// Claimed by the device `by`, which is running it.
     #[serde(rename_all = "camelCase")]
-    Running { by: String, at_ms: i64 },
+    Running {
+        by: String,
+        at_ms: i64,
+        /// That machine is offline, asleep perhaps, so what became of the
+        /// task is not known (OC07): a reader's to say, never written.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unreachable: bool,
+    },
     /// The person asked to stop it while it ran: the machine running it
     /// stops its child and says `Canceled`.
     #[serde(rename_all = "camelCase")]
@@ -92,11 +100,12 @@ pub fn branch(task: &str) -> String {
 }
 
 impl TaskState {
-    /// The state as one word: `waiting`, `running`, `stopping`, `done`,
-    /// `failed`, `lost`, `canceled`.
+    /// The state as one word: `waiting`, `running`, `unreachable`,
+    /// `stopping`, `done`, `failed`, `lost`, `canceled`.
     pub fn word(&self) -> &'static str {
         match self {
             TaskState::Waiting => "waiting",
+            TaskState::Running { unreachable: true, .. } => "unreachable",
             TaskState::Running { .. } => "running",
             TaskState::Stopping { .. } => "stopping",
             TaskState::Done { .. } => "done",
@@ -144,6 +153,12 @@ pub struct BacklogTask {
     /// It will run commands (`host_command::RunTask::commands`, OC07).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commands: bool,
+    /// The mode of the session that queued it, which it is held to as a
+    /// task delegated at once is (`host_command::task_mode`, OC07): one
+    /// queued in `plan` runs no commands wherever it runs. None: not known,
+    /// or `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PermissionMode>,
     pub priority: Priority,
     pub queued_at_ms: i64,
     /// The device that queued it, hex.

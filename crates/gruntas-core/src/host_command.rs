@@ -1285,6 +1285,18 @@ pub fn task_mode(host: PermissionMode, asked: Option<PermissionMode>, commands: 
     PermissionMode::BypassPermissions
 }
 
+/// `task_mode`, for a task that runs on the machine it was asked for on
+/// (OC07), `own` that machine's mode for the directory: held to `plan` and
+/// `default` as one another machine sent is. One difference: a directory
+/// whose own mode asks nobody runs the task in it, as the person's own run
+/// there would, let or not, unless a stricter one is asked for.
+pub fn local_mode(own: PermissionMode, asked: Option<PermissionMode>, commands: bool, let_run: bool) -> PermissionMode {
+    if own.asks_nothing() && !(commands && let_run) {
+        return asked.map_or(own, |a| stricter(own, a));
+    }
+    task_mode(own, asked, commands, let_run)
+}
+
 /// `s` cut so that it takes at most `most` bytes as JSON, escapes
 /// included, on a character boundary, with `…` after what is left.
 fn cut(s: &str, most: usize) -> String {

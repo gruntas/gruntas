@@ -8,10 +8,11 @@
 //! OC07).
 //!
 //! **What a task is said to be** is what it is. A task whose runner is gone
-//! is lost: this machine's server says so for its own (`settle`), and a
-//! reader says it of one on a machine that went offline (`unheard`), for as
-//! long as it is. A task whose turn ended with the work not done is failed,
-//! what it did do kept, never done.
+//! is lost: this machine's server writes so for its own (`settle`), and a
+//! reader here sees it without it (`standing`). One on a machine that went
+//! offline is unreachable for as long as it is (`unheard`): asleep, it may
+//! go on. A task whose turn ended with the work not done is failed, what it
+//! did do kept, never done.
 
 use super::sessions::emit_data;
 use super::Ctx;
@@ -65,12 +66,22 @@ fn changed(e: Changed) -> Error {
     }
 }
 
-/// Every task of `b` as it stands now: one that runs on a machine that is
-/// offline is shown lost for as long as it is (OC07). The record is left
-/// alone: that machine, back, says itself what became of it.
+/// Every task of `b` as it stands now (OC07): this machine's own whose
+/// runner is gone is lost, its server up to say so (`settle`) or not, and
+/// one on a machine that is offline is unreachable for as long as it is.
+/// The records are left alone: that machine, back, says itself what became
+/// of it.
 fn standing(p: &Parts, b: &Backlog<'_>) -> Result<Vec<Entry>, Error> {
+    // Looked at before the backlog is read: a runner says its end there
+    // first, and is gone after.
+    let runs = super::providers::gruntas_dir().map(|home| runners(&home, now_ms())).unwrap_or_default();
     let mut all = b.all().map_err(|e| fail("backlog_unavailable", e))?;
     let me = b.me();
+    for e in &mut all {
+        if let Some(end) = orphaned(&e.task, &me, runs.get(&e.task.task).copied(), now_ms()) {
+            e.task.state = end;
+        }
+    }
     if !all.iter().any(|e| matches!(&e.task.state, TaskState::Running { by, .. } if *by != me)) {
         return Ok(all);
     }
@@ -78,19 +89,25 @@ fn standing(p: &Parts, b: &Backlog<'_>) -> Result<Vec<Entry>, Error> {
     let Ok(presences) = p.announcer.api.list_presences() else { return Ok(all) };
     let online = |d: &str| presences.iter().any(|x| x.online && x.device.eq_ignore_ascii_case(d));
     for e in &mut all {
-        if let Some(lost) = unheard(&e.task.state, &me, &online, now_ms()) {
-            e.task.state = lost;
+        if let Some(unheard) = unheard(&e.task.state, &me, &online, now_ms()) {
+            e.task.state = unheard;
         }
     }
     Ok(all)
 }
 
-/// `state` as it reads when the machine that runs it is offline: lost. None
-/// for any other, this machine's own (`settle` says those), and one claimed
-/// within `CLAIMED`.
+/// The tasks with a record of a runner in `home`, and whether it runs.
+fn runners(home: &Path, now: i64) -> std::collections::HashMap<String, bool> {
+    detached::all(home).into_iter().map(|(dir, r)| (r.id.clone(), r.ended.is_none() && !detached::gone(&dir, &r, now))).collect()
+}
+
+/// `state` as it reads when the machine that runs it is offline:
+/// unreachable, since it may be asleep and the task go on once it wakes.
+/// None for any other, this machine's own (`orphaned` says those), and one
+/// claimed within `CLAIMED`.
 fn unheard(state: &TaskState, me: &str, online: &dyn Fn(&str) -> bool, now: i64) -> Option<TaskState> {
     match state {
-        TaskState::Running { by, at_ms } if by != me && !online(by) && now - at_ms > CLAIMED.as_millis() as i64 => Some(TaskState::lost(by, now, "the machine running it is offline, so its process is gone or cannot be reached. If the machine comes back, it says what became of it")),
+        TaskState::Running { by, at_ms, .. } if by != me && !online(by) && now - at_ms > CLAIMED.as_millis() as i64 => Some(TaskState::Running { by: by.clone(), at_ms: *at_ms, unreachable: true }),
         _ => None,
     }
 }
@@ -112,10 +129,10 @@ pub(super) fn settle(ctx: &mut Ctx) -> bool {
     let Ok(b) = opened(&p) else { return false };
     let Ok(all) = b.all() else { return false };
     let (me, now) = (b.me(), now_ms());
-    let runs = |task: &str| detached::dir(&home, task).and_then(|d| detached::read(&d).map(|r| r.ended.is_none() && !detached::gone(&d, &r, now)));
+    let runners = runners(&home, now);
     let mut done = true;
     for e in &all {
-        let runs = runs(&e.task.task);
+        let runs = runners.get(&e.task.task).copied();
         let Some(end) = orphaned(&e.task, &me, runs, now) else {
             // One just claimed whose runner is not there yet is looked at
             // again.
@@ -140,7 +157,7 @@ fn orphaned(t: &BacklogTask, me: &str, runs: Option<bool>, now: i64) -> Option<T
     let gone = |since: i64| runs.map_or(now.saturating_sub(since) > CLAIMED.as_millis() as i64, |r| !r);
     match &t.state {
         TaskState::Waiting if t.priority == Priority::Now && t.queued_by == me && gone(t.queued_at_ms) => Some(TaskState::lost(me, now, "its process went before it was placed. Queue it again to run it")),
-        TaskState::Running { by, at_ms } if by == me && gone(*at_ms) => Some(TaskState::lost(me, now, "its process is gone: it was killed, ran out of memory, or the machine restarted. Queue it again to run it")),
+        TaskState::Running { by, at_ms, .. } if by == me && gone(*at_ms) => Some(TaskState::lost(me, now, "its process is gone: it was killed, ran out of memory, or the machine restarted. Queue it again to run it")),
         TaskState::Stopping { by, at_ms } if by == me && gone(*at_ms) => Some(TaskState::Canceled { by: me.into(), at_ms: now }),
         _ => None,
     }
@@ -186,7 +203,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
         };
         // Its whole id: the first digits are the same for tasks queued
         // within about a minute, so they name none of them (OC07).
-        let _ = writeln!(out, "{}  {:<4}  {:<8}  {:>4}  {}  ({})", t.task, priority, t.state.word(), age(now - t.queued_at_ms), printable(&t.description), t.origin);
+        let _ = writeln!(out, "{}  {:<4}  {:<11}  {:>4}  {}  ({})", t.task, priority, t.state.word(), age(now - t.queued_at_ms), printable(&t.description), t.origin);
     }
     Ok(())
 }
@@ -195,6 +212,7 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
 pub(crate) fn told(t: &BacklogTask) -> String {
     match &t.state {
         TaskState::Waiting => "Waiting for a machine to run it.".into(),
+        TaskState::Running { by, unreachable: true, .. } => format!("Unreachable: device {}, which runs it, is offline, asleep or gone. When it is back, it says what became of the task.", &by[..by.len().min(8)]),
         TaskState::Running { by, .. } => format!("Running, on device {}.", &by[..by.len().min(8)]),
         TaskState::Stopping { .. } => "Asked to stop; the machine running it is stopping it.".into(),
         TaskState::Done { summary, branch, worktree, account, by, .. } => {
@@ -294,6 +312,8 @@ pub(crate) struct Queued {
     pub priority: Priority,
     /// It will run commands (OC07).
     pub commands: bool,
+    /// The mode of the session that queues it.
+    pub mode: Option<gruntas_harness::protocol::PermissionMode>,
     /// The uncommitted changes it carries (`gruntas_harness::own`).
     pub only: Option<Vec<String>>,
     /// The session here that queues it.
@@ -315,7 +335,7 @@ pub(crate) fn queue(ctx: &mut Ctx, q: Queued) -> Result<String, Error> {
     let p = parts(ctx)?;
     let b = opened(&p)?;
     let description: String = q.prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let t = BacklogTask { task: task.clone(), description, prompt: q.prompt, origin, clone_url, model: q.model, needs: q.needs, commands: q.commands, priority: q.priority, queued_at_ms: now_ms(), queued_by: b.me(), asked_by: q.asked_by, job: base64::engine::general_purpose::STANDARD.encode(&job), state: TaskState::Waiting };
+    let t = BacklogTask { task: task.clone(), description, prompt: q.prompt, origin, clone_url, model: q.model, needs: q.needs, commands: q.commands, mode: q.mode, priority: q.priority, queued_at_ms: now_ms(), queued_by: b.me(), asked_by: q.asked_by, job: base64::engine::general_purpose::STANDARD.encode(&job), state: TaskState::Waiting };
     let queued = b.queue(&t).map_err(changed)?;
     if q.priority == Priority::Now
         && let Err(e) = start_runner(&t, &q.cwd)
@@ -448,7 +468,7 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
         }
         None => (gruntas_client::host_command::ModelChoice { instance: None, model: t.model.clone() }, None),
     };
-    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle), exec: None, commands: t.commands, only: None, asked_by: None };
+    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, session_mode: t.mode, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle), exec: None, commands: t.commands, only: None, asked_by: None };
     let h = placer.start(spec, Here::Worktree);
     let mut stopping = false;
     let outcome = loop {
@@ -469,7 +489,11 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
     if let Some(why) = outcome.unfinished {
         return Ok(Ran::Unfinished { why, summary: outcome.summary, branch: committed.then_some(branch), worktree: committed.then(|| path.display().to_string()) });
     }
-    Ok(Ran::Done { summary: outcome.summary, branch: committed.then_some(branch), worktree: Some(path.display().to_string()), account: Some(outcome.account).filter(|a| !a.is_empty()) })
+    let mut summary = outcome.summary;
+    if !outcome.denied.is_empty() {
+        summary = format!("{}\n\nDenied, since a task cannot ask: {}", summary.trim_end(), outcome.denied.join("; "));
+    }
+    Ok(Ran::Done { summary, branch: committed.then_some(branch), worktree: Some(path.display().to_string()), account: Some(outcome.account).filter(|a| !a.is_empty()) })
 }
 
 /// Everything in `dir`'s working tree committed on a new branch `branch`:
@@ -515,13 +539,13 @@ mod tests {
     /// OC07: a task whose runner on this machine is gone is lost, and one
     /// asked to stop is stopped; one that runs, one just claimed and one of
     /// another machine's are not this machine's to end. Another machine's
-    /// reads as lost while that machine is offline.
+    /// reads as unreachable while that machine is offline.
     #[test]
     fn oc07_a_task_with_no_runner_reads_as_lost() {
-        let running = |by: &str, at_ms: i64| TaskState::Running { by: by.into(), at_ms };
+        let running = |by: &str, at_ms: i64| TaskState::Running { by: by.into(), at_ms, unreachable: false };
         let now = 1_000_000;
         let old = now - 60_000;
-        let t = |state| BacklogTask { task: "t".into(), description: "d".into(), prompt: "p".into(), origin: "o".into(), clone_url: "u".into(), model: None, needs: Vec::new(), commands: false, priority: Priority::Now, queued_at_ms: 0, queued_by: "me".into(), asked_by: None, job: String::new(), state };
+        let t = |state| BacklogTask { task: "t".into(), description: "d".into(), prompt: "p".into(), origin: "o".into(), clone_url: "u".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority: Priority::Now, queued_at_ms: 0, queued_by: "me".into(), asked_by: None, job: String::new(), state };
         // Its record says the runner is gone: at once, however new.
         let lost = orphaned(&t(running("me", now - 1_000)), "me", Some(false), now).unwrap();
         assert_eq!((lost.word(), lost.ended()), ("lost", true));
@@ -534,7 +558,9 @@ mod tests {
         // nobody; an idle one waits for its release.
         assert_eq!(orphaned(&t(TaskState::Waiting), "me", Some(false), now).map(|s| s.word()), Some("lost"));
         assert_eq!(orphaned(&BacklogTask { priority: Priority::Idle, ..t(TaskState::Waiting) }, "me", None, now), None);
-        assert_eq!(unheard(&running("desk", old), "me", &|_| false, now).map(|s| s.word()), Some("lost"));
+        let away = unheard(&running("desk", old), "me", &|_| false, now).unwrap();
+        assert_eq!((away.word(), away.ended()), ("unreachable", false), "it may be asleep, and the task go on");
+        assert!(told(&t(away)).starts_with("Unreachable: device desk"));
         assert_eq!(unheard(&running("desk", old), "me", &|d| d == "desk", now), None, "it is there");
         assert_eq!(unheard(&running("me", old), "me", &|_| false, now), None);
         const { assert!(CLAIMED.as_secs() + detached::EVERY.as_secs() < 60) };

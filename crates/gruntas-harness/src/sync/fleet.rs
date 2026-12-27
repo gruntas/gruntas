@@ -474,6 +474,11 @@ impl Fleet for Registry {
         super::wake::send(&reach, &crate::wake::System, &route).map_err(|(_, message)| message)
     }
 
+    fn child_lease(&self, device: &str, child: &str) -> Option<i64> {
+        let lease = self.announcer.api.show_sync_session(child).ok()?.lease?;
+        lease.device.eq_ignore_ascii_case(device).then(|| crate::http::rfc3339_ms(&lease.expires_at))?
+    }
+
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {
         let key = handoff::key_from_hex(key).ok_or("the result's key is not one gruntas reads")?;
         let sealed = self.announcer.api.read_transport(transport).map_err(|e| format!("{} ({})", e.fix(), e.code()))?;

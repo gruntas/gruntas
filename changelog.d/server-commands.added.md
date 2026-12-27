@@ -3,7 +3,9 @@
   at a terminal of that machine, which tells you the risk first: any agent
   session on any of your machines can then run any command there, as you.
   That machine's deny rules still hold, and teammates' tasks and phones are
-  not let by it. Until then a task that will run commands is refused before
+  not let by it. In `plan` mode, the machine's or the asking session's, a
+  task still runs none, and one that stays on the machine is refused before
+  it starts. Until then a task that will run commands is refused before
   it starts, naming that command, where it used to start and have every
   command refused. `gruntas_delegate` takes a task to run commands unless
   told `commands: false`, and `gruntas -p --on` unless given

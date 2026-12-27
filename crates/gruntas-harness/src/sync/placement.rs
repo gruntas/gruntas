@@ -107,7 +107,10 @@
 //! tree (`handoff::apply_result`). A failure after the child started is the
 //! caller's, never retried (D11): `Failure`. A machine with no announcement
 //! for `OFFLINE_AFTER` and no stream from the child has gone (R-ALLOC-9);
-//! one that announces it is about to sleep is lost at once (FL10).
+//! one that announces it is about to sleep is lost at once (FL10). Neither
+//! while the child's own process is seen to renew its session's lease
+//! (`Fleet::child_lease`, OC07): it runs on when its machine's server, which
+//! is who announces, is stopped, and is never stopped or run again for that.
 //!
 //! **A lost machine** (FL11) is not the code's failure. Gone or asleep
 //! before the child's result, it has `LOST_GRACE` to come back, streaming or
@@ -130,9 +133,10 @@
 //!
 //! **Ended, and not done** (OC07). A child is told it has one turn
 //! (`RULES`). A turn that ends saying the work is not done, or that it will
-//! go on later, or that was refused what it asked and changed nothing, is an
+//! go on later, or that was refused all it tried and changed nothing, is an
 //! outcome that says so (`Outcome::unfinished`), never one that reads as
-//! done; what it did change still lands.
+//! done; what it did change still lands. One refused some of what it tried
+//! is `done, with refusals`, which are listed.
 //!
 //! gruntas's own agent places its subagents with the `Placer`, and gruntas-mcp
 //! its `gruntas_delegate` tasks (`Here::Worktree`).
@@ -1759,6 +1763,8 @@ pub struct LocalRun {
     /// no worktree to land.
     pub worktree: Option<crate::worktree::Worktree>,
     pub denied: Vec<String>,
+    /// Any call of its tools went through.
+    pub acted: bool,
     /// Its result's `peakMemoryBytes`.
     pub peak_memory_bytes: Option<u64>,
 }
@@ -1888,6 +1894,13 @@ pub trait Fleet: Send + Sync {
     /// and for one too old to.
     fn child_gone(&self, _device: &str, _child: &str) -> bool {
         false
+    }
+    /// Until when the machine holds the lease of the session `child`, in ms
+    /// by the registry's clock: the child's own process renews it for as
+    /// long as it lives, its machine's server up or not (OC07). None when it
+    /// holds none, or it could not be read.
+    fn child_lease(&self, _device: &str, _child: &str) -> Option<i64> {
+        None
     }
     /// Wakes the machine `target`, which last announced itself asleep, from
     /// an awake machine of the person's on its subnet (FL23), among `all`
@@ -2786,7 +2799,7 @@ impl Placer {
             NotRun::Failed(why) => failed(why),
             NotRun::Lost => Failure::Lost { machine: name.to_string() },
         })?;
-        let unfinished = unfinished(&ran.summary, &ran.denied, ran.worktree.is_some());
+        let unfinished = unfinished(&ran.summary, &ran.denied, ran.acted, ran.worktree.is_some());
         let (applied, kept) = match &ran.worktree {
             Some(wt) => {
                 let landed = f.land_local(wt, &spec.cwd).map_err(|e| failed(format!("its changes could not be applied: {e}")))?;
@@ -2812,6 +2825,9 @@ impl Placer {
         // When its log last grew, and when its machine was last asked for
         // its process (OC07).
         let (mut grew, mut asked) = (Instant::now(), None::<Instant>);
+        // How far its session's lease went when last read, and when its
+        // process was last seen to have renewed it (OC07).
+        let (mut lease, mut renewed) = (None::<i64>, None::<Instant>);
         let done = loop {
             std::thread::sleep(t.poll);
             if task.is_cancelled() {
@@ -2862,6 +2878,17 @@ impl Placer {
                 }
                 announced = Some(announced.map_or(at, |before| before.max(at)));
             }
+            // Alive too when its process is seen to renew its lease (OC07),
+            // looked at once nothing else has said so for a while.
+            if alive.elapsed() >= t.offline_after / 4
+                && let Some(until) = f.child_lease(device, child)
+            {
+                if lease.is_some_and(|before| until > before) {
+                    alive = Instant::now();
+                    renewed = Some(alive);
+                }
+                lease = lease.max(Some(until));
+            }
             // Lost: gone quiet for `offline_after`, or said it sleeps (FL10),
             // which is lost now, not a minute on. It has `grace` to come
             // back, streaming or announcing awake, before it is (FL11).
@@ -2876,8 +2903,10 @@ impl Placer {
             } else if alive.elapsed() < t.offline_after && lost.as_ref().is_some_and(|(_, l)| matches!(l, Failure::Offline { .. })) {
                 lost = None;
             }
+            // A machine that said it sleeps, and whose child goes on, did not.
             if let Some((at, loss)) = &lost
                 && at.elapsed() >= t.grace
+                && renewed.is_none_or(|r| r.elapsed() >= t.offline_after)
             {
                 return Err(loss.clone());
             }
@@ -2902,7 +2931,7 @@ impl Placer {
             }
             _ => (Vec::new(), None),
         };
-        let unfinished = if spec.exec.is_some() { None } else { unfinished(&done.summary, &done.denied, done.transport.is_some()) };
+        let unfinished = if spec.exec.is_some() { None } else { unfinished(&done.summary, &done.denied, done.acted, done.transport.is_some()) };
         Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None, unfinished })
     }
 }
@@ -2913,17 +2942,22 @@ fn ruled(prompt: &str) -> String {
 }
 
 /// Why a child whose turn ended did not do its work (OC07), from its last
-/// message, what it was refused and whether it `changed` anything; none when
-/// nothing says so. It says itself that it did not (`RULES`); it says it
-/// will go on later, which nothing lets it; it was refused what it asked
-/// and changed nothing; or it said and changed nothing at all.
-pub fn unfinished(summary: &str, denied: &[String], changed: bool) -> Option<String> {
+/// message, what it was refused, whether it `acted` (any call of its tools
+/// went through) and whether it `changed` anything; none when nothing says
+/// so. It says itself that it did not (`RULES`); it says it will go on
+/// later, which nothing lets it; it was refused all it tried and changed
+/// nothing; or it said and changed nothing at all. A review that read the
+/// code, one of its commands refused, did its work.
+pub fn unfinished(summary: &str, denied: &[String], acted: bool, changed: bool) -> Option<String> {
     let text = summary.trim();
-    let said = |l: &str| {
+    // As `RULES` has it: how the message begins, however it is written.
+    // Further on only in its capitals, since a report may well have a line
+    // on what it left alone ("Not done: the docs").
+    let said = |(n, l): (usize, &str)| {
         let l = l.trim_start_matches(['*', '#', '>', '_', '-', '`', ' ']);
-        l.get(..8).filter(|s| s.eq_ignore_ascii_case("not done")).map(|_| l[8..].trim_start_matches(['*', '_', ':', '.', ' ']).trim().to_string())
+        l.get(..8).filter(|s| *s == "NOT DONE" || n == 0 && s.eq_ignore_ascii_case("not done")).map(|_| l[8..].trim_start_matches(['*', '_', ':', '.', ' ']).trim().to_string())
     };
-    if let Some(why) = text.lines().find_map(said) {
+    if let Some(why) = text.lines().enumerate().find_map(said) {
         return Some(if why.is_empty() { "it said the task is not done".into() } else { format!("it said the task is not done: {}", cut(&why)) });
     }
     if let Some(line) = goes_on_later(text) {
@@ -2932,7 +2966,7 @@ pub fn unfinished(summary: &str, denied: &[String], changed: bool) -> Option<Str
     if changed {
         return None;
     }
-    if !denied.is_empty() {
+    if !denied.is_empty() && !acted {
         let more = denied.len().saturating_sub(3);
         let named = denied.iter().take(3).map(|d| cut(d)).collect::<Vec<_>>().join("; ");
         return Some(format!("it changed nothing, and what it asked to do was refused: {named}{}", if more > 0 { format!(" and {more} more") } else { String::new() }));
@@ -3019,6 +3053,8 @@ struct Finish {
     transport: Option<String>,
     key: Option<String>,
     denied: Vec<String>,
+    /// Any call of its tools went through.
+    acted: bool,
     peak_memory_bytes: Option<u64>,
 }
 
@@ -3030,10 +3066,12 @@ fn turn_ended(events: &[Value], child: &str) -> bool {
 fn finished(events: &[Value], child: &str) -> Option<Result<Finish, String>> {
     let events: Vec<LogEvent> = events.iter().filter_map(|e| serde_json::from_value::<LogEvent>(e.clone()).ok()).collect();
     let mut summary = String::new();
+    let mut acted = false;
     let mut turn = None;
     for e in events.iter().filter(|e| e.session_id == child) {
         match &e.body {
             LogBody::ItemCompleted { item: Item::AssistantText { text }, .. } => summary = text.clone(),
+            LogBody::ItemCompleted { item: Item::ToolResult { is_error, .. }, .. } => acted |= !is_error,
             LogBody::TurnCompleted { status, usage, error, peak_memory_bytes, .. } => turn = Some((*status, *usage, error.clone(), *peak_memory_bytes)),
             _ => {}
         }
@@ -3046,7 +3084,7 @@ fn finished(events: &[Value], child: &str) -> Option<Result<Finish, String>> {
     match result_of(&events, child) {
         Err(e) => Some(Err(e)),
         Ok(None) => None,
-        Ok(Some(r)) => Some(Ok(Finish { summary, usage, transport: r.transport, key: r.key, denied: r.denied, peak_memory_bytes })),
+        Ok(Some(r)) => Some(Ok(Finish { summary, usage, transport: r.transport, key: r.key, denied: r.denied, acted, peak_memory_bytes })),
     }
 }
 
@@ -3058,9 +3096,13 @@ pub type PlacerSource = Arc<dyn Fn() -> Option<Arc<Placer>> + Send + Sync>;
 /// long it took, what it spent and on which account, and its peak memory
 /// where its machine said: `done on mac-mini in 6m41s · 182k tokens
 /// (claude:work) · peak 3.1G memory`. One that ended with its work not done
-/// (OC07) starts `NOT DONE on mac-mini after 40s`.
+/// (OC07) starts `NOT DONE on mac-mini after 40s`, and one done that was
+/// refused something `done, with refusals, on mac-mini in 6m41s`.
 pub fn done_line(o: &Outcome, took: Duration) -> String {
-    let how = if o.unfinished.is_some() { format!("NOT DONE on {} after {}", clean(&o.machine), duration(took)) } else { format!("done on {} in {}", clean(&o.machine), duration(took)) };
+    let how = match &o.unfinished {
+        Some(_) => format!("NOT DONE on {} after {}", clean(&o.machine), duration(took)),
+        None => format!("done{} on {} in {}", if o.denied.is_empty() { "" } else { ", with refusals," }, clean(&o.machine), duration(took)),
+    };
     let mut line = format!("{how} · {} tokens", count(o.usage.total().max(0) as u64));
     if !o.account.is_empty() {
         line.push_str(&format!(" ({})", clean(&o.account)));
@@ -3709,6 +3751,8 @@ mod tests {
         /// often it was asked.
         gone: std::sync::atomic::AtomicBool,
         asked: AtomicUsize,
+        /// The child's process renews its session's lease (OC07).
+        renews: std::sync::atomic::AtomicBool,
         /// Each job packed (OC07): its prompt and the changes it carries.
         packed: Mutex<Vec<(String, Option<Vec<String>>)>>,
     }
@@ -3770,11 +3814,14 @@ mod tests {
         }
         fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef, _: &Watched<'_>) -> Result<LocalRun, NotRun> {
             let (usage, peak_memory_bytes) = self.0.local.ok_or_else(|| "this machine has no way to run a child of its own here".to_string())?;
-            Ok(LocalRun { summary: "ran here".into(), usage, worktree: None, denied: Vec::new(), peak_memory_bytes })
+            Ok(LocalRun { summary: "ran here".into(), usage, worktree: None, denied: Vec::new(), acted: true, peak_memory_bytes })
         }
         fn child_gone(&self, _: &str, _: &str) -> bool {
             self.0.asked.fetch_add(1, Ordering::SeqCst);
             self.0.gone.load(Ordering::SeqCst)
+        }
+        fn child_lease(&self, _: &str, _: &str) -> Option<i64> {
+            self.0.renews.load(Ordering::SeqCst).then(now_ms)
         }
         fn stop(&self, child: &str) -> Result<(), String> {
             self.0.stopped.lock().unwrap().push(child.to_string());
@@ -4728,13 +4775,44 @@ mod tests {
         assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Done(_))), "its result came first");
     }
 
+    /// OC07: a child whose machine's server is stopped, so that nothing
+    /// announces the machine, and whose log is quiet, is neither stopped nor
+    /// run again elsewhere while its own process renews its lease, though
+    /// the machine last said it sleeps; once it no longer does, it is.
+    #[test]
+    fn oc07_a_child_that_outlives_its_server_is_not_run_again() {
+        for asleep in [false, true] {
+            let f = fleet(true, &["b", "c"], &[("b", vec![started()]), ("c", vec![Some(HostAnswer::Started { session_id: SECOND.into() })])]);
+            f.change(|_, others| cap(&mut others[1]).agent_slots.in_use = 1);
+            f.renews.store(true, Ordering::SeqCst);
+            f.asleep.store(asleep, Ordering::SeqCst);
+            f.logs.lock().unwrap().insert(CHILD.into(), Vec::new());
+            f.logs.lock().unwrap().insert(SECOND.into(), Vec::new());
+            let p = placer(&f);
+            let h = p.start(spec(), Here::Caller);
+            // Well past `offline_after` and the grace together.
+            let now = p.wait(&h, Duration::from_millis(1200));
+            assert!(matches!(&now, Ok(Progress::Running { child, .. }) if child == CHILD), "asleep {asleep}: {now:?}");
+            assert_eq!((f.stopped.lock().unwrap().len(), f.sent.lock().unwrap().len()), (0, 1));
+            f.asleep.store(false, Ordering::SeqCst);
+            f.renews.store(false, Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(10);
+            while f.sent.lock().unwrap().len() < 2 {
+                assert!(Instant::now() < until, "its process gone too, it is run again");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*f.stopped.lock().unwrap(), [CHILD]);
+            p.cancel(&h);
+        }
+    }
+
     /// OC07: a turn that ended without doing its work says why: by its own
     /// word, by saying it will go on later, by having been refused all it
     /// asked, or by having done nothing. Finished work is not taken for it.
     #[test]
     fn oc07_a_turn_that_ended_without_its_work_is_not_done() {
         let denied = ["bash: cargo test".to_string()];
-        let not = |summary: &str, denied: &[String], changed: bool| unfinished(summary, denied, changed).unwrap_or_else(|| panic!("read as done: {summary:?}"));
+        let not = |summary: &str, denied: &[String], changed: bool| unfinished(summary, denied, false, changed).unwrap_or_else(|| panic!("read as done: {summary:?}"));
         assert_eq!(not("NOT DONE: no Xcode here.", &[], true), "it said the task is not done: no Xcode here.");
         assert_eq!(not("I looked at it.\n\n**NOT DONE**", &[], false), "it said the task is not done");
         for later in [
@@ -4755,13 +4833,18 @@ mod tests {
             ("When the server starts, it now reads the config once.", true),
             ("After the migration completes, restart the server.", true),
         ] {
-            assert_eq!(unfinished(done.0, &[], done.1), None, "{}", done.0);
+            assert_eq!(unfinished(done.0, &[], true, done.1), None, "{}", done.0);
         }
-        assert_eq!(unfinished("Fixed it; one command was refused.", &denied, true), None, "it did change something, and what was refused is listed");
+        assert_eq!(not("Not done: no Xcode here.", &[], true), "it said the task is not done: no Xcode here.");
+        assert_eq!(unfinished("The parser is fixed.\n\nNot done: the docs, which you said to leave.", &[], true, true), None, "what it left alone");
+        assert_eq!(unfinished("The bug is in `parse`.", &denied, true, false), None, "it read the code, and one command was refused");
+        assert_eq!(unfinished("Fixed it; one command was refused.", &denied, false, true), None, "it did change something, and what was refused is listed");
         // Never said to be done, and told first.
         let o = Outcome { summary: "x".into(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage::default(), machine: "b".into(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: None, rerun: None, unfinished: Some("it said so".into()) };
         assert!(done_line(&o, Duration::from_secs(40)).starts_with("NOT DONE on b after 40s"));
         assert!(told(&o).starts_with("The task is not done: it said so.\n\nx"));
+        let refused = Outcome { unfinished: None, denied: denied.to_vec(), ..o };
+        assert!(done_line(&refused, Duration::from_secs(40)).starts_with("done, with refusals, on b in 40s"));
     }
 
     /// OC07: a child is told once that it has one turn; the job carries only

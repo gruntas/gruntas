@@ -150,13 +150,14 @@ fn named(registry: &Registry, name: &str) -> Result<ModelRef, String> {
 /// session that asked may end, and the server with it, and the task runs on.
 /// Its changes are in the worktree it keeps; a task that changed nothing
 /// keeps none. It is trusted as a person's own run in the repository is,
-/// never more.
+/// never more, and held to the modes one from another machine is (`mode`).
 ///
 /// A process that is a task's own already (a backlog task's runner) runs it
 /// itself.
 pub fn run_local() -> RunLocal {
     Box::new(|spec, model, w| {
-        let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: spec.permission_mode.or_else(|| lets_commands(spec.commands)), budget: spec.budget, cwd: spec.cwd.clone(), only: spec.only.clone() };
+        let mode = mode(&spec.cwd, spec.permission_mode.or(spec.session_mode), spec.commands)?;
+        let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: Some(mode), budget: spec.budget, cwd: spec.cwd.clone(), only: spec.only.clone() };
         if OWN_PROCESS.load(std::sync::atomic::Ordering::SeqCst) {
             let _room = admitted(&l.cwd, w.waiting);
             return Ok(landed(turn(&l)?)?);
@@ -199,11 +200,38 @@ const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
 /// itself.
 pub(super) static OWN_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The mode a task that will run commands runs in here, when the person let
-/// tasks run them (`gruntas server commands on`): the same one they run in
-/// when another machine sends them. None: this machine's own.
-fn lets_commands(commands: bool) -> Option<PermissionMode> {
-    (commands && commands_let()).then_some(PermissionMode::BypassPermissions)
+/// The mode a task in `cwd` runs in here (`host_command::local_mode`): of
+/// the directory's own mode, the one it was `asked` for in, and whether the
+/// person let tasks run `commands`. One that will run them and would run in
+/// `plan`, which runs none, is refused before it starts.
+fn mode(cwd: &std::path::Path, asked: Option<PermissionMode>, commands: bool) -> Result<PermissionMode, String> {
+    let own = super::host::own_ctx(&super::flags::Flags::default(), |ctx| own_mode(ctx, cwd))?;
+    let mode = gruntas_client::host_command::local_mode(own, asked, commands, commands_let());
+    if commands && mode == PermissionMode::Plan {
+        let whose = if own == PermissionMode::Plan { "this directory's settings start it in" } else { "what asked for it is in" };
+        return Err(format!("it was not started: {whose} plan mode, which runs no commands. Leave plan mode, or say the task runs none (gruntas_delegate's commands: false, or --permission-mode plan)"));
+    }
+    Ok(mode)
+}
+
+/// `cwd`'s own mode, as a prompt run there takes it. A repository's `plan`
+/// counts trusted or not, since it only holds a task back: a backlog task's
+/// worktree is on no trust list, though its repository is.
+fn own_mode(ctx: &mut Ctx, cwd: &std::path::Path) -> Result<PermissionMode, String> {
+    let read = |trusted: gruntas_harness::permissions::settings::Trusted| {
+        let config = super::prompt::config_json()?;
+        super::prompt::resolve_mode(None, &super::prompt::permissions_config(ctx, &config, trusted, false), cwd).map(|(mode, _)| mode)
+    };
+    let store = trust_store(ctx).map_err(|e| e.fix())?;
+    if read(Arc::new(|_: &std::path::Path| true)).map_err(|e| e.fix())? == PermissionMode::Plan {
+        return Ok(PermissionMode::Plan);
+    }
+    read(Arc::new(move |root: &std::path::Path| store.trusts(root))).map_err(|e| e.fix())
+}
+
+fn trust_store(ctx: &Ctx) -> Result<gruntas_harness::trust::Store, Error> {
+    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+    Ok(gruntas_harness::trust::Store::new(Some(super::providers::gruntas_dir()?.join(gruntas_harness::trust::FILE)), home))
 }
 
 /// Whether the person let tasks run commands on this machine
@@ -222,9 +250,7 @@ pub(super) fn runs_commands(ctx: &mut Ctx) -> bool {
     if commands_let() {
         return true;
     }
-    let (Ok(config), Ok(cwd), Ok(gruntas)) = (super::prompt::config_json(), std::env::current_dir(), super::providers::gruntas_dir()) else { return true };
-    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
-    let store = gruntas_harness::trust::Store::new(Some(gruntas.join(gruntas_harness::trust::FILE)), home);
+    let (Ok(config), Ok(cwd), Ok(store)) = (super::prompt::config_json(), std::env::current_dir(), trust_store(ctx)) else { return true };
     let permissions = super::prompt::permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
     // Settings that do not load are the child's to say.
     settings::load(&permissions, &cwd).map_or(true, |l| l.default_mode.is_some_and(PermissionMode::asks_nothing) || l.rules.iter().any(|(k, r)| *k == gruntas_harness::permissions::rules::Kind::Allow && r.tool == "Bash"))
@@ -242,6 +268,9 @@ pub(super) struct Kept {
     /// The worktree its changes are in.
     pub worktree: Option<String>,
     pub denied: Vec<String>,
+    /// Any call of its tools went through.
+    #[serde(default)]
+    pub acted: bool,
     pub peak_memory_bytes: Option<u64>,
 }
 
@@ -258,7 +287,7 @@ pub(super) fn run_task(_: &mut Ctx, dir: &std::path::Path, l: Local) -> Result<(
         });
         turn(&l)
     });
-    let kept = kept.unwrap_or_else(|why| Kept { failed: Some(why), summary: String::new(), usage: Default::default(), worktree: None, denied: Vec::new(), peak_memory_bytes: None });
+    let kept = kept.unwrap_or_else(|why| Kept { failed: Some(why), summary: String::new(), usage: Default::default(), worktree: None, denied: Vec::new(), acted: false, peak_memory_bytes: None });
     detached::keep_result(dir, &kept).map_err(|e| gruntas_api::fail("host_failed", e))
 }
 
@@ -321,17 +350,18 @@ fn turn(l: &Local) -> Result<Kept, String> {
         let run = gruntas_harness::sizes::Run { peak, cores: 0.0, duration_ms: result.duration_ms, status: 0, capped: false, at_ms: jiff::Timestamp::now().as_millisecond() };
         let _ = gruntas_harness::sizes::record(&home, &gruntas_harness::sizes::task_kind(&origin), run);
     }
-    let denied = denied(&result.session_id);
-    Ok(Kept { failed: None, summary: result.result, usage: result.usage, worktree: result.worktree.map(|w| w.path), denied, peak_memory_bytes: result.peak_memory_bytes })
+    let (denied, acted) = denied(&result.session_id);
+    Ok(Kept { failed: None, summary: result.result, usage: result.usage, worktree: result.worktree.map(|w| w.path), denied, acted, peak_memory_bytes: result.peak_memory_bytes })
 }
 
 /// What `session` asked for and was refused with nobody there to ask, one
-/// line each, from its log: the calls whose result says so.
-fn denied(session: &str) -> Vec<String> {
+/// line each, from its log: the calls whose result says so. And whether any
+/// call it made went through.
+fn denied(session: &str) -> (Vec<String>, bool) {
     use gruntas_harness::protocol::{Item, LogBody};
     const MOST: usize = 100;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
-    let Ok(dir) = gruntas_harness::log::sessions_dir(&env) else { return Vec::new() };
+    let Ok(dir) = gruntas_harness::log::sessions_dir(&env) else { return (Vec::new(), false) };
     let events = gruntas_harness::log::read_events(&dir.join(session).join(gruntas_harness::log::EVENTS_FILE)).unwrap_or_default();
     let mut out = Vec::new();
     for e in &events {
@@ -342,7 +372,8 @@ fn denied(session: &str) -> Vec<String> {
         }
     }
     out.truncate(MOST);
-    out
+    let acted = events.iter().any(|e| matches!(&e.body, LogBody::ItemCompleted { item: Item::ToolResult { is_error: false, .. }, .. }));
+    (out, acted)
 }
 
 /// A kept turn as the `Placer` lands it: its worktree found again.
@@ -359,7 +390,7 @@ fn landed(k: Kept) -> Result<LocalRun, String> {
             Some(found.worktree().ok_or_else(|| format!("the child's worktree {path} has no known base"))?)
         }
     };
-    Ok(LocalRun { summary: k.summary, usage: k.usage, worktree, denied: k.denied, peak_memory_bytes: k.peak_memory_bytes })
+    Ok(LocalRun { summary: k.summary, usage: k.usage, worktree, denied: k.denied, acted: k.acted, peak_memory_bytes: k.peak_memory_bytes })
 }
 
 /// The `gruntas` binary: this one, or from gruntas-mcp, the `gruntas`
@@ -387,9 +418,10 @@ pub(crate) fn kept_task(id: &str) -> Option<(&'static str, String)> {
             return Some(("failed", format!("Task {id} failed on this machine: {why}")));
         }
         let kept = k.worktree.as_deref().map(|w| format!("\n\nNobody waited for it, so its changes were not applied to a working tree: they are in the worktree {w}. gruntas worktrees apply {} applies them.", std::path::Path::new(w).file_name().unwrap_or_default().to_string_lossy())).unwrap_or_default();
-        return Some(match gruntas_harness::sync::placement::unfinished(&k.summary, &k.denied, k.worktree.is_some()) {
+        return Some(match gruntas_harness::sync::placement::unfinished(&k.summary, &k.denied, k.acted, k.worktree.is_some()) {
             Some(why) => ("unfinished", format!("Task {id} ended on this machine and is not done: {why}\n\n{}{kept}", k.summary)),
-            None => ("done", format!("Task {id} is done, on this machine.\n\n{}{kept}", k.summary)),
+            None if !k.denied.is_empty() => ("done", format!("Task {id} is done, with refusals, on this machine.\n\n{}{kept}\n\nDenied, since a task cannot ask: {}", k.summary, k.denied.join("; "))),
+            None =>("done", format!("Task {id} is done, on this machine.\n\n{}{kept}", k.summary)),
         });
     }
     let gone = detached::gone(&dir, &rec, jiff::Timestamp::now().as_millisecond());

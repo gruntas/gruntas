@@ -962,6 +962,7 @@ mod delegation {
         // Taken to run commands unless it is said to run none (OC07): one
         // that would be refused every command is not started to do nothing.
         let commands = a.commands.unwrap_or(true);
+        let sending_session = std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s));
         // FL19: an idle task, or a detached one, goes to the backlog, which
         // outlives this process; it never lands in this working tree.
         if priority == gruntas_client::store::backlog::Priority::Idle || a.detach {
@@ -971,7 +972,7 @@ mod delegation {
             let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
             let (own, asked_by) = crate::cli::own_changes(&cwd, false).map_err(|e| fail("mixed_changes", e))?;
             let left = own.note().map(|n| format!("\n\n{n}")).unwrap_or_default();
-            let q = crate::cli::backlog::Queued { prompt: a.task, cwd, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()), needs, priority, commands, only: own.only, asked_by };
+            let q = crate::cli::backlog::Queued { prompt: a.task, cwd, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()), needs, priority, commands, mode: sending_session.as_deref().and_then(session_mode), only: own.only, asked_by };
             let id = crate::cli::backlog::here(|ctx| crate::cli::backlog::queue(ctx, q)).map_err(|e| fail(&e.code(), e.fix()))?;
             let when = if priority == gruntas_client::store::backlog::Priority::Idle { "It runs when one of your machines is idle and an account has tokens that would otherwise go unused" } else { "It is placed now, by a process of its own that outlives this one" };
             return Ok((format!("Queued task {id} in the backlog. {when}. Its result is kept as a branch on the machine that runs it, not in this working tree: gruntas_collect or gruntas_backlog with this task_id says where it is, and gruntas_collect with cancel stops it.{left}"), json!({ "task_id": id, "backlog": true, "priority": priority, "left_out": own.left })));
@@ -980,7 +981,6 @@ mod delegation {
         let cwd = std::env::current_dir().map_err(|e| fail("no_working_directory", format!("the working directory is not readable: {e}")))?;
         let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(a.model.trim().to_string()).filter(|m| !m.is_empty()) };
         let description: String = a.task.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-        let sending_session = std::env::var("GRUNTAS_SESSION").ok().filter(|s| gruntas_harness::log::valid_id(s));
         let session_mode = sending_session.as_deref().and_then(session_mode);
         let (own, asked_by) = crate::cli::own_changes(&cwd, false).map_err(|e| fail("mixed_changes", e))?;
         let left = own.note().map(|n| format!("\n\n{n}")).unwrap_or_default();
