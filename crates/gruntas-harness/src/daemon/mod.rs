@@ -90,7 +90,7 @@ pub fn home_key(home: &Path) -> String {
 
 /// A unix socket's path must fit `sun_path`: 104 bytes on macOS, 108 on
 /// Linux, the terminating NUL included.
-const SOCKET_PATH_MAX: usize = 103;
+pub(crate) const SOCKET_PATH_MAX: usize = 103;
 
 /// The socket's path, refused when `sun_path` cannot hold it.
 pub fn socket(env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {

@@ -70,6 +70,9 @@
 //! - `daemon` — the per-user host daemon a session outlives the terminal
 //!   in, its unix socket, and the service that keeps it up (R-HOST-1,
 //!   R-HOST-2).
+//! - `detached` — tasks in processes of their own, which outlive that daemon
+//!   and the session that asked for them; `own` — which of a checkout's
+//!   uncommitted changes are one session's (OC07).
 //!
 //! Canon `engineering/harness.md` describes all of it for readers who will
 //! not open the code.
@@ -95,6 +98,8 @@ pub mod connect;
 pub mod crossover;
 #[cfg(unix)]
 pub mod daemon;
+#[cfg(unix)]
+pub mod detached;
 pub mod discovery;
 pub mod effort;
 pub mod egress;
@@ -129,6 +134,7 @@ pub mod mcp_oauth;
 pub mod neutral;
 pub mod redact;
 pub mod oauth;
+pub mod own;
 pub mod paste_guard;
 mod base_guard;
 pub mod permissions;
