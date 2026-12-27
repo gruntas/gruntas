@@ -4330,7 +4330,7 @@
       }
     },
     "AskKind": {
-      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], [`choice::ELSEWHERE`] (`[Somewhere else]`), and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |",
+      "description": "The kinds of question the action asks (D3, D5, D11): pinned, so every\nentrance renders and answers them alike, and an agent answers each with\na flag and is never blocked.\n\n| Kind | Asks | Choices (ids) | Terminal flag |\n|---|---|---|---|\n| `confirmStart` | Ask first's yes/no before a start (D3) | [`choice::YES`], [`choice::NO`], [`choice::ELSEWHERE`] (`[Somewhere else]`), and from the fifth start [`choice::ALWAYS`] | `--yes` |\n| `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |\n| `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |\n| `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |\n| `newOrReply` | `New work, or a reply to \"<title>\"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`]; to a chat whose sentence may be about running work (rule 3), [`choice::NEW`] and a session's id each | `--session <words>` replies; U05 names the flag for new |",
       "oneOf": [
         {
           "type": "string",
@@ -4462,6 +4462,21 @@
           "type": "integer",
           "format": "int64",
           "default": 0
+        },
+        "endedMs": {
+          "description": "When its last turn ended, in milliseconds since the Unix epoch: what\na chat's focus lasts 15 minutes past (D5, rule 4). Written by the\nstore the start path writes through, as its state moves. None while\nit is queued or runs, and from a record older than it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "acceptedAs": {
+          "description": "The id it was accepted under while it waited to begin, when its\nharness then gave it another: a focus set on the queued start is\nthis session's.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "state": {
           "description": "Queued, cloning, running, waiting on the person, idle, failed or\nended.\nUnknown from a record older than it, and for a value this side does\nnot know: never read as ended, so such a session stays nameable.",

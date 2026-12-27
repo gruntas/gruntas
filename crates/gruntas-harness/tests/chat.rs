@@ -3466,11 +3466,12 @@ mod oc03 {
 
     impl Real {
         /// The login session just messaged, so in focus; then a start typed,
-        /// and held at `gate` as it begins.
+        /// said to be new work since a chat's sentence naming another project
+        /// asks, and held at `gate` as it begins.
         fn starting(name: &str, gate: &Arc<Gate>) -> Real {
             let gate = gate.clone();
             let mut r = Real::new(name, |e| e.gate = Some(gate), None);
-            r.types("make the hero calmer in shop");
+            r.types("new work: make the hero calmer in shop");
             let g = r.engine.gate.clone().unwrap();
             until("the start begins", || g.reached.load(Ordering::SeqCst));
             r
@@ -3480,7 +3481,7 @@ mod oc03 {
         /// with `answer` once the gate opens.
         fn sent_away(name: &str, answer: Decision) -> Real {
             let mut r = Real::new(name, |_| {}, Some(answer));
-            r.types("make the hero calmer in shop");
+            r.types("new work: make the hero calmer in shop");
             until("the start is sent there", || r.place.gate.reached.load(Ordering::SeqCst));
             r
         }
@@ -3547,7 +3548,7 @@ mod oc03 {
         }
 
         fn hero(&self) -> HeldSession {
-            self.held.list().into_iter().find(|h| h.title == "Make the hero calmer").expect("the hero session")
+            self.held.list().into_iter().find(|h| h.title == "New work: make the hero calmer").expect("the hero session")
         }
 
         /// Nothing more was done to the login session than its first turn.
@@ -3569,7 +3570,7 @@ mod oc03 {
             let gate = Gate::new(at);
             let mut r = Real::starting(&format!("focus-stop-{at:?}"), &gate);
             r.types("stop it");
-            r.says("Stopped \"Make the hero calmer\"");
+            r.says("Stopped \"New work: make the hero calmer\"");
             r.login_untouched();
             gate.open();
             until("the start is over", || r.desk.take_placed());
@@ -3586,7 +3587,7 @@ mod oc03 {
             let gate = Gate::new(at);
             let mut r = Real::starting(&format!("focus-more-{at:?}"), &gate);
             r.types("also add a footer");
-            r.says("Sent to \"Make the hero calmer\"");
+            r.says("Sent to \"New work: make the hero calmer\"");
             r.login_untouched();
             gate.open();
             r.says("Started in shop");
@@ -3647,7 +3648,7 @@ mod oc03 {
         *r.m.sessions.lock().unwrap() = Some(r.held.list());
         r.types("how is it going?");
         let said = r.bot.said();
-        assert!(said.last().unwrap().ends_with("\n\nStill working on \"make the hero calmer in shop\""), "{said:?}");
+        assert!(said.last().unwrap().ends_with("\n\nStill working on \"new work: make the hero calmer in shop\""), "{said:?}");
         r.place.gate.go.store(true, Ordering::SeqCst);
         r.says("Started in");
     }
@@ -3687,7 +3688,7 @@ mod oc03 {
 
             let mut r = Real::new(&format!("away-with-{n}"), |_| {}, Some(answer));
             r.place.gate.go.store(true, Ordering::SeqCst);
-            r.bot.text(8, "make the hero calmer in shop");
+            r.bot.text(8, "new work: make the hero calmer in shop");
             r.bot.text(9, "stop it");
             let asked = |r: &Real| r.bot.said().iter().any(|t| t.starts_with("Which session?"));
             let started = Instant::now();
@@ -3711,7 +3712,7 @@ mod oc03 {
             r.desk.pass(&r.bot, &r.m, now());
         }
         let said = r.bot.said();
-        assert!(said.len() == 2 && said[1].starts_with("Still starting \"Make the hero calmer\" in shop"), "{said:?}");
+        assert!(said.len() == 2 && said[1].starts_with("Still starting \"New work: make the hero calmer\" in shop"), "{said:?}");
         gate.open();
         r.says("Started in shop");
     }

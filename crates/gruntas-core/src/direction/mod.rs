@@ -231,7 +231,7 @@ pub enum Origin {
 /// | `project` | `Where?` (D5, rule 7) | a project's name each | `--project <name>` |
 /// | `session` | a pick-one of sessions (D7), and R-DIR-14's one-tap confirm of a named one | a session's id each; an answer may also be words (`--session <words>`), which routing names again (D7) | `--session <words>` |
 /// | `confirmStopAll` | `stop --all`'s yes/no, naming the count (D11) | [`choice::YES`], [`choice::NO`] | `--yes` |
-/// | `newOrReply` | `New work, or a reply to "<title>"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`] | `--session <words>` replies; U05 names the flag for new |
+/// | `newOrReply` | `New work, or a reply to "<title>"?` (D5, rule 6) | [`choice::NEW`], [`choice::REPLY`]; to a chat whose sentence may be about running work (rule 3), [`choice::NEW`] and a session's id each | `--session <words>` replies; U05 names the flag for new |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AskKind {

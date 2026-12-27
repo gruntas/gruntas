@@ -628,8 +628,9 @@ pub fn fit(a: &mut Announcement) {
             // Read only as a machine joins (A15).
             true
         } else if a.held.pop().is_some() {
-            // Naming across machines (Direction D5), the oldest first:
-            // where the machines route work goes on without it.
+            // Naming across machines (Direction D5), the oldest first, idle
+            // ones before those going (`direction::held_to_announce`): where
+            // the machines route work goes on without it.
             true
         } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.windows.is_empty()).max_by_key(|i| i.windows.len()) {
             // Usage next, the oldest reading first: a hint for spending

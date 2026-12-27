@@ -11,7 +11,8 @@
 //!    the one it replies to, else the focus; `message` sends to the session `to` names; `new` is
 //!    always new work (rules 3, 5 and 7 pick its project; never the focus,
 //!    never rule 6).
-//! 1. A **reply** to a session still held goes to it. A reply to one no
+//! 1. A **reply** to a session still held goes to it (from a chat, one that
+//!    says, or may say, it is new work asks: new, or that session). A reply to one no
 //!    longer held is read as no reply: rule 2 and the chat check still
 //!    run, but nothing reads the focus for it, and where it would be new
 //!    work it asks `Where?` (rules 3 to 5 skipped) until answered.
@@ -33,23 +34,53 @@
 //!    a pick-one of the focus and those. One fit acts; two or more ask a
 //!    pick-one; words with no content ("stop the agent", "the one") ask;
 //!    a bare pronoun or nothing ("stop it", "this one", "continue now") is
-//!    the focus, and asks without one. Words that fit none: a stop asks which; another verb goes
-//!    on to rule 3 when the sentence names a project ("ask codex to … in
+//!    the focus, and asks without one. A chat's stop whose name goes on ("stop
+//!    the health check if the db is down") may be what the work is to do:
+//!    it asks, new work or a reply, and stops nothing. Words that fit
+//!    none: a stop asks which; another verb goes on to rule 3 when the sentence names a project ("ask codex to … in
 //!    gruntas"), else asks. `stop everything` / `stop all` stops all.
 //!    **Words that single out no session always ask**, even with one
-//!    session held: only a match acts.
+//!    session held: only a match acts. A chat's message that names one and
+//!    says, or may say, it is new work asks: new, or that session. A
+//!    chat's words that name only a harness fit no session outside the
+//!    project the sentence names: "ask claude to … in cloud" is not the
+//!    Claude session in gruntas.
 //!
 //!    From a chat, a sentence that is no request for work (thanks, a
 //!    greeting, a question: "what's on today?") is [`Routed::Unplaced`]
 //!    here, before any rule could start or message something with it. With
 //!    a project named, a question, thanks or praise still is; only `yes`,
 //!    `no`, `sure`, `yep` and `nope` open work then.
+//!
+//!    From a chat, a sentence that **plainly says it is new or separate
+//!    work** (`says_new`: "new work: …", "bump …, as a separate task") is new
+//!    work from here on, as the `new` intent is. One that may only describe
+//!    a program ("log failed retries as a new task") is not plain, and asks
+//!    where a running session would take it. So does one that asks for a
+//!    session in other words ("start another codex to …", "as its own
+//!    task"), says by any name that it is new or separate ("I have a
+//!    separate request: …", "…, completely separate"), sets the running
+//!    one aside ("don't touch the running session"), or names a harness
+//!    that session does not run.
 //! 3. A **named project** (`Request::project`, a `project` answer, or
 //!    `in`/`on`/`for` *name* or *name* `repo` in the sentence) picks it,
 //!    and beats the focus. Two named ask `Where?` between them.
+//!
+//!    From a chat, the work already running there comes first
+//!    (`Routing::steer`): with exactly one session a chat started running
+//!    or waiting in that project, or the focus itself still going there,
+//!    the sentence goes to it. Where the rules cannot tell, it asks `New
+//!    work, or a reply to …?` with those sessions as choices: two or more
+//!    of them, the focus in another project, the focus there but its turn
+//!    done, a start still queued, a session whose machine does not say
+//!    what started it, a reply to stopped work, words that may mean new
+//!    work, or a verb whose words fit no session ("continue the billing
+//!    work in cloud" is not the health check running there).
 //! 4. The **focus** takes it: the session started, named or acted on last
-//!    at this entrance (and origin), within [`FOCUS_MS`]. Never a failed
-//!    or stopped one, and never for another machine's request.
+//!    at this entrance (and origin), within [`FOCUS_MS`]; from a chat, for
+//!    as long as it is queued, running or waiting, and [`FOCUS_MS`] after
+//!    its turn ends. Never a failed or stopped one, and never for another
+//!    machine's request.
 //! 5. At the terminal, the **folder** picks the project: only a folder
 //!    inside one of a project's trusted clones on this machine, with no
 //!    `..` in it.
@@ -61,11 +92,13 @@
 //! stateless): a `session` answer (an id from a button, or words from
 //! `--session`) is named again among the candidates the question would
 //! offer now; a `project` answer must be a project the person has; a
-//! `newOrReply` reply is the project's latest waiting session again.
+//! `newOrReply` reply is the project's latest waiting session again, and a
+//! session's id must still be held.
 //!
 //! **An undo** (`Request::not`, D12) is never routed to its session, and
 //! asks until it carries an answer of the kind it would ask: `[Not that
-//! one]` a `session` pick-one, `[Wrong place]` `Where?` without the
+//! one]` a `session` pick-one (a chat's sentence that named no session is
+//! offered new work beside them), `[Wrong place]` `Where?` without the
 //! project that held it (unless it is the only one).
 //!
 //! **Requests at once.** A start can take minutes to begin, and what is
@@ -82,6 +115,11 @@
 //! - New work that ends with no session (refused, not answered in time, or
 //!   asked about) leaves no focus to what comes after it: that asks, and
 //!   never acts on the work before it. It may still start elsewhere.
+//! - A chat asked `New work, or a reply to …?` keeps its focus for the
+//!   messages after it, since its session may be what was meant; "stop it"
+//!   asks.
+//! - A chat's sentence that names a project waits for such a start only
+//!   where that can change the answer (`Routing::steer`).
 //!
 //! **Naming (D7).** A session is named by whole words: every content word
 //! (`words::content_words`, stop words and session words gone) must be a
@@ -103,7 +141,8 @@ use std::path::{Component, Path};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// How long the focus lasts (D5, rule 4): 15 minutes.
+/// How long the focus lasts (D5, rule 4): 15 minutes; a chat's, 15 minutes
+/// past its session's turn.
 pub const FOCUS_MS: i64 = 15 * 60 * 1000;
 
 /// How long a request waits for the start it means, while that one has no
@@ -164,6 +203,168 @@ const QUESTIONS: [&str; 16] = [
     "is", "are", "was", "were", "did",
 ];
 
+/// What makes a session word new work: "a new session", "separate work".
+const FRESH: [&str; 5] = ["new", "separate", "another", "different", "fresh"];
+
+/// The session words (D6) one piece of new work is called by.
+const ONE_SESSION: [&str; 4] = ["session", "work", "task", "agent"];
+
+/// What sets work apart as [`FRESH`] does, though never plainly: "a second
+/// session", "its own task". Each only asks.
+const APART: [&str; 9] = [
+    "second",
+    "2nd",
+    "third",
+    "own",
+    "extra",
+    "additional",
+    "parallel",
+    "brand-new",
+    "other",
+];
+
+/// What else a person calls a session.
+const SESSION_LIKE: [&str; 8] = [
+    "thread", "threads", "chat", "chats", "run", "runs", "job", "jobs",
+];
+
+/// What a person keeps apart from other work, short of a session: "in a
+/// separate PR", "another one: …". A thing to build may be called some of
+/// these too, so each only asks.
+const PARCELS: [&str; 11] = [
+    "pr", "prs", "pull", "branch", "branches", "worktree", "one", "thing", "feature", "issue",
+    "ticket",
+];
+
+/// Verbs that open a request for a session: "start codex in cloud", "spin
+/// up an agent".
+const STARTS: [&str; 10] = [
+    "start", "begin", "run", "open", "create", "launch", "spawn", "spin", "kick", "fire",
+];
+
+/// What a sentence may open with before one of [`STARTS`], past
+/// [`OPENERS`].
+const LEAD_INS: [&str; 6] = ["let's", "lets", "also", "and", "then", "now"];
+
+/// After a [`NEGATIONS`] word, these set running work aside: "don't touch
+/// the running session".
+const TOUCHES: [&str; 6] = [
+    "touch",
+    "touching",
+    "interrupt",
+    "interrupting",
+    "disturb",
+    "disturbing",
+];
+
+/// What a sentence may open with, past [`OPENERS`], before it says it is
+/// new work: "this is …" ([`STATES`]), "start …".
+const NEW_LEADS: [&str; 9] = [
+    "this", "is", "that's", "it's", "start", "begin", "run", "create", "open",
+];
+
+/// The [`NEW_LEADS`] that say what the sentence is. The others are done to
+/// a session, and a program does them to its own too: "create a new session
+/// for the signed-in user".
+const STATES: [&str; 4] = ["this", "is", "that's", "it's"];
+
+/// What may stand before the new or separate a sentence says it is, past
+/// [`OPENERS`], [`LEAD_INS`] and [`STATES`]: "a completely separate …",
+/// "something new: …".
+const HEDGES: [&str; 14] = [
+    "a",
+    "an",
+    "all",
+    "actually",
+    "brand",
+    "completely",
+    "entirely",
+    "here's",
+    "quite",
+    "really",
+    "some",
+    "something",
+    "totally",
+    "but",
+];
+
+/// What a sentence calls its own work by: "it's separate".
+const ITSELF: [&str; 6] = ["this", "that", "it", "that's", "it's", "its"];
+
+/// What only a person asks of code. After "a new session to", any other
+/// word may be what a program's session is for, or where it goes: "to
+/// remember the cart", "to Postgres".
+const CODE_WORK: [&str; 6] = ["bump", "debug", "fix", "implement", "refactor", "rework"];
+
+/// What asks for work on the thing itself: "add a new hero, darker …" says
+/// what to build, not that the work is new. "Do", "start", "create", "have",
+/// "need" and "want" are left out, for they open new work too: "I have a
+/// separate request: …". A verb not here only asks.
+const WORK: [&str; 49] = [
+    "add",
+    "adjust",
+    "align",
+    "allow",
+    "apply",
+    "build",
+    "bump",
+    "change",
+    "check",
+    "clean",
+    "debug",
+    "delete",
+    "display",
+    "drop",
+    "fix",
+    "give",
+    "hide",
+    "implement",
+    "improve",
+    "include",
+    "insert",
+    "install",
+    "let",
+    "link",
+    "log",
+    "make",
+    "merge",
+    "move",
+    "put",
+    "redo",
+    "refactor",
+    "remove",
+    "rename",
+    "replace",
+    "restore",
+    "rework",
+    "rewrite",
+    "send",
+    "set",
+    "show",
+    "split",
+    "swap",
+    "switch",
+    "test",
+    "try",
+    "turn",
+    "update",
+    "use",
+    "write",
+];
+
+/// Words that make "a new task" one of many a program makes: "log each
+/// retry, as a separate task".
+const MANY: [&str; 4] = ["all", "each", "every", "any"];
+
+/// What ends a clause.
+const CLAUSE_ENDS: [char; 7] = [',', ':', ';', '.', '!', '?', '\u{2026}'];
+
+/// Brackets, which set a clause apart as well.
+const BRACKETS: [char; 4] = ['(', '[', ')', ']'];
+
+/// Words that may turn "new work" round: "this is not a new task".
+const NEGATIONS: [&str; 7] = ["not", "no", "don't", "dont", "isn't", "never", "without"];
+
 /// A project the person has: its name, and where its trusted clones are
 /// on this machine (rule 5 reads a folder only against these).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +421,9 @@ struct Moves {
 struct Focus {
     session: Option<String>,
     at: i64,
+    /// A chat was asked `New work, or a reply to …?`: no focus to a stop, and
+    /// to a message the one before it.
+    asked: bool,
 }
 
 #[derive(Clone)]
@@ -237,22 +441,50 @@ impl Moves {
     /// `session` the focus of `req`'s entrance and origin at `now`, for what
     /// came in after it; `None` leaves that no focus.
     fn claim(&mut self, req: &Request, session: Option<&str>, now: i64) {
+        let session = session.map(str::to_string);
+        self.put(req, now, session, false);
+    }
+
+    /// `req`, a chat's, was asked `New work, or a reply to …?`
+    /// (`Focus::asked`).
+    fn asked(&mut self, req: &Request, now: i64) {
+        self.put(req, now, None, true);
+    }
+
+    fn put(&mut self, req: &Request, now: i64, session: Option<String>, asked: bool) {
         let turn = req.turn.unwrap_or_else(|| {
             self.last += 1;
             self.last
         });
-        // From the oldest only: none is read again for a later one gone.
-        self.focus.retain(|_, all| {
+        let chat = focus_prefix(Entrance::Chat);
+        self.focus.retain(|key, all| {
+            let old = |f: &Focus| now - f.at > FOCUS_MS;
+            if key.starts_with(&chat) {
+                // A chat's outlives its time while its session goes
+                // (`Routing::focused`): only what none reads past goes.
+                let read = all.iter().rev().find(|(_, f)| old(f) && !f.asked);
+                if let Some(turn) = read.map(|(turn, _)| *turn) {
+                    *all = all.split_off(&turn);
+                }
+                return true;
+            }
+            // From the oldest only: none is read again for a later one gone.
             while let Some(f) = all.first_entry()
-                && now - f.get().at > FOCUS_MS
+                && old(f.get())
             {
                 f.remove();
             }
             !all.is_empty()
         });
-        let session = session.map(str::to_string);
         let all = self.focus.entry(focus_key(req)).or_default();
-        all.insert(turn, Focus { session, at: now });
+        all.insert(
+            turn,
+            Focus {
+                session,
+                at: now,
+                asked,
+            },
+        );
     }
 
     fn close(&mut self, req: &Request) -> Option<Open> {
@@ -351,6 +583,14 @@ impl Routing {
         a.eq_ignore_ascii_case(b) || self.called(a).eq_ignore_ascii_case(&self.called(b))
     }
 
+    /// Whether `h` is the session `id` names: by its id, or by the one it was
+    /// accepted under, which its record keeps past a restart and from
+    /// another machine.
+    fn is(&self, h: &HeldSession, id: &str) -> bool {
+        self.same(&h.session, id)
+            || (h.accepted_as.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(id))
+    }
+
     /// Every machine's sessions, with the starts sent to another that it
     /// does not announce yet, and a start being renamed once.
     fn sessions(&self) -> Vec<HeldSession> {
@@ -358,7 +598,10 @@ impl Routing {
         let now = (self.now)();
         let mut m = self.moves();
         m.away.retain(|a| {
-            now - a.started_ms <= AWAY_MS && !all.iter().any(|h| h.session == a.session)
+            let named = |h: &HeldSession| {
+                h.session == a.session || h.accepted_as.as_deref() == Some(&a.session)
+            };
+            now - a.started_ms <= AWAY_MS && !all.iter().any(named)
         });
         all.extend(m.away.iter().cloned());
         let renamed: Vec<String> = all
@@ -386,15 +629,23 @@ impl Routing {
             return b;
         }
         let (key, turn) = (focus_key(req), req.turn.unwrap_or(u64::MAX));
-        let focus = m.focus.get(&key).and_then(|f| f.range(..turn).next_back());
-        let since = focus.map_or(0, |(at, _)| *at);
-        let now = (self.now)();
-        b.focus = focus
-            .filter(|(_, f)| now - f.at <= FOCUS_MS)
-            .and_then(|(_, f)| f.session.clone());
-        for (at, o) in m.open.range(..turn) {
+        let last = |past_asked: bool| {
+            let all = m.focus.get(&key).into_iter();
+            let focus = all
+                .flat_map(|f| f.range(..turn).rev())
+                .find(|(_, f)| !(past_asked && f.asked));
+            let since = focus.map_or(0, |(at, _)| *at);
+            Last {
+                focus: focus.and_then(|(_, f)| Some((f.session.clone()?, f.at))),
+                unsettled: m
+                    .open
+                    .range(..turn)
+                    .any(|(at, o)| o.key == key && *at > since),
+            }
+        };
+        (b.stop, b.message) = (last(false), last(true));
+        for o in m.open.range(..turn).map(|(_, o)| o) {
             let mine = o.key == key;
-            b.unsettled |= mine && *at > since;
             b.unrouted |= mine && o.start.is_none() && !o.waits;
             b.starts.extend(o.start.clone());
         }
@@ -416,7 +667,7 @@ impl Routing {
         let all = self.sessions();
         let excluded = |h: &HeldSession| {
             let not = req.not.as_ref();
-            not.is_some_and(|n| self.same(&h.session, &n.session))
+            not.is_some_and(|n| self.is(h, &n.session))
         };
         let mut pool: Vec<HeldSession> = all
             .iter()
@@ -432,18 +683,31 @@ impl Routing {
         };
         // A reply to a session no longer held (stopped, gone): it names
         // no work, and the focus is not what it meant.
-        let (reply, stale) = match &req.reply_to {
+        let reply = match &req.reply_to {
             Some(ReplyTo::Session { session }) => {
-                let held = pool.iter().find(|h| self.same(&h.session, session));
-                (held.map(|h| h.session.clone()), held.is_none())
+                pool.iter().find(|h| self.is(h, session)).cloned()
             }
-            _ => (None, false),
+            _ => None,
         };
-        let cx = Cx {
+        let stale = reply.is_none() && matches!(req.reply_to, Some(ReplyTo::Session { .. }));
+        let projects = self.projects(&all);
+        let chat = from_chat(req);
+        let (new, harnesses) = if chat {
+            let mut asked = harnesses_named(&req.sentence, &projects);
+            asked.extend(req.harness);
+            (says_new(&req.sentence, &projects), asked)
+        } else {
+            (SaysNew::No, Vec::new())
+        };
+        let mut cx = Cx {
             pool,
             wrong,
-            projects: self.projects(&all),
+            projects,
             stale,
+            chat,
+            new,
+            harnesses,
+            fits_none: false,
             before,
             relies,
         };
@@ -453,10 +717,10 @@ impl Routing {
             Some(Intent::Stop) => {
                 // [Stop] on a session's own line: that one, whatever the
                 // focus is.
-                if let Some(r) = reply
+                if let Some(r) = &reply
                     && matches!(self.matching(&req.sentence, &cx.pool), Match::Pronoun)
                 {
-                    return continued(&r, Act::Stop);
+                    return continued(&r.session, Act::Stop);
                 }
                 return self
                     .by_words(req, &cx, &req.sentence, Act::Stop)
@@ -471,13 +735,34 @@ impl Routing {
             _ => {}
         }
 
+        // A chat's answer to `New work, or a reply to …?`: new work, or the
+        // session picked. `reply` is rule 6's (`in_project`).
+        if cx.chat
+            && let Some(answer) = req.answer(AskKind::NewOrReply)
+            && answer != choice::REPLY
+        {
+            if answer == choice::NEW {
+                return self.new_work(req, &cx, false);
+            }
+            return match cx.pool.iter().find(|h| self.is(h, answer)) {
+                Some(h) => continued(&h.session, Act::Message),
+                None => self.ask(req, cx.pool.clone(), Act::Message),
+            };
+        }
+
         match &req.not {
             // [Not that one]: another session, picked.
             Some(Not {
                 undo: Undo::Message { .. },
                 ..
             }) => {
-                let named = verb_phrase(&req.sentence).and_then(|vp| {
+                let verb = verb_phrase(&req.sentence);
+                // The rules sent it there, not the person's words: it may
+                // have been new work.
+                if cx.chat && verb.is_none() && req.answer(AskKind::Session).is_none() {
+                    return self.new_or(&cx.pool);
+                }
+                let named = verb.and_then(|vp| {
                     let phrase = vp.lead.unwrap_or(vp.name);
                     match self.matching(&phrase, &cx.pool) {
                         Match::Some(m) => Some(m),
@@ -496,8 +781,11 @@ impl Routing {
         // Rule 1: a reply. To work no longer held (stopped, gone), the
         // rules go on without it (`Cx::stale`): no focus, and new work asks
         // Where?.
-        if let Some(r) = reply {
-            return continued(&r, Act::Message);
+        if let Some(h) = &reply {
+            if cx.new >= SaysNew::Maybe {
+                return self.new_or(std::slice::from_ref(h));
+            }
+            return continued(&h.session, Act::Message);
         }
 
         // Rule 2: a verb with a session's title words.
@@ -518,16 +806,25 @@ impl Routing {
                 Some(rest) => self.by_lead(req, &cx, rest, act),
                 None => self.by_words(req, &cx, &vp.name, act),
             };
+            // "stop the health check if the db is down" may be what the work
+            // is to do: it is never stopped on those words, nor by the answer.
+            if cx.chat && act == Act::Stop && vp.goes_on && req.answer(AskKind::Session).is_none() {
+                let among = routed.map(|r| meant(&r, &cx.pool)).unwrap_or_default();
+                return self.new_or(if among.is_empty() { &cx.pool } else { &among });
+            }
             if let Some(routed) = routed {
+                if act == Act::Message
+                    && cx.new >= SaysNew::Maybe
+                    && req.answer(AskKind::Session).is_none()
+                {
+                    return self.new_or(&meant(&routed, &cx.pool));
+                }
                 return routed;
             }
-            if verb == "stop"
-                || (req.project.is_none()
-                    && req.answer(AskKind::Project).is_none()
-                    && named_projects(&req.sentence, &cx.projects).is_empty())
-            {
+            if verb == "stop" || places(req, &cx).is_empty() {
                 return self.ask(req, cx.pool.clone(), act);
             }
+            cx.fits_none = true;
         }
 
         if req.entrance.or_narrowest() == Entrance::Chat
@@ -540,7 +837,7 @@ impl Routing {
         {
             return Routed::Unplaced;
         }
-        self.new_work(req, &cx, true)
+        self.new_work(req, &cx, cx.new != SaysNew::Yes)
     }
 
     /// Rules 3 to 7: the project, or the focus. `routed` is false for an
@@ -556,7 +853,8 @@ impl Routing {
             })
         );
         let only = cx.projects.len() == 1;
-        let fits = |p: &str| !undo || only || cx.wrong.as_deref() != Some(p);
+        let fits =
+            |p: &str| !undo || only || !cx.wrong.as_deref().is_some_and(|w| same_project(w, p));
         if let Some(answer) = req.answer(AskKind::Project) {
             return match self.known(cx, answer) {
                 Some(p) if fits(&p) => self.in_project(req, cx, &p, routed),
@@ -568,7 +866,13 @@ impl Routing {
         }
         let named = named_projects(&req.sentence, &cx.projects);
         // Read only where it is relied on: it may have to be waited for.
-        let focus = || if routed { self.focused(req, cx) } else { None };
+        let focus = || {
+            if routed {
+                self.focused(req, cx, Act::Message)
+            } else {
+                None
+            }
+        };
         // A reply to stopped work: a project it names (rule 3) still
         // counts, but never the focus's (`focused`) nor rule 5's guess;
         // without a named project, Where? (rule 7).
@@ -600,6 +904,9 @@ impl Routing {
         }
         // Rule 4.
         if let Some(f) = focus() {
+            if cx.new != SaysNew::No || cx.other_harness(&f) {
+                return self.new_or(&[f]);
+            }
             return continued(&f.session, Act::Message);
         }
         // Rule 5.
@@ -610,13 +917,82 @@ impl Routing {
         self.where_(cx, cx.projects.clone(), None)
     }
 
-    /// New work in `project`, unless rule 6 asks (`routed`), titled by D7.
+    /// Rule 3 from a chat: the running work a sentence naming `project` is
+    /// about, or the question which. None where nothing there takes it, and
+    /// where the person settled that it is new: an undo, or an answer since
+    /// (Ask first's yes is to the start it named, never a message to a
+    /// session begun meanwhile).
+    fn steer(&self, req: &Request, cx: &Cx, project: &str) -> Option<Routed> {
+        use SessionState::*;
+        let settled = [AskKind::ConfirmStart, AskKind::NewOrReply, AskKind::Session];
+        if !cx.chat || req.not.is_some() || settled.iter().any(|k| req.answer(*k).is_some()) {
+            return None;
+        }
+        let here: Vec<&HeldSession> = cx
+            .pool
+            .iter()
+            .filter(|h| same_project(&h.project, project))
+            .collect();
+        let by_chat = |h: &HeldSession| matches!(h.entrance, Entrance::Chat | Entrance::Assistant);
+        let started =
+            |h: &HeldSession| going(h.state) && (by_chat(h) || h.entrance == Entrance::Unknown);
+        let plain = |h: &HeldSession| {
+            !cx.stale && !cx.fits_none && cx.new == SaysNew::No && !cx.other_harness(h)
+        };
+        // Where it asks whatever the focus is, the focus is one more choice
+        // at most: never waited for.
+        let any: Vec<&HeldSession> = here.iter().copied().filter(|h| started(h)).collect();
+        let asks = any.len() > 1 || any.iter().any(|h| !plain(h));
+        let unsettled = cx.before.message.unsettled && !cx.stale;
+        let focus = if asks && unsettled {
+            None
+        } else {
+            self.focused(req, cx, Act::Message)
+        };
+        // A project just picked beats a focus elsewhere.
+        let elsewhere = focus.as_ref().filter(|f| {
+            !same_project(&f.project, project) && req.answer(AskKind::Project).is_none()
+        });
+        let is_focus = |h: &HeldSession| focus.as_ref().is_some_and(|f| f.session == h.session);
+        let running = |h: &HeldSession| matches!(h.state, Running | Waiting | Unknown);
+        let takes = |h: &HeldSession| (by_chat(h) && running(h)) || (is_focus(h) && going(h.state));
+        let may = |h: &HeldSession| is_focus(h) || started(h);
+        let sure: Vec<&HeldSession> = here.iter().copied().filter(|h| takes(h)).collect();
+        let unsure = here.iter().any(|h| may(h) && !takes(h));
+        // Past the wait for a start that may be the focus, it asks.
+        let known = !unsettled && elsewhere.is_none();
+        if sure.is_empty() && !unsure && known {
+            return None;
+        }
+        if let [one] = sure.as_slice()
+            && !unsure
+            && known
+            && plain(one)
+        {
+            return Some(continued(&one.session, Act::Message));
+        }
+        let among: Vec<HeldSession> = elsewhere
+            .into_iter()
+            .chain(
+                here.into_iter()
+                    .filter(|h| takes(h) || may(h) || h.state == Waiting),
+            )
+            .cloned()
+            .collect();
+        Some(self.new_or(&among))
+    }
+
+    /// New work in `project`, unless rule 6 asks or a chat's sentence is
+    /// about work there (`routed`), titled by D7.
     fn in_project(&self, req: &Request, cx: &Cx, project: &str, routed: bool) -> Routed {
+        if routed && let Some(steered) = self.steer(req, cx, project) {
+            return steered;
+        }
         if routed {
             let here: Vec<HeldSession> = cx
                 .pool
                 .iter()
-                .filter(|h| h.project == project)
+                .filter(|h| same_project(&h.project, project))
                 .cloned()
                 .collect();
             let waiting = here.iter().find(|h| h.state == SessionState::Waiting);
@@ -661,7 +1037,7 @@ impl Routing {
     fn where_(&self, cx: &Cx, among: Vec<String>, not: Option<&str>) -> Routed {
         let mut picks: Vec<String> = among
             .iter()
-            .filter(|p| Some(p.as_str()) != not)
+            .filter(|p| !not.is_some_and(|n| same_project(n, p)))
             .cloned()
             .collect();
         if picks.is_empty() {
@@ -670,7 +1046,7 @@ impl Routing {
         let latest = |p: &str| {
             cx.pool
                 .iter()
-                .filter(|h| h.project == p)
+                .filter(|h| same_project(&h.project, p))
                 .map(|h| h.started_ms)
                 .max()
         };
@@ -689,18 +1065,56 @@ impl Routing {
             cx.names(phrase);
         }
         Some(match self.matching(phrase, &cx.pool) {
+            Match::Some(m) if cx.chat && names_harness(phrase) => {
+                return self.by_harness(req, cx, phrase, m, act);
+            }
             Match::Some(m) => self.pick(req, m, act),
             // A `session` answer beats a focus set since it was asked.
             Match::Pronoun if req.answer(AskKind::Session).is_some() => {
                 self.ask(req, cx.pool.clone(), act)
             }
-            Match::Pronoun => match self.focused(req, cx) {
+            Match::Pronoun => match self.focused(req, cx, act) {
                 Some(f) if req.not.is_none() => continued(&f.session, act),
                 _ => self.ask(req, cx.pool.clone(), act),
             },
             Match::Vague => self.ask(req, cx.pool.clone(), act),
             Match::None => return None,
         })
+    }
+
+    /// Rule 2 from a chat when only a harness is named ("ask claude to …
+    /// in cloud"), which `matches` run. A project named beside it leaves out
+    /// those in another, save one whose title has the word, and `None` when
+    /// that is all of them. What is left was not singled out, and asks.
+    fn by_harness(
+        &self,
+        req: &Request,
+        cx: &Cx,
+        phrase: &str,
+        matches: Vec<HeldSession>,
+        act: Act,
+    ) -> Option<Routed> {
+        let places = places(req, cx);
+        let there = |h: &HeldSession| places.iter().any(|p| same_project(p, &h.project));
+        if matches.iter().all(|h| places.is_empty() || there(h)) {
+            return Some(self.pick(req, matches, act));
+        }
+        let want = content_words(phrase);
+        let titled = |h: &HeldSession| content_words(&h.title).iter().any(|w| want.contains(w));
+        let left: Vec<HeldSession> = matches
+            .into_iter()
+            .filter(|h| there(h) || titled(h))
+            .collect();
+        if left.is_empty() {
+            return None;
+        }
+        Some(
+            if act == Act::Message && req.answer(AskKind::Session).is_none() {
+                self.new_or(&left)
+            } else {
+                self.ask(req, left, act)
+            },
+        )
     }
 
     /// Rule 2 when a leading end or a dash emptied the name ("continue to
@@ -718,20 +1132,9 @@ impl Routing {
             return Some(self.ask(req, cx.pool.clone(), act));
         }
         cx.names(rest);
-        let focus = self.focused(req, cx).filter(|f| {
-            let mut named = req
-                .project
-                .iter()
-                .map(String::as_str)
-                .chain(req.answer(AskKind::Project))
-                .map(str::to_string)
-                .chain(
-                    named_projects(&req.sentence, &cx.projects)
-                        .into_iter()
-                        .map(|n| n.0),
-                );
-            named.all(|p| p.trim().eq_ignore_ascii_case(&f.project))
-        });
+        let focus = self
+            .focused(req, cx, act)
+            .filter(|f| places(req, cx).iter().all(|p| same_project(p, &f.project)));
         let Some(f) = focus else {
             return match self.matching(rest, &cx.pool) {
                 Match::Some(m) => Some(self.pick(req, m, act)),
@@ -795,8 +1198,32 @@ impl Routing {
     }
 
     fn pick_one(&self, among: &[HeldSession], question: &str) -> Asked {
+        Asked {
+            kind: AskKind::Session,
+            question: question.into(),
+            choices: self.session_choices(among),
+        }
+    }
+
+    /// `New work, or a reply to …?` over `among`, new work first: a chat
+    /// shows only so many buttons, and that one is always among them.
+    fn new_or(&self, among: &[HeldSession]) -> Routed {
+        let mut choices = vec![choice_of(choice::NEW, "New work")];
+        choices.extend(self.session_choices(among));
+        Routed::Ask(Asked {
+            kind: AskKind::NewOrReply,
+            question: match among {
+                [] => "Start new work?".into(),
+                [one] => format!("New work, or a reply to \"{}\"?", one.title),
+                _ => "New work, or a reply to one of these?".into(),
+            },
+            choices,
+        })
+    }
+
+    fn session_choices(&self, among: &[HeldSession]) -> Vec<Choice> {
         let now = (self.now)();
-        let choices = among
+        among
             .iter()
             .map(|h| {
                 let c = self.candidate(h, now);
@@ -811,12 +1238,7 @@ impl Routing {
                     )),
                 }
             })
-            .collect();
-        Asked {
-            kind: AskKind::Session,
-            question: question.into(),
-            choices,
-        }
+            .collect()
     }
 
     fn candidate(&self, h: &HeldSession, now: i64) -> Candidate {
@@ -833,11 +1255,7 @@ impl Routing {
     fn matching(&self, phrase: &str, pool: &[HeldSession]) -> Match {
         let t = phrase.trim().trim_end_matches([',', ':', ';']);
         if session_id_shaped(t) {
-            let m: Vec<HeldSession> = pool
-                .iter()
-                .filter(|h| self.same(&h.session, t))
-                .cloned()
-                .collect();
+            let m: Vec<HeldSession> = pool.iter().filter(|h| self.is(h, t)).cloned().collect();
             return if m.is_empty() {
                 Match::None
             } else {
@@ -873,22 +1291,30 @@ impl Routing {
     }
 
     /// The focus of `req`'s entrance and origin, while it lasts and its
-    /// session is held, not failed and not excluded. Another machine's
-    /// request has none here: it never reads this machine's focus, as it
-    /// never writes it. Nor has a reply to stopped work.
-    fn focused(&self, req: &Request, cx: &Cx) -> Option<HeldSession> {
+    /// session is held, not failed and not excluded. A chat's lasts while
+    /// its session is going, and [`FOCUS_MS`] past its turn's end. Another
+    /// machine's request has none here: it never reads this machine's
+    /// focus, as it never writes it. Nor has a reply to stopped work.
+    fn focused(&self, req: &Request, cx: &Cx, act: Act) -> Option<HeldSession> {
         if req.remote || cx.stale {
             return None;
         }
-        if cx.before.unsettled {
+        let last = cx.before.last(act);
+        if last.unsettled {
             cx.relies.set(true);
             return None;
         }
-        let session = cx.before.focus.as_deref()?;
-        cx.pool
+        let (session, at) = last.focus.as_ref()?;
+        let h = cx
+            .pool
             .iter()
-            .find(|h| self.same(&h.session, session) && h.state != SessionState::Failed)
-            .cloned()
+            .find(|h| self.is(h, session) && h.state != SessionState::Failed)?;
+        let since = match h.ended_ms {
+            Some(ended) if cx.chat => ended.max(*at),
+            _ => *at,
+        };
+        let lasts = (cx.chat && going(h.state)) || (self.now)() - since <= FOCUS_MS;
+        lasts.then(|| h.clone())
     }
 
     /// The person's projects: the ones given, and every held session's.
@@ -919,14 +1345,32 @@ impl Routing {
 #[derive(Default)]
 struct Before {
     changes: u64,
-    /// The focus, while it lasts.
-    focus: Option<String>,
-    /// One since the focus was made has not settled, and may be the focus.
-    unsettled: bool,
+    /// The focus a stop reads, and the one a message does: they differ after
+    /// `New work, or a reply to …?` (`Focus::asked`).
+    stop: Last,
+    message: Last,
     /// One is not routed yet, and may be a start.
     unrouted: bool,
     /// The starts with no record yet, from any entrance.
     starts: Vec<HeldSession>,
+}
+
+impl Before {
+    fn last(&self, act: Act) -> &Last {
+        match act {
+            Act::Stop => &self.stop,
+            _ => &self.message,
+        }
+    }
+}
+
+/// The last focus made before a request, and when, which `Routing::focused`
+/// reads for whether it lasts.
+#[derive(Default)]
+struct Last {
+    focus: Option<(String, i64)>,
+    /// One since it was made has not settled, and may be the focus.
+    unsettled: bool,
 }
 
 struct Cx<'a> {
@@ -938,12 +1382,27 @@ struct Cx<'a> {
     projects: Vec<String>,
     /// The request replies to a session no longer held.
     stale: bool,
+    /// It came from a chat on this machine ([`from_chat`]).
+    chat: bool,
+    /// Whether a chat's sentence says it is new work.
+    new: SaysNew,
+    /// The harnesses a chat's request asks for or its sentence names.
+    harnesses: Vec<Harness>,
+    /// Rule 2 read a verb whose words fit no session: none running where
+    /// the sentence names a project is the one it means.
+    fits_none: bool,
     before: Before,
     /// Set as the request relies on one before it that has not settled.
     relies: &'a Cell<bool>,
 }
 
 impl Cx<'_> {
+    /// Whether the sentence names a harness `h` does not run: "use claude to
+    /// bump tokio" is not for a Codex session.
+    fn other_harness(&self, h: &HeldSession) -> bool {
+        self.harnesses.iter().any(|n| *n != h.harness)
+    }
+
     /// `phrase` is about to name a session by its words: relied on when it
     /// fits a start that has no record yet, or may.
     fn names(&self, phrase: &str) {
@@ -1031,6 +1490,14 @@ impl Router for Routing {
                 m.close(request);
                 m.claim(request, Some(session), now);
             }
+            // A chat's words that may be about the work going: it still is
+            // what the next message is about, and a stop asks.
+            Routed::Ask(a)
+                if a.kind == AskKind::NewOrReply && request.not.is_none() && from_chat(request) =>
+            {
+                m.close(request);
+                m.asked(request, now);
+            }
             // New work, asked about: where, or whether it is new. Or what
             // was undone, asked again: not about the session ruled out.
             Routed::Ask(a) if a.kind != AskKind::Session || request.not.is_some() => {
@@ -1056,7 +1523,7 @@ impl Router for Routing {
                     if s.state == SessionState::Ended {
                         m.away.retain(|a| a.session != s.session);
                     } else if start {
-                        m.away.push(away(s, now));
+                        m.away.push(away(s, request.entrance.or_narrowest(), now));
                     }
                     m.claim(request, Some(&s.session), now);
                 }
@@ -1069,12 +1536,14 @@ impl Router for Routing {
     }
 }
 
-/// The start another machine answered as `s`, as it will announce it.
-fn away(s: &SessionRef, now: i64) -> HeldSession {
+/// The start another machine answered as `s`, asked for at `entrance`, as it
+/// will announce it.
+fn away(s: &SessionRef, entrance: Entrance, now: i64) -> HeldSession {
     HeldSession {
         session: s.session.clone(),
         machine: s.machine.clone().unwrap_or_default(),
         state: s.state,
+        entrance,
         ..stand_in(&s.title, &s.project, s.harness, now)
     }
 }
@@ -1095,6 +1564,8 @@ fn stand_in(title: &str, project: &str, harness: Harness, now: i64) -> HeldSessi
         rollover: false,
         started_by: StartedBy::Unknown,
         started_ms: now,
+        ended_ms: None,
+        accepted_as: None,
         state: SessionState::Unknown,
         chat_turn: false,
     }
@@ -1127,6 +1598,16 @@ fn continued(session: &str, act: Act) -> Routed {
     })
 }
 
+/// The sessions of `pool` that `routed` goes to, or asks between.
+fn meant(routed: &Routed, pool: &[HeldSession]) -> Vec<HeldSession> {
+    let is = |h: &&HeldSession| match routed {
+        Routed::Route(Route::Continue { session, .. }) => &h.session == session,
+        Routed::Ask(a) => a.choices.iter().any(|c| c.id == h.session),
+        _ => false,
+    };
+    pool.iter().filter(is).cloned().collect()
+}
+
 fn choice_of(id: &str, label: &str) -> Choice {
     Choice {
         id: id.into(),
@@ -1143,22 +1624,95 @@ fn focus_key(req: &Request) -> String {
         Some(Origin::Chat { chat, .. }) => format!("chat:{chat}"),
         _ => String::new(),
     };
-    format!("{:?}/{origin}", req.entrance.or_narrowest())
+    format!("{}{origin}", focus_prefix(req.entrance.or_narrowest()))
+}
+
+fn focus_prefix(entrance: Entrance) -> String {
+    format!("{entrance:?}/")
+}
+
+/// Whether `req` came from a chat on this machine. Another machine's chat
+/// was routed there: the start it placed here is never read as a message.
+fn from_chat(req: &Request) -> bool {
+    !req.remote && req.entrance.or_narrowest() == Entrance::Chat
+}
+
+/// Whether two names are one project's: machines may spell its case apart.
+fn same_project(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// Whether a session in `state` is still going: queued, running or waiting.
+fn going(state: SessionState) -> bool {
+    !matches!(
+        state,
+        SessionState::Idle | SessionState::Failed | SessionState::Ended
+    )
 }
 
 /// The words that name `h`: its title's, its project's and its harness's.
 fn vocabulary(h: &HeldSession) -> Vec<String> {
-    let harness = match h.harness {
+    let mut v = content_words(&h.title);
+    v.extend(content_words(&h.project));
+    v.push(h.project.to_lowercase());
+    v.extend(content_words(harness_name(h.harness)));
+    v
+}
+
+fn harness_name(harness: Harness) -> &'static str {
+    match harness {
         Harness::Claude => "claude code",
         Harness::Codex => "codex",
         Harness::Pi => "pi",
         Harness::Unknown => "",
-    };
-    let mut v = content_words(&h.title);
-    v.extend(content_words(&h.project));
-    v.push(h.project.to_lowercase());
-    v.extend(content_words(harness));
-    v
+    }
+}
+
+/// Whether `phrase` names a harness and nothing else: "claude", "the codex
+/// one".
+fn names_harness(phrase: &str) -> bool {
+    let want = content_words(phrase);
+    !want.is_empty()
+        && [Harness::Claude, Harness::Codex, Harness::Pi]
+            .into_iter()
+            .any(|h| {
+                let name = content_words(harness_name(h));
+                want.iter().all(|w| name.contains(w))
+            })
+}
+
+/// The harness `word` names: "claude", "codex's", "claude-code".
+fn harness_of(word: &str) -> Option<Harness> {
+    let name = word.split(['-', '\'']).next().unwrap_or(word);
+    match name {
+        "claude" => Some(Harness::Claude),
+        "codex" => Some(Harness::Codex),
+        "pi" => Some(Harness::Pi),
+        _ => None,
+    }
+}
+
+/// The harnesses `sentence` names, less the phrases naming `projects`.
+fn harnesses_named(sentence: &str, projects: &[String]) -> Vec<Harness> {
+    less_projects(sentence, projects)
+        .split(|c: char| !in_word(c) && c != '\u{2019}')
+        .filter_map(|w| harness_of(&norm(w)))
+        .collect()
+}
+
+/// The projects `req` names: its `project`, a `project` answer, and the
+/// sentence's.
+fn places(req: &Request, cx: &Cx) -> Vec<String> {
+    let given = req.project.as_deref().into_iter();
+    given
+        .chain(req.answer(AskKind::Project))
+        .map(|p| p.trim().to_string())
+        .chain(
+            named_projects(&req.sentence, &cx.projects)
+                .into_iter()
+                .map(|n| n.0),
+        )
+        .collect()
 }
 
 /// A word as rule 2 and the project phrase read it: lower case, without
@@ -1182,6 +1736,11 @@ struct VerbPhrase {
     /// The name is a list ("stop login, checkout and webhooks"): it singles
     /// out no session, and asks.
     list: bool,
+    /// The name, or a leading end, is followed by `if`, `to`, `with` and
+    /// the like, and more words: "the health check if the db is down"; or by
+    /// what it should do: "the health check, it should only run at night",
+    /// "the health check, run it at night".
+    goes_on: bool,
 }
 
 /// Rule 2: the verb a sentence opens with, and the session name after it.
@@ -1198,6 +1757,8 @@ fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
     let mut lead = None;
     let mut list = false;
     let rest = &tokens[at + 1..];
+    // Where the name ends in `rest`.
+    let mut end = rest.len();
     for (i, t) in rest.iter().enumerate() {
         let word = norm(t);
         // A dash on its own, or with no name yet a LEADING_ENDS word, opens
@@ -1205,11 +1766,13 @@ fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
         // …"): the name is empty, and the rest is evidence.
         if name.is_empty() && (is_dash(t) || LEADING_ENDS.contains(&word.as_str())) {
             lead = Some(rest[i + 1..].join(" "));
+            end = i;
             break;
         }
         // A dash on its own ends any name: "tell it - add a health check".
         // So does a NAME_ENDS word.
         if is_dash(t) || NAME_ENDS.contains(&word.as_str()) {
+            end = i;
             break;
         }
         // A SOFT_NAME_ENDS word ends a name that already says something:
@@ -1222,6 +1785,7 @@ fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
                 || name.iter().any(|w| is_session_word(&norm(w)))
                 || bare_pronoun(&said)
             {
+                end = i;
                 break;
             }
         }
@@ -1234,14 +1798,31 @@ fn verb_phrase(sentence: &str) -> Option<VerbPhrase> {
                 list = true;
                 continue;
             }
+            end = i + 1;
             break;
         }
     }
+    let after: Vec<String> = rest[end..]
+        .iter()
+        .map(|t| norm(t))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let goes_on = after.len() > 1
+        && (NAME_ENDS.contains(&after[0].as_str())
+            || SOFT_NAME_ENDS.contains(&after[0].as_str())
+            || after
+                .iter()
+                .take(3)
+                .any(|w| ["should", "must", "only"].contains(&w.as_str()))
+            || after.windows(2).take(3).any(|w| {
+                w[1] == "it" && (WORK.contains(&w[0].as_str()) || STARTS.contains(&w[0].as_str()))
+            }));
     Some(VerbPhrase {
         verb,
         name: name.join(" "),
         lead,
         list,
+        goes_on,
     })
 }
 
@@ -1296,6 +1877,459 @@ fn names_all(phrase: &str) -> bool {
         && w.iter()
             .all(|w| ["all", "everything", "every", "everyone", "them"].contains(&w.as_str()))
         && w.iter().any(|w| w != "them")
+}
+
+/// Whether a sentence says it is new work, the surest last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SaysNew {
+    No,
+    /// It speaks of a new task or session, as a thing to build may ("add a
+    /// new task list"). Asked where a running session would take it, never
+    /// where the person names the session.
+    Mentions,
+    /// It may say so, or ask for what a program does ("log failed retries
+    /// as a new task"). Asked wherever a session would take it.
+    Maybe,
+    /// Plainly.
+    Yes,
+}
+
+/// `sentence` less the phrases naming `projects`.
+fn less_projects(sentence: &str, projects: &[String]) -> String {
+    let mut spans: Vec<_> = named_projects(sentence, projects)
+        .into_iter()
+        .filter_map(|(_, span)| span)
+        .collect();
+    spans.sort_by_key(|s| std::cmp::Reverse(s.start));
+    let mut less = sentence.to_string();
+    for s in spans {
+        less.replace_range(s, "");
+    }
+    less
+}
+
+/// Whether `sentence`, less the phrases naming `projects`, says it is new
+/// or separate work. [`SaysNew::Yes`] starts a session beside a running one,
+/// so it is only what describes no program: "new work: …" and "new: …", any
+/// other words set apart by a colon or a dash and followed by [`CODE_WORK`]
+/// ("in a new session: bump …"), [`CODE_WORK`] closed by "…, as a separate
+/// task", "start a new session" alone, or "… to" and [`CODE_WORK`].
+fn says_new(sentence: &str, projects: &[String]) -> SaysNew {
+    // A new line ends a clause.
+    let less = less_projects(sentence, projects)
+        .trim()
+        .replace('\n', " ; ");
+    let said = Said::of(&less);
+    let any = |f: &dyn Fn(usize) -> bool| (0..said.raw.len()).any(f);
+    if said.opens_new() || any(&|i| said.closes_new(i)) {
+        SaysNew::Yes
+    } else if said.may_open_new() || said.opens_apart() || any(&|i| said.may_be_as_new(i)) {
+        SaysNew::Maybe
+    } else if said.opens_session()
+        || said.introduces_new()
+        || said.closes_apart()
+        || any(&|i| {
+            said.word(i) == "separately"
+                || said.apart(i)
+                || said.parcel(i)
+                || said.alone(i)
+                || said.called_new(i)
+                || said.sets_aside(i)
+                || said.keeps_out(i)
+        })
+    {
+        SaysNew::Mentions
+    } else {
+        SaysNew::No
+    }
+}
+
+/// A sentence's words, as [`says_new`] reads them.
+struct Said<'a> {
+    raw: Vec<&'a str>,
+    words: Vec<String>,
+}
+
+impl<'a> Said<'a> {
+    fn of(sentence: &'a str) -> Said<'a> {
+        let raw: Vec<&str> = sentence.split_whitespace().collect();
+        let words = raw.iter().map(|t| norm(t)).collect();
+        Said { raw, words }
+    }
+
+    fn word(&self, i: usize) -> &str {
+        self.words.get(i).map_or("", String::as_str)
+    }
+
+    /// The first word from `i` on that is none of `skip`.
+    fn past(&self, i: usize, skip: &[&str]) -> usize {
+        (i..self.raw.len())
+            .find(|&i| !skip.contains(&self.word(i)))
+            .unwrap_or(self.raw.len())
+    }
+
+    /// Whether one of `marks` follows word `i`.
+    fn marked(&self, i: usize, marks: &[char]) -> bool {
+        self.raw.get(i).is_some_and(|t| t.ends_with(marks))
+            || self.raw.get(i + 1).is_some_and(|t| t.starts_with(marks))
+    }
+
+    /// Whether a dash on its own follows word `i`.
+    fn dashed(&self, i: usize) -> bool {
+        self.raw.get(i + 1).is_some_and(|t| is_dash(t))
+    }
+
+    /// Whether nothing but a comma or a full stop follows word `i`.
+    fn last(&self, i: usize) -> bool {
+        self.raw
+            .iter()
+            .skip(i + 1)
+            .all(|t| t.chars().all(|c| matches!(c, ',' | '.' | '!')))
+    }
+
+    /// "new work" or "a new work" at `i`: where its session word is.
+    fn fresh(&self, i: usize) -> Option<usize> {
+        let i = i + usize::from(["a", "an", "some"].contains(&self.word(i)));
+        (FRESH.contains(&self.word(i)) && ONE_SESSION.contains(&self.word(i + 1))).then_some(i + 1)
+    }
+
+    /// Whether word `i` is a session word, or what else a session is called.
+    fn session_like(&self, i: usize) -> bool {
+        let w = self.word(i);
+        is_session_word(w) || SESSION_LIKE.contains(&w) || harness_of(w).is_some()
+    }
+
+    /// Whether word `i` sets a session within two words of it apart: "a new
+    /// codex session", "its own task", "a session of its own", "a new piece
+    /// of work".
+    fn apart(&self, i: usize) -> bool {
+        let w = self.word(i);
+        (FRESH.contains(&w) || APART.contains(&w))
+            && (self.session_like(i + 1)
+                || self.session_like(i + 2)
+                || (self.word(i + 2) == "of" && self.session_like(i + 3))
+                || (w == "own" && i >= 3 && self.session_like(i - 3)))
+    }
+
+    /// Whether word `i` keeps the work apart with no session word by it:
+    /// "start another one to …", "on its own", "in parallel", "separate from
+    /// the health check".
+    fn alone(&self, i: usize) -> bool {
+        let ends = || self.last(i) || self.marked(i, &CLAUSE_ENDS);
+        match self.word(i) {
+            "separate" => self.word(i + 1) == "from",
+            "independent" | "independently" => ["of", "from"].contains(&self.word(i + 1)),
+            "parallel" => i > 0 && self.word(i - 1) == "in",
+            "own" => i >= 2 && self.word(i - 2) == "on" && ends(),
+            w if FRESH.contains(&w) || APART.contains(&w) => {
+                self.opens_start().is_some_and(|open| i <= open + 3)
+                    && (ends() || ["one", "to", "for"].contains(&self.word(i + 1)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a clause ends at word `i`.
+    fn ends_clause(&self, i: usize) -> bool {
+        self.marked(i, &CLAUSE_ENDS) || self.dashed(i)
+    }
+
+    /// Whether word `i` sets one of [`PARCELS`] within two words of it apart:
+    /// "a separate PR", "another small thing", "a branch of its own", "on
+    /// another note". "The new one" is one already spoken of.
+    fn parcel(&self, i: usize) -> bool {
+        let w = self.word(i);
+        let known = w == "new" && i > 0 && self.word(i - 1) == "the";
+        let on = self.words[i.saturating_sub(2)..i].iter().any(|w| w == "on");
+        let is = |j: usize| PARCELS.contains(&self.word(j)) || (on && self.word(j) == "note");
+        (FRESH.contains(&w) || APART.contains(&w))
+            && !known
+            && ((!self.ends_clause(i) && (is(i + 1) || (!self.ends_clause(i + 1) && is(i + 2))))
+                || (w == "own" && i >= 3 && self.word(i - 2) == "of" && is(i - 3)))
+    }
+
+    /// Whether its opening clause says only that something new or else
+    /// follows: "this is new: …", "something else, …", "new PR - …". One
+    /// that asks for work itself does not: "add a new hero, …", "separate
+    /// the header, …".
+    fn opens_apart(&self) -> bool {
+        let intro = [&OPENERS[..], &LEAD_INS[..], &STATES[..], &HEDGES[..]].concat();
+        let at = self.past(0, &intro);
+        (FRESH.contains(&self.word(at)) || self.word(at) == "else")
+            && self.word(at + 1) != "the"
+            && (at..self.raw.len())
+                .find(|&i| self.ends_clause(i))
+                .is_some_and(|end| !self.ends(end))
+    }
+
+    /// Its clauses, as ranges of words, less those that say nothing
+    /// ("please", "thanks"): split at [`CLAUSE_ENDS`], dashes and
+    /// [`BRACKETS`].
+    fn clauses(&self) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::new();
+        let mut from = 0;
+        for i in 0..self.raw.len() {
+            let bracket = self.raw[i]
+                .trim_end_matches(CLAUSE_ENDS)
+                .ends_with(BRACKETS)
+                || self.raw.get(i + 1).is_some_and(|t| t.starts_with(BRACKETS));
+            if bracket || self.ends_clause(i) || i + 1 == self.raw.len() {
+                if (from..=i).any(|j| !self.polite(j)) {
+                    out.push(from..i + 1);
+                }
+                from = i + 1;
+            }
+        }
+        out
+    }
+
+    /// Whether word `i` is a mark on its own or politeness.
+    fn polite(&self, i: usize) -> bool {
+        let w = self.word(i);
+        w.is_empty() || OPENERS.contains(&w) || LEAD_INS.contains(&w) || NOT_WORK.contains(&w)
+    }
+
+    /// Whether word `i` sets something apart, by any name: not "the new
+    /// page", one already spoken of, nor "separate the header", which is
+    /// work.
+    fn sets_apart(&self, i: usize) -> bool {
+        let w = self.word(i);
+        (FRESH.contains(&w) || APART.contains(&w) || w == "else")
+            && !(i > 0 && self.word(i - 1) == "the")
+            && self.word(i + 1) != "the"
+    }
+
+    /// Whether it speaks of something new or separate before the work it
+    /// asks for: "new piece of work: …", "I have a separate request, …", "a
+    /// new request to add …". Where [`WORK`] comes first ("add a new hero,
+    /// darker …"), only when more work follows a colon or a dash: "make this
+    /// a new request: add …".
+    fn introduces_new(&self) -> bool {
+        let clauses = self.clauses();
+        let work = |i: usize| WORK.contains(&self.word(i));
+        clauses.iter().enumerate().any(|(n, clause)| {
+            let next = clauses.get(n + 1);
+            let end = clause.end - 1;
+            let work_next = (self.marked(end, &[':']) || self.dashed(end))
+                && next.is_some_and(|c| c.clone().find(|&j| !self.polite(j)).is_some_and(work));
+            let on = |i: usize| {
+                (i + 1..clause.end).any(|j| {
+                    CODE_WORK.contains(&self.word(j))
+                        || (["to", "so", "and"].contains(&self.word(j)) && work(j + 1))
+                })
+            };
+            clause.clone().any(|i| {
+                self.sets_apart(i)
+                    && (work_next || (!(0..i).any(work) && (next.is_some() || on(i))))
+            })
+        })
+    }
+
+    /// Whether it closes, or says in brackets, that the work is new or
+    /// separate: "…, completely separate", "… (separate)", "…, should be
+    /// separate", "… as something new", "do something separate".
+    fn closes_apart(&self) -> bool {
+        let clauses = self.clauses();
+        let Some(last) = clauses.last() else {
+            return false;
+        };
+        let bracketed = |c: &std::ops::Range<usize>| self.raw[c.start].starts_with(BRACKETS);
+        let tail = last
+            .clone()
+            .skip(1)
+            .filter(|&i| ["as", "but", "something"].contains(&self.word(i)))
+            .any(|i| self.only_apart(i..last.end));
+        tail || clauses
+            .iter()
+            .enumerate()
+            .skip(1)
+            .any(|(n, c)| (n + 1 == clauses.len() || bracketed(c)) && self.only_apart(c.clone()))
+    }
+
+    /// Whether `clause` says no more than that something is new or separate,
+    /// or gives it a name of a word or two ("a separate request"), or ends
+    /// in "separate" and asks for no work.
+    fn only_apart(&self, clause: std::ops::Range<usize>) -> bool {
+        let said: Vec<&str> = clause
+            .filter(|&i| !self.polite(i))
+            .map(|i| self.word(i))
+            .filter(|w| *w != "as" && ![&HEDGES[..], &STATES[..], &ITSELF[..]].concat().contains(w))
+            .collect();
+        match said.as_slice() {
+            [w] if FRESH.contains(w) || *w == "else" => true,
+            ["new" | "separate", name @ ..] if name.len() <= 2 => !name.contains(&"the"),
+            [.., "separate"] => !said.iter().any(|w| WORK.contains(w)),
+            _ => false,
+        }
+    }
+
+    /// Whether word `i` says the work itself is new or separate, and ends
+    /// its clause or goes on to the work: "…, it's separate", "this is new
+    /// so bump …", "…, keep it separate".
+    fn called_new(&self, i: usize) -> bool {
+        let w = self.word(i);
+        if !["new", "separate"].contains(&w)
+            || !(self.ends(i)
+                || self.ends_clause(i)
+                || self.code_work(i + 1)
+                || ["and", "so", "but"].contains(&self.word(i + 1)))
+        {
+            return false;
+        }
+        let from = (0..i)
+            .rev()
+            .find(|&j| self.ends_clause(j))
+            .map_or(0, |j| j + 1);
+        let itself = |to: usize, within: usize| {
+            (from.max(to.saturating_sub(within))..to).any(|j| ITSELF.contains(&self.word(j)))
+        };
+        let Some(says) = (from..i).rev().find(|&j| !HEDGES.contains(&self.word(j))) else {
+            return false;
+        };
+        ["that's", "it's", "its"].contains(&self.word(says))
+            || (self.word(says) == "is" && itself(says, 2))
+            || (w == "separate" && itself(i, 4))
+    }
+
+    /// Whether nothing but politeness follows word `i`.
+    fn ends(&self, i: usize) -> bool {
+        self.past(i + 1, &[&OPENERS[..], &[""]].concat()) == self.raw.len()
+    }
+
+    /// Where one of [`STARTS`] opens it.
+    fn opens_start(&self) -> Option<usize> {
+        let open = self.past(0, &[&OPENERS[..], &LEAD_INS[..]].concat());
+        STARTS.contains(&self.word(open)).then_some(open)
+    }
+
+    /// Whether it opens by asking for a session: "start codex to …", "spin
+    /// up an agent …".
+    fn opens_session(&self) -> bool {
+        self.opens_start().is_some_and(|open| {
+            (open + 1..=open + 3)
+                .any(|i| is_session_word(self.word(i)) || harness_of(self.word(i)).is_some())
+        })
+    }
+
+    /// Whether word `i` sets running work aside: "don't touch …", "leave …
+    /// alone", "unrelated".
+    fn sets_aside(&self, i: usize) -> bool {
+        let then = |ends: &[&str]| self.words[i..].iter().any(|w| ends.contains(&w.as_str()));
+        match self.word(i) {
+            "unrelated" => true,
+            "leave" => then(&["alone", "running"]),
+            w => TOUCHES.contains(&w) && i > 0 && NEGATIONS.contains(&self.word(i - 1)),
+        }
+    }
+
+    /// Whether word `i` says, after a negation, that the work is no part of
+    /// other work: "not related to …", "nothing to do with …", "don't mix
+    /// this with …".
+    fn keeps_out(&self, i: usize) -> bool {
+        let no = |j: usize| {
+            let w = self.word(j);
+            NEGATIONS.contains(&w) || w == "nothing" || w.ends_with("n't")
+        };
+        let then = |a: &str, b: &str| self.word(i + 1) == a && self.word(i + 2) == b;
+        (match self.word(i) {
+            "related" | "mix" | "mixing" | "mixed" => true,
+            "to" => then("do", "with"),
+            "add" | "adding" => then("this", "to"),
+            "part" => self.word(i + 1) == "of",
+            "about" | "for" => return i > 0 && no(i - 1),
+            _ => false,
+        }) && (i.saturating_sub(3)..i).any(no)
+    }
+
+    /// Whether [`CODE_WORK`] is the first word from `i` on, past
+    /// [`OPENERS`] and marks on their own.
+    fn code_work(&self, i: usize) -> bool {
+        let skip = [&OPENERS[..], &[""]].concat();
+        CODE_WORK.contains(&self.word(self.past(i, &skip)))
+    }
+
+    /// Whether it opens by saying plainly that it is new work.
+    fn opens_new(&self) -> bool {
+        let open = self.past(0, &OPENERS);
+        let set_apart = |w: usize| self.marked(w, &[':']) && self.code_work(w + 1);
+        let dashed = |w: usize| self.dashed(w) && self.code_work(w + 1);
+        if ["new", "separate", "separately"].contains(&self.word(open)) {
+            if (self.word(open) == "new" && self.marked(open, &[':']))
+                || set_apart(open)
+                || dashed(open)
+            {
+                return true;
+            }
+        } else if self.word(open) == "in" {
+            return self.fresh(open + 1).is_some_and(set_apart);
+        }
+        let led = self.past(open, &NEW_LEADS);
+        let Some(w) = self.fresh(led) else {
+            return false;
+        };
+        let word = self.word(w);
+        let states = led > open && STATES.contains(&self.word(led - 1));
+        let done_to = led > open && !states;
+        // A program starts tasks and agents of its own. Its sessions are
+        // read by what follows, and no program has "new work".
+        if done_to && !["session", "work"].contains(&word) {
+            return false;
+        }
+        let new_work = !done_to && word == "work" && self.word(w - 1) == "new";
+        // A program creates and opens sessions; a person starts one.
+        let made = (open..led).any(|i| ["create", "open"].contains(&self.word(i)));
+        (new_work && self.marked(w, &[':']))
+            || set_apart(w)
+            || (word == "work" && dashed(w))
+            || (!states && !made && ["session", "work"].contains(&word) && self.last(w))
+            || (!states
+                && word == "session"
+                && self.word(w + 1) == "to"
+                && CODE_WORK.contains(&self.word(w + 2)))
+    }
+
+    /// Whether it opens as [`Said::opens_new`]'s sentences do, but not
+    /// plainly: "new, bump tokio", "start a new session for …", "start
+    /// another codex to …".
+    fn may_open_new(&self) -> bool {
+        let open = self.past(0, &OPENERS);
+        let led = self.past(open, &NEW_LEADS);
+        self.word(open) == "separately"
+            || (["new", "separate"].contains(&self.word(open))
+                && (self.marked(open, &CLAUSE_ENDS) || self.dashed(open)))
+            || self.fresh(led).is_some()
+            || (self.opens_session() && (0..self.raw.len()).any(|i| self.apart(i)))
+    }
+
+    /// Whether "as a separate task" at `i` closes a sentence that opens with
+    /// [`CODE_WORK`], set off by a comma or a dash. Other verbs may describe
+    /// a program: "treat a refresh, as a new session". So may an agent: "…
+    /// refunds, as a separate agent". "In a new session" there may be where
+    /// a bug shows: "the cart is empty, in a new session".
+    fn closes_new(&self, i: usize) -> bool {
+        self.word(i) == "as"
+            && i > 0
+            && (self.raw[i - 1].ends_with(',') || is_dash(self.raw[i - 1]))
+            && self
+                .fresh(i + 1)
+                .is_some_and(|w| self.last(w) && self.word(w) != "agent")
+            && self.code_work(0)
+            && !self.before(i, &NEGATIONS)
+            && !self.before(i, &MANY)
+    }
+
+    /// Whether "as a separate task", "in a new session" or "as its own task"
+    /// is at `i`, with no negation before it.
+    fn may_be_as_new(&self, i: usize) -> bool {
+        ["as", "in"].contains(&self.word(i))
+            && (self.apart(i + 1) || self.apart(i + 2))
+            && !self.before(i, &NEGATIONS)
+    }
+
+    /// Whether one of `words` comes before word `i`.
+    fn before(&self, i: usize, words: &[&str]) -> bool {
+        self.words[..i].iter().any(|w| words.contains(&w.as_str()))
+    }
 }
 
 /// Whether a chat's sentence asks for work: not thanks, a greeting alone,
@@ -1598,6 +2632,191 @@ mod tests {
         assert_eq!(folder_project("/home/p/src/web/../../etc", &p), None);
         assert_eq!(folder_project("/home/p/src/website", &p), None);
         assert_eq!(folder_project("src/web", &p), None);
+    }
+
+    #[test]
+    fn a_sentence_says_it_is_new_work_plainly_or_perhaps() {
+        let p = vec!["cloud".to_string(), "docs".to_string()];
+        for s in [
+            "new: bump tokio in cloud",
+            "new - bump tokio",
+            "New work: bump tokio in cloud",
+            "new work in cloud: bump tokio",
+            "new work - bump tokio",
+            "new work: bump tokio in cloud, don't touch serde",
+            "fresh work: bump tokio in cloud",
+            "this is a separate task: bump tokio",
+            "separately: bump tokio in cloud",
+            "please start a new session to bump tokio in cloud",
+            "start a new session in cloud",
+            "start a new session: bump tokio",
+            "create a new session in cloud to bump tokio",
+            "open a new session in cloud to bump tokio",
+            "new session in cloud to bump tokio",
+            "in a new session in cloud: bump tokio",
+            "bump tokio in cloud, as a separate task",
+            "bump tokio - as new work in cloud.",
+            "new: the hero is too dark in cloud",
+            "this is new work: add a hero in cloud",
+            "separate - bump tokio in cloud",
+        ] {
+            assert_eq!(says_new(s, &p), SaysNew::Yes, "{s}");
+        }
+        for s in [
+            // What a program does with a session, a task or an agent.
+            "create a new task to clean up old carts every night in cloud",
+            "create a new agent to answer refunds in cloud",
+            "create a new agent: it answers refunds in cloud",
+            "start a new task to clean up old carts in cloud",
+            "create a new session, then redirect to the cart in cloud",
+            "create a new session. Then redirect to the cart in cloud",
+            "create a new session to remember the cart in cloud",
+            "create a new session for the signed-in user in cloud",
+            "open a new session to Postgres in cloud",
+            "open a new session to the database in cloud",
+            "start a new session for each login",
+            "start a new session for users who log in again in cloud",
+            "start another session for the footer",
+            "log each retry as a separate task in cloud",
+            "log each retry, as a separate task in cloud",
+            "log all retries as a separate task in cloud",
+            "log all retries, as a separate task in cloud",
+            "log failed retries as a new task in cloud",
+            "show imports as a new task in cloud",
+            "show every import as a new task in cloud",
+            "make checkout open in a new session in cloud",
+            "keep it in a new session tab",
+            "new task list in cloud",
+            "separate work and home in docs",
+            // Where a bug shows.
+            "after logout, in a new session, the cart is empty in cloud",
+            "in a new session, the cart is empty in cloud",
+            "in a new session - the cart is empty in cloud",
+            "open a new session - the cart is empty in cloud",
+            "new session - the cart is empty in cloud",
+            "the cart is empty, in a new session in cloud",
+            // New work, but the same words could be either.
+            "bump tokio in cloud as a separate task",
+            "bump tokio, as new work, then ship it",
+            "bump tokio in cloud, in a new session",
+            "bump tokio in a new session in cloud",
+            "separately, bump tokio in cloud",
+            "separately log failed retries in cloud",
+            "new, bump tokio in cloud",
+            "new work, bump tokio in cloud",
+            "start fresh work on tokio in cloud",
+            "this is a separate task in cloud",
+            "add a health check in cloud, as a separate task",
+            "that shouldn't be shown, as a separate task in cloud",
+            "treat a refresh, as a new session in cloud",
+            "fix refunds, as a separate agent in cloud",
+            "create a new session: set the cookie in cloud",
+            "create a new session in cloud",
+            "in a new session: the cart is empty in cloud",
+            "separate: header, footer in cloud",
+            "separate - header, footer in cloud",
+            "start another codex in cloud to bump tokio",
+            "start a second session in cloud to bump tokio",
+            "bump tokio in cloud, as its own task",
+            // An opening clause that says only that.
+            "this is separate, bump tokio in cloud",
+            "this is new: bump tokio in cloud",
+            "another one: bump tokio in cloud",
+            "something else: bump tokio in cloud",
+            "new PR in cloud: bump tokio",
+            "This is separate. Bump tokio in cloud",
+            "ok, a completely different thing - bump tokio in cloud",
+            "new piece of work: bump tokio in cloud",
+            "this is a new piece of work, a pricing page in cloud",
+            "separate request\nadd a pricing page in cloud",
+        ] {
+            assert_eq!(says_new(s, &p), SaysNew::Maybe, "{s}");
+        }
+        for s in [
+            "add a new task list in cloud",
+            "log the errors separately",
+            "this is not a new task, use cents",
+            "don't do it as a separate task",
+            "start codex in cloud to bump tokio",
+            "add a second agent page",
+            "bump tokio in a session of its own",
+            "don't touch the running session, bump tokio in cloud",
+            "do not interrupt it, bump tokio",
+            "leave it alone, bump tokio in cloud",
+            "unrelated: bump tokio in cloud",
+            "spin up another one in cloud to bump tokio",
+            "start another in cloud to bump tokio",
+            "bump tokio in cloud on its own",
+            "bump tokio in cloud, in parallel",
+            "bump tokio in cloud, separate from the health check",
+            "bump tokio in cloud, independent of the health check",
+            "bump tokio in cloud, it's separate",
+            "bump tokio in cloud, it\u{2019}s all new",
+            "bump tokio in cloud, keep it separate please",
+            "this is separate so bump tokio in cloud",
+            "this is new bump tokio in cloud",
+            "bump tokio in cloud in a separate PR",
+            "bump tokio in cloud in its own pull request",
+            "on a separate note, bump tokio in cloud",
+            "bump tokio in cloud on a separate branch",
+            "bump tokio on a branch of its own in cloud",
+            "not related to the health check: bump tokio in cloud",
+            "nothing to do with the health check: bump tokio in cloud",
+            "this isn't part of the health check, bump tokio in cloud",
+            "this isn't about the health check, bump tokio in cloud",
+            "don't mix this with the health check: bump tokio in cloud",
+            "don't add this to the health check, bump tokio in cloud",
+            "add a new feature in cloud",
+            // A clause that only says so, by any name.
+            "I have a separate request for cloud: add a pricing page",
+            "do something separate in cloud: bump tokio",
+            "I've got a new request for cloud, add a pricing page",
+            "hey there, I have a new request: add a pricing page in cloud",
+            "I have a separate request for cloud to add a pricing page",
+            "make this a separate request: add a pricing page in cloud",
+            "add a new piece of work, bump tokio in cloud",
+            "bump tokio in cloud, completely separate",
+            "bump tokio in cloud, completely separate, thanks",
+            "bump tokio (separate) and serde in cloud",
+            "bump tokio in cloud (separate)",
+            "bump tokio in cloud - separate",
+            "bump tokio in cloud, a separate request",
+            "bump tokio in cloud, should be separate",
+            "bump tokio in cloud as something separate",
+            "bump tokio in cloud as something new",
+            "let's do something separate in cloud",
+        ] {
+            assert_eq!(says_new(s, &p), SaysNew::Mentions, "{s}");
+        }
+        for s in [
+            "make the hero darker in cloud",
+            "add a new hero in cloud",
+            "new hero for cloud",
+            "separate the header from the hero",
+            "run the tests in cloud",
+            "let people set their own name in cloud",
+            "leave more room above the hero",
+            "put the total on its own line in cloud",
+            "open a new tab on click in cloud",
+            "run another migration in cloud",
+            "add a new hero, darker than the old one in cloud",
+            "replace the old hero with the new one in cloud",
+            "separate the header, footer and hero in cloud",
+            "on the new page, show the price in cloud",
+            "add another note under the price in cloud",
+            "make the hero darker, it's too bright in cloud",
+            "make the button look new in cloud",
+            "new hero for cloud.",
+            "add this to the footer in cloud",
+            "make it part of the header in cloud",
+            "I want you to add a new hero, darker than the old one in cloud",
+            "add a header, a new hero, and a footer in cloud",
+            "ok, new hero for cloud",
+            "make the hero darker, a different blue in cloud",
+            "",
+        ] {
+            assert_eq!(says_new(s, &p), SaysNew::No, "{s}");
+        }
     }
 
     #[test]

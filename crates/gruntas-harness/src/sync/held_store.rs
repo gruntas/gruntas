@@ -50,6 +50,9 @@ impl HeldStore {
             Err(e) => unreadable(e.to_string()),
         };
         for h in &mut held {
+            if matches!(h.state, SessionState::Running | SessionState::Waiting) {
+                h.ended_ms = Some(jiff::Timestamp::now().as_millisecond());
+            }
             h.state = match h.state {
                 SessionState::Queued | SessionState::Cloning => SessionState::Failed,
                 SessionState::Running | SessionState::Waiting if h.worktree.is_empty() => SessionState::Failed,
@@ -159,6 +162,7 @@ mod tests {
         assert_eq!(again.get(fake::SESSION).unwrap().state, SessionState::Idle);
         let w = again.get("waiting").unwrap();
         assert_eq!((w.state, w.chat_turn), (SessionState::Idle, false), "idle with nothing chat-held unread: its mark cleared");
+        assert!(w.ended_ms.is_some() && again.get(fake::OTHER).unwrap().ended_ms.is_none(), "its turn ended with the daemon");
         assert_eq!(again.get("unbegun").unwrap().state, SessionState::Failed, "never idle: no session takes its messages");
         assert!(!again.list().iter().any(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)));
         assert_eq!(again.list().len(), 4);

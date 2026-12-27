@@ -124,6 +124,17 @@ pub struct HeldSession {
     /// age (`Candidate::age_secs`).
     #[serde(default)]
     pub started_ms: i64,
+    /// When its last turn ended, in milliseconds since the Unix epoch: what
+    /// a chat's focus lasts 15 minutes past (D5, rule 4). Written by the
+    /// store the start path writes through, as its state moves. None while
+    /// it is queued or runs, and from a record older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+    /// The id it was accepted under while it waited to begin, when its
+    /// harness then gave it another: a focus set on the queued start is
+    /// this session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_as: Option<String>,
     /// Queued, cloning, running, waiting on the person, idle, failed or
     /// ended.
     /// Unknown from a record older than it, and for a value this side does
@@ -262,9 +273,10 @@ pub enum Routed {
 /// `choice::ELSEWHERE` asks `project`, ignoring the project it inferred.
 ///
 /// **The focus** (D5, rule 4: the work named or acted on in the last 15
-/// minutes) is kept per entrance plus the origin's session or chat
-/// adapter, never per chat message (each Telegram message has its own id;
-/// T3b's follow-up is a new one). It learns of what was done through
+/// minutes; from a chat, for as long as it runs and 15 minutes after) is
+/// kept per entrance plus the origin's session or chat adapter, never per
+/// chat message (each Telegram message has its own id; T3b's follow-up is
+/// a new one). It learns of what was done through
 /// [`Router::acted`]: the action calls it with every decision it returns
 /// for a request from this machine (`!Request::remote`, where that
 /// entrance's focus lives; another machine's placed start is that
