@@ -40,6 +40,7 @@
 //! `u11_` test in `tests`).
 
 use super::follow;
+use crate::daemon::lasting;
 use crate::daemon::registry::write_private_synced;
 use gruntas_client::chat::{ChatItem, ChatSend, Label};
 use gruntas_client::direction::failure;
@@ -56,7 +57,7 @@ const MOST: usize = 50;
 
 /// Held while `FILE` is read and written: the daemon keeps outcomes, and
 /// `gruntas status` marks them seen.
-const LOCK: &str = "outcomes.lock";
+pub(crate) const LOCK: &str = "outcomes.lock";
 
 /// What an outcome says, for `held`; none when nothing is said (a stop).
 pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
@@ -287,7 +288,7 @@ struct Kept {
 }
 
 fn read(dir: &Path) -> Kept {
-    std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    std::fs::read(lasting::path(dir, FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// `text` kept for `gruntas status`.
@@ -297,7 +298,7 @@ pub fn keep(dir: &Path, text: &str) -> std::io::Result<()> {
     k.unseen.push(text.to_string());
     let over = k.unseen.len().saturating_sub(MOST);
     k.unseen.drain(..over);
-    write_private_synced(dir, FILE, &serde_json::to_vec(&k).map_err(std::io::Error::other)?)
+    write_private_synced(&lasting::at(dir, FILE), FILE, &serde_json::to_vec(&k).map_err(std::io::Error::other)?)
 }
 
 /// The outcomes `gruntas status` has not shown yet, oldest first.
@@ -318,7 +319,7 @@ pub fn seen(dir: &Path, shown: &[String]) {
     let from = (0..shown.len()).find(|&i| k.unseen.starts_with(&shown[i..])).unwrap_or(shown.len());
     k.unseen.drain(..shown.len() - from);
     if let Ok(b) = serde_json::to_vec(&k) {
-        let _ = write_private_synced(dir, FILE, &b);
+        let _ = write_private_synced(&lasting::at(dir, FILE), FILE, &b);
     }
 }
 

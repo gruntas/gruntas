@@ -44,6 +44,7 @@
 
 use super::chat;
 use super::rings;
+use crate::daemon::lasting;
 use crate::daemon::lists::{Claim, Store};
 use crate::daemon::registry::write_private_synced;
 use gruntas_client::direction::{HeldQuestion, HeldSessions, QuestionHold, SessionState};
@@ -55,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The questions held and the offer's state, beside the daemon's other state.
+/// The questions held and the offer's state, kept past a reboot (`lasting`).
 pub const FILE: &str = "held-questions.json";
 /// The list a session's questions go on: `session-questions/<session>`.
 pub const LIST_PREFIX: &str = "session-questions/";
@@ -74,11 +75,11 @@ const YES_NO: [&str; 2] = ["Yes", "No"];
 
 /// Held while `FILE` is read and written: the daemon holds and answers
 /// questions, and `gruntas status` marks the offer shown.
-const LOCK: &str = "held-questions.lock";
+pub(crate) const LOCK: &str = "held-questions.lock";
 
 /// `name` in `dir`, locked: one reader-writer at a time, whichever thread
 /// or process on this machine (as the lists' store is).
-pub(super) fn locked(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
+pub(crate) fn locked(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(dir.join(name))?;
     lock.lock()?;
@@ -165,13 +166,13 @@ fn with_lock<T>(dir: &Path, _held: std::fs::File, f: impl FnOnce(&mut State) -> 
     let out = f(&mut s);
     let after = serde_json::to_vec(&s).map_err(std::io::Error::other)?;
     if after != before {
-        write_private_synced(dir, FILE, &after)?;
+        write_private_synced(&lasting::at(dir, FILE), FILE, &after)?;
     }
     Ok(out)
 }
 
 fn read(dir: &Path) -> std::io::Result<State> {
-    match std::fs::read(dir.join(FILE)) {
+    match std::fs::read(lasting::path(dir, FILE)) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{FILE} does not read: {e}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
         Err(e) => Err(e),

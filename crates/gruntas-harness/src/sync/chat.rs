@@ -988,7 +988,7 @@ struct Taken {
 impl Taken {
     /// As kept; none when unreadable.
     fn read(dir: &Path) -> Taken {
-        std::fs::read(dir.join(TAKEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(crate::daemon::lasting::path(dir, TAKEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     /// As kept, less those older than `TAKEN_KEPT`.
@@ -1008,7 +1008,7 @@ impl Taken {
         *self = Taken::load(dir, now);
         self.taken.retain(|(t, _)| t != id);
         if let Ok(b) = serde_json::to_vec(self) {
-            let _ = crate::daemon::registry::write_private_synced(dir, TAKEN, &b);
+            let _ = crate::daemon::registry::write_private_synced(&crate::daemon::lasting::at(dir, TAKEN), TAKEN, &b);
         }
     }
 
@@ -1022,7 +1022,7 @@ impl Taken {
         let over = self.taken.len().saturating_sub(MOST_TAKEN);
         self.taken.drain(..over);
         if let Ok(b) = serde_json::to_vec(self)
-            && let Err(e) = crate::daemon::registry::write_private_synced(dir, TAKEN, &b)
+            && let Err(e) = crate::daemon::registry::write_private_synced(&crate::daemon::lasting::at(dir, TAKEN), TAKEN, &b)
         {
             eprintln!("gruntas: {TAKEN} could not be written: {e}");
             return Taken::read(dir).has(id);

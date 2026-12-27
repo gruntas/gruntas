@@ -20,6 +20,7 @@
 //! idle session (`HeldSession::chat_turn`).
 
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
+use crate::daemon::lasting;
 use gruntas_client::direction::SessionState;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -37,9 +38,9 @@ pub struct HeldStore {
 impl HeldStore {
     /// The store in the daemon's directory `dir`, read now.
     pub fn open(dir: &Path) -> HeldStore {
-        let file = dir.join(FILE);
+        let file = lasting::path(dir, FILE);
         let unreadable = |e: String| {
-            let aside = dir.join(format!("{FILE}.unread.{}", jiff::Timestamp::now().as_nanosecond()));
+            let aside = file.with_file_name(format!("{FILE}.unread.{}", jiff::Timestamp::now().as_nanosecond()));
             let kept = std::fs::rename(&file, &aside).map_or_else(|e| format!("and could not be kept aside: {e}"), |()| format!("kept at {}", aside.display()));
             eprintln!("gruntas: the held sessions in {} could not be read ({e}), {kept}. Starting over", file.display());
             Vec::new()
@@ -68,7 +69,7 @@ impl HeldStore {
 
     fn write(&self, held: &[HeldSession]) {
         let bytes = serde_json::to_vec(held).unwrap_or_default();
-        if let Err(e) = crate::daemon::registry::write_private(&self.dir, FILE, &bytes) {
+        if let Err(e) = crate::daemon::registry::write_private_synced(&lasting::at(&self.dir, FILE), FILE, &bytes) {
             eprintln!("gruntas: the held sessions could not be written: {e}");
         }
     }
@@ -83,7 +84,7 @@ impl HeldStore {
 /// when there is no file; why not when it does not read, which is never
 /// taken for none.
 pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
-    let file = dir.join(FILE);
+    let file = lasting::path(dir, FILE);
     match std::fs::read(&file) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} does not read: {e}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -97,7 +98,7 @@ pub fn read(dir: &Path) -> Result<Vec<HeldSession>, String> {
 /// (`start_engine::started_in`).
 pub fn unread_aside(dir: &Path) -> Option<PathBuf> {
     let prefix = format!("{FILE}.unread.");
-    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).min()
+    lasting::all(dir).iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix))).min()
 }
 
 impl HeldSessions for HeldStore {

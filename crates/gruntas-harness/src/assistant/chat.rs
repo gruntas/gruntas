@@ -45,14 +45,14 @@ pub const CONTEXT: SignedDuration = SignedDuration::from_hours(24);
 /// The most of the chat's text handed to a run as context, newest kept.
 pub const MAX_CONTEXT_CHARS: usize = 6000;
 
-const COUNTER: &str = "chat-requests.json";
+pub(crate) const COUNTER: &str = "chat-requests.json";
 
 /// The ledger's name for a chat request's run, `id` its own: every entry
 /// of it names the chat message it carries out (D14, D25).
 pub fn run_name(message: i64, id: &str) -> String {
     format!("chat-{message}-{id}")
 }
-const HISTORY: &str = "chat-context.json";
+pub(crate) const HISTORY: &str = "chat-context.json";
 
 #[derive(Serialize, Deserialize, Default)]
 struct Counter {
@@ -87,14 +87,14 @@ pub fn take(dir: &Path, now: Timestamp, tz: &TimeZone) -> Result<(), CapReached>
     let mut c = counter(dir, now, tz)?;
     c.count += 1;
     // A counter that cannot be written is a request not counted, never one refused.
-    let _ = serde_json::to_vec(&c).map(|b| crate::daemon::registry::write_private(dir, COUNTER, &b));
+    let _ = serde_json::to_vec(&c).map(|b| crate::daemon::registry::write_private(&crate::daemon::lasting::at(dir, COUNTER), COUNTER, &b));
     Ok(())
 }
 
 /// The day's count in `dir`, or the cap reached at `now`.
 fn counter(dir: &Path, now: Timestamp, tz: &TimeZone) -> Result<Counter, CapReached> {
     let today = super::caps::day(now, tz);
-    let mut c: Counter = std::fs::read(dir.join(COUNTER)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut c: Counter = std::fs::read(crate::daemon::lasting::path(dir, COUNTER)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     if today > c.day {
         c = Counter { day: today, count: 0 };
     }
@@ -133,7 +133,7 @@ impl Context {
     }
 
     fn lines(&self, now: Timestamp) -> Vec<Line> {
-        let all: Vec<Line> = std::fs::read(self.dir.join(HISTORY)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let all: Vec<Line> = std::fs::read(crate::daemon::lasting::path(&self.dir, HISTORY)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         all.into_iter().filter(|l| l.at.parse::<Timestamp>().is_ok_and(|at| now.duration_since(at) < CONTEXT && at <= now + SignedDuration::from_mins(5))).collect()
     }
 
@@ -145,7 +145,7 @@ impl Context {
         let _held = RECORDING.lock().unwrap_or_else(|p| p.into_inner());
         let mut lines = self.lines(now);
         lines.push(Line { at: now.to_string(), who, text: text.to_string() });
-        let _ = serde_json::to_vec(&lines).map(|b| crate::daemon::registry::write_private(&self.dir, HISTORY, &b));
+        let _ = serde_json::to_vec(&lines).map(|b| crate::daemon::registry::write_private(&crate::daemon::lasting::at(&self.dir, HISTORY), HISTORY, &b));
     }
 
     /// The request a run is handed for `text`: the chat of the last 24

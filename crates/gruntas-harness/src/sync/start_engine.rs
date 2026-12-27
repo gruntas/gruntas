@@ -47,6 +47,7 @@
 
 use super::start::{Begun, Engine, Events, Plan, TurnOver};
 use crate::daemon::client::{Client, ConnectError};
+use crate::daemon::lasting;
 use crate::protocol::{Attendance, Command, LiveEvent, LogBody, ModelRef, PermissionMode, Rollover, RunResult, StreamLine, TurnStatus};
 use gruntas_client::direction::failure::{self, Fix, Refusal};
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
@@ -295,7 +296,7 @@ impl StartedHere {
 /// The file beside the held sessions (`held_store::FILE`) each started
 /// session's pin is kept in, by its worktree's real path.
 pub const PINS: &str = "held-pins.json";
-const PINS_LOCK: &str = "held-pins.lock";
+pub(crate) const PINS_LOCK: &str = "held-pins.lock";
 
 type Pins = std::collections::BTreeMap<String, crate::permissions::profile::Pin>;
 
@@ -310,7 +311,7 @@ pub fn unpinned() -> crate::permissions::profile::Pin {
 }
 
 fn pins_in(dir: &Path) -> Result<Pins, String> {
-    let file = dir.join(PINS);
+    let file = lasting::path(dir, PINS);
     let fix = "Fix or delete it (its sessions then hold none of their repositories' allow rules)";
     match std::fs::read(&file) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the started sessions' settings, kept in {}, do not read ({e}). {fix}", file.display())),
@@ -329,7 +330,7 @@ pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile
     pins.retain(|at, _| Path::new(at).is_dir());
     pins.entry(real(worktree).display().to_string()).or_insert(pin);
     let bytes = serde_json::to_vec(&pins).map_err(|e| e.to_string())?;
-    crate::daemon::registry::write_private(dir, PINS, &bytes).map_err(|e| e.to_string())
+    crate::daemon::registry::write_private_synced(&lasting::at(dir, PINS), PINS, &bytes).map_err(|e| e.to_string())
 }
 
 /// Drops the pin kept for the session started in `worktree`, once no
@@ -343,9 +344,9 @@ pub fn unpin_started(dir: &Path, worktree: &Path) {
     pins.remove(&real(worktree).display().to_string());
     pins.remove(&worktree.display().to_string());
     if pins.len() != before
-        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private(dir, PINS, &b).map_err(|e| e.to_string()))
+        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private_synced(&lasting::at(dir, PINS), PINS, &b).map_err(|e| e.to_string()))
     {
-        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", dir.join(PINS).display());
+        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", lasting::path(dir, PINS).display());
     }
 }
 
@@ -406,7 +407,7 @@ impl HeldAt {
 fn held_dir() -> Option<PathBuf> {
     let env = gruntas_api::home::process_env;
     let home = gruntas_api::home::resolve(&env).ok()?;
-    Some(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)))
+    Some(lasting::find(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)), &home))
 }
 
 /// `started_in`, among `held`, its pin read from the daemon's directory

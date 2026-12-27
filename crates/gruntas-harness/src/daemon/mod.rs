@@ -19,6 +19,8 @@
 //!   hooks registered (`activity` frames), kept in the runtime directory.
 //! - `tasks` — each of those sessions' status, an A2A Task: the states its
 //!   hooks show, its harness's health and its git context (SL04).
+//! - `lasting` — which of its state outlives a reboot, kept in gruntas's
+//!   home rather than the runtime directory.
 //! - `lists` — the lists and decisions this machine owns, kept across
 //!   restarts within their caps and retention (lists-and-decisions spec).
 //! - `service` — `gruntas machines always-on on`: the systemd user unit and the launchd
@@ -41,6 +43,7 @@
 
 pub mod client;
 pub mod held;
+pub mod lasting;
 pub mod lists;
 pub mod outbox;
 pub mod registry;
@@ -78,6 +81,7 @@ pub fn dir(env: &dyn Fn(&str) -> String) -> Result<PathBuf, String> {
     let home = gruntas_api::home::resolve(env).map_err(|e| e.fix())?;
     let dir = dir.join(home_key(&home));
     gruntas_api::home::make(&dir)?;
+    lasting::remember(&dir, &home);
     Ok(dir)
 }
 
