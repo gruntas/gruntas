@@ -4068,6 +4068,66 @@ mod as05b {
         let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
     }
 
+    /// The chat's side of the registry: each message's text.
+    #[derive(Default)]
+    struct Chat(Mutex<Vec<String>>);
+
+    impl gruntas_harness::sync::rings::Ringer for Chat {
+        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            panic!("the chat takes it: {r:?}")
+        }
+        fn chat(&self, m: &gruntas_client::chat::ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            let gruntas_client::chat::ChatSend::Message { text, .. } = m else { panic!("{m:?}") };
+            self.0.lock().unwrap().push(text.clone());
+            Ok(())
+        }
+    }
+
+    /// OC06: the brief several screens long is one message of at most 600
+    /// characters in the chat, what needs the person first; the next day's
+    /// lists none of it again; the notebook keeps each whole.
+    #[test]
+    fn oc06_the_chat_gets_the_brief_in_short_and_the_notebook_keeps_it_whole() {
+        use gruntas_harness::sync::{brief_chat, rings};
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        on.designation.as_mut().unwrap().brief = "10:01".into();
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("oc06-laptop"), dir("oc06-desktop"));
+        let mut watch = Watch::default();
+        watch.observe(&desktop_dir, &[], t0());
+        desktop_lists(&desktop_dir, &mut watch, t0());
+        let ask = NewDecision { key: "vat".into(), question: "Round VAT per line?".into(), options: vec!["Yes".into(), "No".into()], ..NewDecision::default() };
+        Store::update(&desktop_dir, t0(), |s| s.ask(PROJECT, "billing", ask.clone(), HOLDER, t0(), || "dec-1".into()).map(|_| ())).unwrap().unwrap();
+        watch.observe(&desktop_dir, &[], t0());
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
+        let whole = "A long story of the night. ".repeat(200).trim().to_string();
+        let script = ScriptedRun::new().saying(&whole);
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() })) };
+        let laptop_store = store(&p, &r, "laptop");
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let chat = Chat::default();
+        for day in 0..2 {
+            let mut now = t0() + SignedDuration::from_hours(24 * day);
+            for _ in 0..18 {
+                *fleet.now.lock().unwrap() = now;
+                daemon.look(&w, now);
+                rings::flush(&laptop_dir, &chat, "laptop", &p.device("laptop").id(), now).unwrap();
+                now += SignedDuration::from_secs(10);
+            }
+        }
+        let sent = chat.0.lock().unwrap().clone();
+        let more = brief_chat::MORE;
+        assert_eq!(sent, [format!("**Needs you**\n- app: Round VAT per line?\n{more}"), format!("**Nothing new needs you.**\n1 thing listed before still waits.\n{more}")]);
+        assert!(sent.iter().all(|t| t.chars().count() <= brief_chat::MOST));
+        let briefs = daemon.keeper().notebook().unwrap().record.briefs.clone();
+        assert_eq!(briefs.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), [whole.as_str(); 2]);
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
     /// TG07 (the Telegram spec, D7, D13): the brief at the record's own
     /// time and the wrap at its time each run once and ring once with their
     /// class; the wrap is kept beside the briefs, marked one, within

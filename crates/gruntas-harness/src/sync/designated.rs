@@ -23,7 +23,8 @@
 //!   `Runner` with the designation's account's adapter (`adapter`), its
 //!   tools exactly the assistant's (`RunTools`), every call written to the
 //!   ledger (`Ledgered`); after it, the brief or wrap kept (`keep`) and,
-//!   when the schedule started it, rung (`sync::rings`), the follow-up
+//!   when the schedule started it, rung (`sync::rings`), the brief in short
+//!   (`sync::brief_chat`), the follow-up
 //!   that started it dropped, and the ledger's head written into the
 //!   notebook;
 //! - each plan the person approved with `gruntas ok`, in force, carried out
@@ -39,6 +40,7 @@
 //! The person's `/gruntas` requests (AS15, `sync::assistant`) take `TURN`
 //! too, so a request never runs beside one of these.
 
+use super::brief_chat;
 use super::records::{Keeper, Reader};
 use super::triggers::{Machines, Starter, Trigger, Triggers};
 use crate::assistant::ledger::{Ledger, Ledgered};
@@ -540,9 +542,21 @@ impl Designated {
         };
         if let Some((class, label, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
             && let Err(e) = {
-                // Their full text, which the chat splits across messages (D8).
-                let spoken = ended.as_ref().ok().map(|end| crate::sync::chat::plain(None, label, &end.output));
-                crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken)
+                // The brief in short, of what the chat was not told yet; the
+                // wrap's full text, which the chat splits (D8).
+                let short = (kind == RunKind::Brief).then(|| {
+                    let since = brief_chat::Told::since(now).to_string();
+                    let changes: Vec<_> = reach.machines().iter().filter_map(|m| super::triggers::read(reach, m, &since)).flat_map(|(_, changes, _)| changes).collect();
+                    let told = brief_chat::Told::load(self.home.as_deref().unwrap_or(w.dir));
+                    brief_chat::message(&inputs.decisions, &changes, &told, now)
+                });
+                let text = short.as_ref().map(|(text, _)| text.clone()).or_else(|| ended.as_ref().ok().map(|end| end.output.clone()));
+                let spoken = text.map(|t| crate::sync::chat::plain(None, label, &t));
+                let rung = crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken);
+                match (rung, short) {
+                    (Ok(true), Some((_, told))) => told.save(self.home.as_deref().unwrap_or(w.dir)),
+                    (rung, _) => rung.map(|_| ()),
+                }
             }
         {
             self.say(format!("the {} was not rung: {e}", word(kind)));
