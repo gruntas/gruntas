@@ -249,6 +249,29 @@ pub fn worktree_changed(held: &HeldSession) -> bool {
     dirty || ahead
 }
 
+/// Whether `held`'s session changed files, as the chat says it: something
+/// uncommitted, or files committed since the commit its worktree was made
+/// at, pushed or not. None when that can't be told: no worktree here, one
+/// gruntas kept no such commit for, or git failed.
+pub fn files_changed(held: &HeldSession) -> Option<bool> {
+    let dir = std::path::Path::new(&held.worktree);
+    if held.worktree.is_empty() || !dir.is_dir() {
+        return None;
+    }
+    let git = |args: &[&str]| gruntas_api::git::query(dir).ok()?.env("GIT_NO_LAZY_FETCH", "1").args(args).output().ok();
+    let status = git(&["status", "--porcelain", "--untracked-files=normal"]).filter(|o| o.status.success())?;
+    if !status.stdout.is_empty() {
+        return Some(true);
+    }
+    let made = crate::worktree::manage::read_record(dir.parent()?, dir.file_name()?.to_str()?)?;
+    // 1 when the two differ, and anything past it an error.
+    match git(&["diff-tree", "--quiet", &made.base, "HEAD"])?.status.code() {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
+}
+
 /// The real parts the action is built over.
 pub struct Parts {
     /// This machine's held sessions: the start path's store.

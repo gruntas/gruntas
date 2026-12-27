@@ -62,6 +62,11 @@ pub struct Asked {
 }
 
 impl Asked {
+    /// Whether it names nothing: it is about all of the work.
+    pub fn general(&self) -> bool {
+        self.about.is_empty()
+    }
+
     /// Whether it is about `h`: by its title's and project's words.
     fn names(&self, h: &HeldSession) -> bool {
         let words = words(&format!("{} {}", h.title, h.project));
@@ -122,7 +127,7 @@ pub fn asks(text: &str) -> Option<Asked> {
     }
     // "update?" asks; "update" alone could be work to do.
     let marked = text.trim_end().ends_with('?');
-    let about = how(&t).or_else(|| what(&t)).or_else(|| report(&t, marked)).or_else(|| is_it(&t))?;
+    let about = how(&t).or_else(|| what(&t).or_else(|| report(&t, marked)).or_else(|| is_it(&t)).map(<[&str]>::to_vec))?;
     Some(Asked { about: about.iter().filter(|w| !GENERAL.contains(w)).map(|w| w.to_string()).collect() })
 }
 
@@ -131,17 +136,41 @@ fn without<'a, 'w>(t: &'a [&'w str], end: &[&str]) -> Option<&'a [&'w str]> {
     t.ends_with(end).then(|| &t[..t.len() - end.len()])
 }
 
-/// "How is … going?", "how are … coming along?", "how did … go?", "how far
-/// is …?", "how is <named>?": what it is about.
-fn how<'a, 'w>(t: &'a [&'w str]) -> Option<&'a [&'w str]> {
+/// `t` split around the first of `ends` it has: what comes before it, and
+/// what it goes on to name ("… going with the login test").
+fn around<'a, 'w>(t: &'a [&'w str], ends: &[&[&'w str]]) -> Option<(&'a [&'w str], &'a [&'w str])> {
+    ends.iter().find_map(|end| {
+        without(t, end).map(|before| (before, &t[t.len()..])).or_else(|| {
+            (0..t.len()).find_map(|i| match t[i..].strip_prefix(*end)? {
+                ["with" | "on" | "in" | "for", named @ ..] if !named.is_empty() => Some((&t[..i], named)),
+                _ => None,
+            })
+        })
+    })
+}
+
+/// "How is … going?", "how are … coming along?", "how is it going with …?",
+/// "how did … go?", "how far is …?", "how is <named>?", "how's the progress
+/// on …?": what it is about.
+fn how<'w>(t: &[&'w str]) -> Option<Vec<&'w str>> {
+    // Said of work, and to whoever does it: "how are you getting on?" asks
+    // after the work, and "how are you doing?" after the assistant.
+    const WORKING: [&[&str]; 5] = [&["progressing"], &["coming", "along"], &["coming", "on"], &["getting", "on"], &["getting", "along"]];
+    const ENDS: [&[&str]; 3] = [&["going"], &["doing"], &["looking"]];
     let t = match t {
-        ["how", "did", rest @ .., "go"] => return Some(rest),
-        ["how", "far", "is" | "are", rest @ ..] | ["how", "far", "along", "is" | "are", rest @ ..] => return Some(without(rest, &["along"]).unwrap_or(rest)),
+        ["how", "did", rest @ ..] => return around(rest, &[&["go"]]).map(|(before, named)| [before, named].concat()),
+        ["how", "far", "is" | "are", rest @ ..] | ["how", "far", "along", "is" | "are", rest @ ..] => return Some(without(rest, &["along"]).unwrap_or(rest).to_vec()),
         ["how", "is" | "are", rest @ ..] | ["hows", rest @ ..] => rest,
         _ => return None,
     };
-    const ENDS: [&[&str]; 8] = [&["going"], &["doing"], &["progressing"], &["looking"], &["coming", "along"], &["coming", "on"], &["getting", "on"], &["getting", "along"]];
-    Some(ENDS.iter().find_map(|e| without(t, e)).unwrap_or(t))
+    let working = around(t, &WORKING);
+    let (before, named) = working.or_else(|| around(t, &ENDS)).unwrap_or((t, &[]));
+    let before = match before {
+        ["you"] if working.is_some() || !named.is_empty() => &[],
+        // "How's the progress on …?", as "what's the progress on …?".
+        _ => report(before, true).unwrap_or(before),
+    };
+    Some([before, named].concat())
 }
 
 /// "What's running?", "what is going on (in …)?", "what are … working on?",
@@ -176,11 +205,11 @@ fn report<'a, 'w>(t: &'a [&'w str], marked: bool) -> Option<&'a [&'w str]> {
     }
 }
 
-/// "Is … done?", "has … finished?", "did … finish?".
+/// "Is … done?", "is … ready?", "has … finished?", "did … finish?".
 fn is_it<'a, 'w>(t: &'a [&'w str]) -> Option<&'a [&'w str]> {
     match t {
         ["are", "you", "done" | "finished"] => Some(&[]),
-        ["is" | "are", rest @ .., "done" | "finished" | "complete" | "completed" | "running" | "going" | "progressing"] | ["has" | "have", rest @ .., "finished" | "started" | "completed" | "failed"] | ["did", rest @ .., "finish" | "start" | "fail"] if !rest.is_empty() => Some(rest),
+        ["is" | "are", rest @ .., "done" | "finished" | "ready" | "complete" | "completed" | "running" | "going" | "progressing"] | ["has" | "have", rest @ .., "finished" | "started" | "completed" | "failed"] | ["did", rest @ .., "finish" | "start" | "fail"] if !rest.is_empty() => Some(rest),
         _ => None,
     }
 }
@@ -215,7 +244,7 @@ impl Told {
 pub fn relevant(asked: &Asked, all: Vec<Told>, now: Timestamp) -> Option<(Vec<HeldSession>, usize)> {
     let mut held: Vec<Told> = all.into_iter().filter(|t| t.held.state != SessionState::Ended).collect();
     let mut elsewhere = 0;
-    if asked.about.is_empty() {
+    if asked.general() {
         elsewhere = held.iter().filter(|t| !t.here && t.at_work()).count();
         let since = (now - RECENT).as_millisecond();
         held.retain(|t| t.here && (t.at_work() || t.asked_ms >= since));
@@ -308,6 +337,7 @@ mod tests {
         for t in [
             "How is it going?", "how's it going", "hey, how’s it going so far?", "How are things coming along?", "how did it go?", "what's going on?", "What is running right now?", "what are you working on?", "what are the agents doing?",
             "any updates? thanks!", "Any progress yet?", "status", "Status?", "update?", "what's the status?", "give me a status update", "where are we?", "is it done yet?", "are you done?", "did it finish?", "has it finished?", "tell me the current status",
+            "how's progress?", "how is the progress going?", "how are you getting on?", "how are you getting along with it?", "is it ready?", "how is everything progressing?",
         ] {
             assert_eq!(about(t).as_deref(), Some(""), "{t}");
         }
@@ -318,6 +348,15 @@ mod tests {
             ("any news on gruntas?", "gruntas"),
             ("is the login test done?", "login test"),
             ("what's going on in gruntas?", "gruntas"),
+            ("how's the progress on the login test?", "login test"),
+            ("how is it going with the login test?", "login test"),
+            ("how are you getting on with the login test?", "login test"),
+            ("how are you doing with the login test?", "login test"),
+            ("how is the login test coming along in gruntas?", "login test gruntas"),
+            ("how did it go with the login test?", "login test"),
+            ("is the login test ready yet?", "login test"),
+            // "Status" is part of the name here, not the question.
+            ("how is the status page going?", "status page"),
         ] {
             assert_eq!(about(t).as_deref(), Some(named), "{t}");
         }
@@ -328,12 +367,14 @@ mod tests {
     fn oc03_anything_more_than_the_question_is_not_it() {
         for t in [
             "update", "please update", "update the login test", "status page is broken, fix it", "stop it", "how is it going? also add a footer", "how is it going and why did it pick Stripe?", "how's the login test, fix it", "how is the login test\nfix it", "how is it going - stop it", "what's stuck?", "what changed overnight?", "thanks", "", "?", "why is it slow?",
-            "fix the login test", "tell the login one to use cents", "make progress on the login test", "what's on today?", "did you fix it?",
+            "fix the login test", "tell the login one to use cents", "make progress on the login test", "what's on today?", "did you fix it?", "how did you go about it?", "is it ready to merge?",
         ] {
             assert_eq!(about(t), None, "{t}");
         }
         // "you" names no session, so the assistant answers a greeting.
-        assert_eq!(about("how are you?").as_deref(), Some("you"));
+        for t in ["how are you?", "how are you doing?", "how are you going?", "are you ready?"] {
+            assert_eq!(about(t).as_deref(), Some("you"), "{t}");
+        }
         let none = relevant(&asks("how are you doing?").unwrap(), vec![Told::of(fake::held_session(), None)], now());
         assert!(none.is_none());
     }

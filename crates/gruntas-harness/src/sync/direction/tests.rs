@@ -324,3 +324,48 @@ fn u11_waiting_on_an_older_daemon_is_found_out_without_waiting_for_the_turn() {
     assert!(matches!(r, LocalReply::Decided { .. }), "{r:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// OC03: what the chat says of a session's files is told from the commit
+/// its worktree was made at: pushed work with no PR is changed, an
+/// untouched worktree with no remote is not, and what can't be read is not
+/// known, never "no".
+#[test]
+fn oc03_files_changed_is_told_from_the_commit_the_worktree_was_made_at() {
+    let root = std::env::temp_dir().join(format!("gruntas-oc03-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (repo, hex) = (root.join("0123456789abcdef"), "0a1b2c3d");
+    let dir = repo.join(hex);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let held = HeldSession { worktree: dir.display().to_string(), ..fake::held_session() };
+    git(&["init", "--quiet"]);
+    std::fs::write(dir.join("a.txt"), "one").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "first"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    assert_eq!(files_changed(&held), None, "no record of where it began");
+    let record = |base: &str| std::fs::write(repo.join(format!("{hex}.json")), serde_json::json!({ "base": base, "session": "s", "created_ms": 1 }).to_string()).unwrap();
+    record(&base);
+    // No remote has its commits, yet it did nothing.
+    assert!(worktree_changed(&held));
+    assert_eq!(files_changed(&held), Some(false));
+    std::fs::write(dir.join("b.txt"), "two").unwrap();
+    assert_eq!(files_changed(&held), Some(true), "uncommitted");
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "second"]);
+    // Pushed: a remote has every commit.
+    git(&["update-ref", "refs/remotes/origin/work", "HEAD"]);
+    assert!(!worktree_changed(&held));
+    assert_eq!(files_changed(&held), Some(true), "pushed");
+    record("0000000000000000000000000000000000000001");
+    assert_eq!(files_changed(&held), None, "git can't compare");
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git"), "gitdir: /nowhere").unwrap();
+    assert_eq!(files_changed(&held), None, "git fails");
+    assert_eq!(files_changed(&HeldSession { worktree: String::new(), ..held }), None);
+    let _ = std::fs::remove_dir_all(&root);
+}

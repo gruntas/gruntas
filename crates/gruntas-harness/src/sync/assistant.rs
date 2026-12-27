@@ -29,6 +29,7 @@ use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
 use gruntas_client::lists::ListsPage;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The `assistant` setting's key in the global config (R-AST-11).
 pub const SETTING: &str = "assistant";
@@ -204,7 +205,8 @@ fn out_of_time(limit: std::time::Duration) -> String {
 /// This machine as the assistant's, judged now for a request: the keys,
 /// the person, the record re-read from the registry, held by `keeper`.
 struct Designated {
-    a: super::announce::Announcer,
+    /// Shared with the asks of a chat's run, which may outlast it.
+    a: Arc<super::announce::Announcer>,
     person: String,
     signing: gruntas_client::e2e::SigningKey,
     keeper: super::records::Keeper,
@@ -228,7 +230,7 @@ impl Designated {
         }
         let record = keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
         let designation = designated(&record, &a.device, now)?;
-        Ok(Designated { a, person, signing, keeper, record, designation })
+        Ok(Designated { a: Arc::new(a), person, signing, keeper, record, designation })
     }
 
     /// The record as the keeper holds it now (read again by every write),
@@ -445,16 +447,21 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
     // A chat run acts on its message's word (D14): each act sent to the
     // machine that holds its target, which judges it (`super::acts`).
     let a = &d.a;
-    let ask = |machine: &str, command: &HostCommand| match DeviceId::parse(machine) {
-        Some(to) => super::god::ask(a, &to, &shown_name(&a.chain, machine), command, super::god::ASK_WAIT),
+    let ask = |machine: &str, command: &HostCommand, wait: std::time::Duration| match DeviceId::parse(machine) {
+        Some(to) => {
+            let (a, name, command) = (a.clone(), shown_name(&a.chain, machine), command.clone());
+            within(&name.clone(), wait, move || super::god::ask(&a, &to, &name, &command, wait))
+        }
         None => Err(("bad_machine".to_string(), format!("{machine:?} is not one of the person's machines"))),
     };
     let gated = match lane {
         Lane::Chat(_, message) => {
             let sessions = known_sessions(a);
             let names = a.chain.devices().iter().map(|x| (x.id().to_string(), shown_name(&a.chain, &x.id().to_string()))).collect();
-            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions.clone(), inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text));
-            Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status: machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions), read: &read, acts })
+            let status = machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions);
+            // Last, as its time runs from here, as the run's does.
+            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions, inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text)).until(std::time::Instant::now() + chat_run_limit());
+            Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status, read: &read, acts })
         }
         Lane::Person => None,
     };
@@ -496,6 +503,13 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         (Err(p), _) => failed(format!("the run ended, but the notebook could not be written: {p}")),
         (Ok(_), None) => failed("the run ended with nothing kept".into()),
     }
+}
+
+/// `ask`'s answer from the machine called `name`, or that it gave none,
+/// `wait` after it was asked at the latest: `god::ask` waits that long for
+/// the answer, and a registry that hangs holds each of its calls for longer.
+fn within(name: &str, wait: std::time::Duration, ask: impl FnOnce() -> Result<HostAnswer, (String, String)> + Send + 'static) -> Result<HostAnswer, (String, String)> {
+    super::chat::by(ask)(std::time::Instant::now() + wait).unwrap_or_else(|| Err(("host_silent".into(), format!("{name} didn't answer within {} s", wait.as_secs()))))
 }
 
 /// The open decisions across the machines in `reach` that are announced
@@ -727,6 +741,24 @@ mod tests {
         assert_eq!((ended, started.elapsed().as_secs()), (Err(RunError::TimedOut), 90));
         let line = super::out_of_time(limit);
         assert!(line.contains("after 90 seconds") && !line.contains('\n'), "{line}");
+    }
+
+    /// OC03: a machine asked through a registry that hangs is given up on
+    /// when the time for it is up, not when the registry gives up.
+    #[test]
+    fn oc03_an_ask_ends_when_its_time_is_up() {
+        use std::time::{Duration, Instant};
+        let (go, hangs) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        let late = super::within("laptop", Duration::from_millis(50), move || {
+            let _ = hangs.recv();
+            Err(("never".into(), "never".into()))
+        });
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(matches!(&late, Err((code, why)) if code == "host_silent" && why.contains("laptop didn't answer")), "{late:?}");
+        drop(go);
+        let answered = super::within("laptop", Duration::from_secs(30), || Ok(super::HostAnswer::Recorded));
+        assert!(matches!(answered, Ok(super::HostAnswer::Recorded)));
     }
 
     use gruntas_client::e2e::{DeviceKey, SigningKey};

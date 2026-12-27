@@ -17,6 +17,11 @@
 //! - `Answered`: answered, and perhaps not yet said: said under the same
 //!   message ids, so the registry shows it once.
 //!
+//! What can't be written is not acted on: a message whose record can't be
+//! kept stays with the registry, and a question's run is not started before
+//! its `Running` is kept. A file that does not read is set aside, and the
+//! chat is told (`Desk::pass`).
+//!
 //! **The answers** (`Asker::pass`). One at a time, in the order they were
 //! asked, each with the last 24 hours of the chat as context, the answer
 //! before it included.
@@ -30,6 +35,7 @@ use gruntas_client::host_command::HostAnswer;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,8 +44,18 @@ pub const FILE: &str = "chat-asks.json";
 /// How often a question's run is started before it counts as cut short: a
 /// run whose start ends the daemon each time is not tried for ever.
 const MOST_TRIES: u32 = 3;
+/// How long a question waits for a message before it that the desk is still
+/// placing, which may turn out to be a question too: they are answered in
+/// the order they were asked. Past it, that one is a start or a stop that
+/// takes its time, and no question waits for it.
+const ORDER_WAIT: Duration = Duration::from_secs(5);
 /// The most of the person's words a line quotes back.
 const QUOTED: usize = 60;
+
+/// What a question whose run could not be recorded says.
+pub(crate) const UNSAVED: &str = "This machine can't save its files, so Gruntas started nothing. Its disk may be full: free some space, then ask again";
+/// What the chat is told once `FILE` did not read.
+pub(crate) const LOST: &str = "Gruntas restarted and couldn't read which of your messages it was still working on. Send again any it hasn't answered";
 
 /// How far a message got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,71 +86,106 @@ pub(crate) struct Ask {
     pub tries: u32,
     #[serde(flatten)]
     pub step: Step,
-    /// A daemon before this one left it here: this one has not looked at
-    /// it yet.
+    /// When this daemon's desk took it; none for one a daemon before it
+    /// left.
     #[serde(skip)]
-    left: bool,
+    taken: Option<Instant>,
+}
+
+impl Ask {
+    /// Whether this daemon's desk is placing it now.
+    fn placing(&self) -> bool {
+        self.taken.is_some() && self.step == Step::Placing
+    }
 }
 
 /// The messages in `FILE`, shared by the desk and its `Asker`.
 pub(crate) struct Asks {
     dir: PathBuf,
     held: Mutex<Vec<Ask>>,
+    /// Whether the last write failed: said once, not at every look.
+    failing: AtomicBool,
 }
 
 impl Asks {
-    /// As a daemon before this one left them, less any it never took: the
-    /// registry delivers that again. A file that does not read is none, said
-    /// so.
-    pub(crate) fn open(dir: &Path) -> Asks {
-        let mut held: Vec<Ask> = match std::fs::read(dir.join(FILE)) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
-                eprintln!("gruntas: {FILE} does not read, so chat messages it held are not answered");
-                Vec::new()
-            }),
-            Err(_) => Vec::new(),
-        };
-        held.retain(|a| a.step != Step::Placing || super::chat::taken(dir, &a.update));
-        held.iter_mut().for_each(|a| a.left = true);
-        Asks { dir: dir.to_path_buf(), held: Mutex::new(held) }
+    /// None yet, written in `dir`.
+    pub(crate) fn none(dir: &Path) -> Asks {
+        Asks { dir: dir.to_path_buf(), held: Mutex::default(), failing: AtomicBool::new(false) }
     }
 
-    /// The messages changed by `f`, and written. One that can't be written
-    /// is still answered by this daemon.
-    fn change(&self, f: impl FnOnce(&mut Vec<Ask>)) {
+    /// As a daemon before this one left them, less any it never took: the
+    /// registry delivers that again. A file that does not read is set aside,
+    /// never written over, and whether one was is told with them: what it
+    /// held is not known.
+    pub(crate) fn open(dir: &Path) -> (Asks, bool) {
+        let file = dir.join(FILE);
+        let read = match std::fs::read(&file) {
+            Ok(b) => serde_json::from_slice::<Vec<Ask>>(&b).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.to_string()),
+        };
+        let lost = read.is_err();
+        let mut held = read.unwrap_or_else(|e| {
+            let aside = dir.join(format!("{FILE}.unread.{}", Timestamp::now().as_nanosecond()));
+            let kept = std::fs::rename(&file, &aside).map_or_else(|e| format!("it could not be set aside: {e}"), |()| format!("it is kept at {}", aside.display()));
+            eprintln!("gruntas: {FILE} does not read ({e}), so the chat messages it held are not answered; {kept}");
+            Vec::new()
+        });
+        held.retain(|a| a.step != Step::Placing || super::chat::taken(dir, &a.update));
+        (Asks { held: Mutex::new(held), ..Asks::none(dir) }, lost)
+    }
+
+    /// The messages changed by `f`, and written: `Err` when they could not
+    /// be, and then only this daemon knows of the change.
+    fn change(&self, f: impl FnOnce(&mut Vec<Ask>)) -> std::io::Result<()> {
         let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut held);
         let written = serde_json::to_vec(&*held).map_err(std::io::Error::other).and_then(|b| crate::daemon::registry::write_private_synced(&self.dir, FILE, &b));
-        if let Err(e) = written {
+        let failed = self.failing.swap(written.is_err(), Ordering::SeqCst);
+        if let Err(e) = &written
+            && !failed
+        {
             eprintln!("gruntas: {FILE} could not be written: {e}");
         }
+        written
     }
 
     /// The message `text` of the update `update`, taken at `now`, about to
-    /// be handed to the action: its id here.
-    pub(crate) fn placing(&self, update: &str, message: i64, text: &str, quoted: Option<&str>, now: Timestamp) -> String {
-        let ask = Ask { update: update.into(), message, text: text.into(), quoted: quoted.map(String::from), at: now.to_string(), nonce: gruntas_client::ring::nonce(), tries: 0, step: Step::Placing, left: false };
+    /// be handed to the action: its id here. `Err` when it can't be kept: it
+    /// is not here then, and must not be acted on.
+    pub(crate) fn placing(&self, update: &str, message: i64, text: &str, quoted: Option<&str>, now: Timestamp) -> std::io::Result<String> {
+        let ask = Ask { update: update.into(), message, text: text.into(), quoted: quoted.map(String::from), at: now.to_string(), nonce: gruntas_client::ring::nonce(), tries: 0, step: Step::Placing, taken: Some(Instant::now()) };
         let nonce = ask.nonce.clone();
-        self.change(|held| held.push(ask));
-        nonce
+        if let Err(e) = self.change(|held| held.push(ask)) {
+            self.held.lock().unwrap_or_else(|p| p.into_inner()).retain(|a| a.nonce != nonce);
+            return Err(e);
+        }
+        Ok(nonce)
     }
 
-    pub(crate) fn step(&self, nonce: &str, step: Step) {
+    pub(crate) fn step(&self, nonce: &str, step: Step) -> std::io::Result<()> {
         self.change(|held| {
             if let Some(a) = held.iter_mut().find(|a| a.nonce == nonce) {
-                (a.step, a.left) = (step, false);
+                a.step = step;
             }
-        });
+        })
     }
 
     pub(crate) fn done(&self, nonce: &str) {
-        self.change(|held| held.retain(|a| a.nonce != nonce));
+        let _ = self.change(|held| held.retain(|a| a.nonce != nonce));
     }
 
-    /// The oldest message for the `Asker`: any but the one this daemon's
-    /// desk is placing now.
+    /// The updates this daemon's desk is placing now: not yet the registry's
+    /// to drop, as one may turn out to be the assistant's on another machine.
+    pub(crate) fn being_placed(&self) -> Vec<String> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|a| a.placing()).map(|a| a.update.clone()).collect()
+    }
+
+    /// The oldest message for the `Asker`: none the desk is placing now, nor
+    /// one asked after a message it began to place within `ORDER_WAIT`.
     fn next(&self) -> Option<Ask> {
-        self.held.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|a| a.left || a.step != Step::Placing).cloned()
+        let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        held.iter().take_while(|a| !a.placing() || a.taken.is_some_and(|t| t.elapsed() >= ORDER_WAIT)).find(|a| !a.placing()).cloned()
     }
 }
 
@@ -180,7 +231,7 @@ impl Asker {
             Step::Placing => format!("Gruntas restarted as it took \"{}\". Ask how it is going, and send it again if it isn't there", quote(&a.text)),
             Step::Waiting if !old && a.tries < MOST_TRIES => {
                 let text = self.answer(link, host, a, now);
-                self.asks.step(&a.nonce, Step::Answered { text: text.clone() });
+                let _ = self.asks.step(&a.nonce, Step::Answered { text: text.clone() });
                 text
             }
             Step::Waiting | Step::Running => format!("Gruntas restarted before it answered \"{}\". Ask it again", quote(&a.text)),
@@ -214,15 +265,15 @@ impl Asker {
         if let Err(used) = crate::assistant::chat::left(&self.dir, now, &self.tz) {
             return used.to_string();
         }
-        self.asks.change(|held| held.iter_mut().filter(|x| x.nonce == a.nonce).for_each(|x| x.tries += 1));
+        let _ = self.asks.change(|held| held.iter_mut().filter(|x| x.nonce == a.nonce).for_each(|x| x.tries += 1));
         let ctx = Context::open(&self.dir);
         let request = ctx.request(now, &a.text, a.quoted.as_deref());
         let _ = link.send(&ChatSend::Typing);
         let take = || {
-            crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string())?;
-            // From here it may act: a restart never runs it again.
-            self.asks.step(&a.nonce, Step::Running);
-            Ok(())
+            // From here it may act: a restart never runs it again, so with
+            // that not kept nothing starts, and nothing is counted.
+            self.asks.step(&a.nonce, Step::Running).map_err(|_| UNSAVED.to_string())?;
+            crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string())
         };
         let said = match self.run(link, host, &request, a.message, &take, now) {
             HostAnswer::Reply(r) => r.text,
@@ -263,5 +314,35 @@ impl Asker {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// OC03: a question asked after a message the desk is still placing
+    /// waits for it a little, as that may be a question too, and is asked
+    /// second if it is; it waits no longer than `ORDER_WAIT`.
+    #[test]
+    fn oc03_a_question_waits_a_little_for_the_message_before_it() {
+        let dir = std::env::temp_dir().join(format!("gruntas-oc03-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let asks = Asks::none(&dir);
+        let now = Timestamp::now();
+        let ask = |n: i64| asks.placing(&format!("u{n}"), n, "why?", None, now).unwrap();
+        let (first, second) = (ask(1), ask(2));
+        asks.step(&second, Step::Waiting).unwrap();
+        assert_eq!(asks.next(), None, "the first may be a question too");
+        assert_eq!(asks.being_placed(), ["u1"]);
+        // It is a start that takes its time: no longer waited for.
+        let long_ago = Instant::now().checked_sub(ORDER_WAIT).unwrap();
+        asks.held.lock().unwrap()[0].taken = Some(long_ago);
+        assert_eq!(asks.next().map(|a| a.message), Some(2));
+        // It was a question after all: first.
+        asks.step(&first, Step::Waiting).unwrap();
+        assert_eq!(asks.next().map(|a| a.message), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
