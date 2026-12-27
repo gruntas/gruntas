@@ -16,6 +16,7 @@ use gruntas_harness::engine::{Engine, EngineError, EngineEvent, HistoryItem, Ste
 use gruntas_harness::pi::gate::GateSocket;
 use gruntas_harness::pi::{self, Confine, Launch, Launched, PiConfig, PiEngine, Setup};
 use gruntas_harness::protocol::{BudgetLimits, Item, ModelRef, PermissionMode};
+use gruntas_harness::sync::start_engine::harness_died;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -266,6 +267,10 @@ async fn fake_pi(me: FakePi, args: Vec<String>, env: Vec<(String, String)>, io: 
     while let Ok(Some(line)) = lines.next_line().await {
         let c: Value = serde_json::from_str(&line).unwrap();
         pi.me.seen.lock().unwrap().commands.push(c.clone());
+        // Its process dies on it: its pipes close, nothing more is said.
+        if c["message"].as_str().is_some_and(|m| m.contains("die")) {
+            return;
+        }
         for v in pi.handle(&c) {
             if w.write_all(format!("{v}\n").as_bytes()).await.is_err() {
                 return;
@@ -665,7 +670,9 @@ async fn a_gate_lost_mid_turn_or_between_turns_runs_nothing_more_on_that_pi() {
         drop_gate.notify_one();
     })
     .await;
-    assert_eq!(end.unwrap_err().code, "pi_gate_lost");
+    let code = end.unwrap_err().code;
+    assert_eq!(code, "pi_gate_lost");
+    assert!(harness_died(&code), "OC02: told as a crash");
     // Let go of: the next turn is on a fresh pi.
     run(&e, turn(&w, 2, "again", "m", None, vec![]), nothing).await.0.unwrap();
     assert_eq!(fake.launches().len(), 2);
@@ -679,6 +686,17 @@ async fn a_gate_lost_mid_turn_or_between_turns_runs_nothing_more_on_that_pi() {
     let nonce = |i: usize| var(&launches[i].1, pi_gate::NONCE_ENV).unwrap();
     assert_ne!(nonce(1), nonce(2), "with a fresh nonce");
     assert_eq!(fake.commands()[before..], ["get_state", "prompt"], "proven before its prompt");
+}
+
+/// OC02: a pi that dies mid-turn fails the turn with a code a held
+/// session's end reads as a crash.
+#[tokio::test]
+async fn oc02_a_pi_that_dies_mid_turn_is_a_crash() {
+    let w = World::new("dies");
+    let fake = FakePi::new(GateSays::Proof);
+    let e = engine(&w, &fake, trusted());
+    let code = run(&e, turn(&w, 1, "die on it", "m", None, vec![]), nothing).await.0.unwrap_err().code;
+    assert!(harness_died(&code), "{code}");
 }
 
 /// A stop pi does not settle from is not waited on for ever: the pi is let

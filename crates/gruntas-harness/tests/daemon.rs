@@ -9,6 +9,8 @@
 
 #[path = "common/fake.rs"]
 mod fake;
+#[path = "common/held.rs"]
+mod held;
 #[path = "common/scratch.rs"]
 mod scratch;
 
@@ -1658,4 +1660,123 @@ fn r_aup_8_a_fresh_daemon_takes_a_staged_release_unless_it_has_done_work() {
 fn home_prompt() -> Command {
     let model = ModelRef { instance: "claude".into(), model: "sonnet".into() };
     Command::Prompt { session_id: None, text: "count".into(), images: Vec::new(), model: Some(model), permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: None }
+}
+
+/// OC02: how a turn of a session Gruntas holds ended, told through the
+/// daemon it ran on: the start path over its real engine
+/// (`start_engine::DaemonEngine`) and store (`direction::Ending`).
+mod oc02 {
+    use super::held::{idle, Held, Told};
+    use super::*;
+    use gruntas_client::chat::ChatAct;
+    use gruntas_client::direction::fake::FakeHeld;
+    use gruntas_client::direction::{End, Harness, SessionState};
+    use gruntas_harness::instances::InstanceKind;
+    use gruntas_harness::protocol::{Origin, OriginKind};
+
+    /// An answer to `start`, and `second` played for `go on`: by its words,
+    /// for the held turn has a process of its own.
+    fn claude(second: &str) -> Harnessed {
+        (Harness::Claude, format!("@when start\n{}\n---\n@when go on\n{second}\n", fake::answer("ok")))
+    }
+
+    /// The same of Codex, its second turn completing with `status`, or
+    /// `line` played instead.
+    fn codex(line: Option<&str>, status: &str, error: &str) -> Harnessed {
+        let done = |status: &str, error: &str| format!(r#"{{"method":"turn/completed","params":{{"threadId":"{{{{THREAD}}}}","turn":{{"id":"{{{{TURN}}}}","items":[],"status":"{status}","error":{error}}}}}}}"#);
+        (Harness::Codex, format!("{}\n---\n{}\n", done("completed", "null"), line.map_or_else(|| done(status, error), String::from)))
+    }
+
+    type Harnessed = (Harness, String);
+
+    /// The second turn of a held session, run by a message to it: each end
+    /// told, with why, and the state it is left in. `interrupts`: from where
+    /// it is interrupted once it runs.
+    fn ends(name: &str, harnessed: Harnessed, interrupts: &[Option<Origin>]) -> (Told, SessionState) {
+        ends_then(name, harnessed, interrupts, None)
+    }
+
+    /// `ends`, `then` sent once that turn's end was told, and its end too.
+    fn ends_then(name: &str, (harness, scenario): Harnessed, interrupts: &[Option<Origin>], then: Option<&str>) -> (Told, SessionState) {
+        let mut home = Home::new(&format!("oc02-{name}"), (harness == Harness::Claude).then_some(scenario.as_str()));
+        if harness == Harness::Codex {
+            let dir = home.root.join("codex");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("fake-login"), "chatgpt team@example.com\n").unwrap();
+            let file = home.root.join("codex.scenario.jsonl");
+            std::fs::write(&file, &scenario).unwrap();
+            let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex/fake-codex");
+            let env = [("FAKE_CODEX_SCENARIO".to_string(), file.display().to_string())].into();
+            home.instances.instances.insert("codex".into(), InstanceKind::CodexAppServer { binary: Some(binary.display().to_string()), codex_home: Some(dir.display().to_string()), env, args: Vec::new(), api_key_env: None, effort: None });
+        }
+        let daemon = home.serve(Some(Duration::from_millis(300)));
+        let rt = rt();
+        let mut first = home.prompt("start");
+        if let (Harness::Codex, Command::Prompt { model, .. }) = (harness, &mut first) {
+            *model = Some(ModelRef { instance: "codex".into(), model: "gpt-5.5".into() });
+        }
+        let session = rt.block_on(async {
+            let r = home.client().await.execute(first, mpsc::channel(1024).0).await.unwrap().unwrap();
+            assert_eq!(r.status, TurnStatus::Completed, "{:?}", r.error);
+            r.session_id
+        });
+        let store = Arc::new(FakeHeld::with(vec![idle(&session, harness, &home.repo())]));
+        let held = Held::new(store, home.socket(), log::sessions_dir(&home.env()).unwrap());
+        held.send(&session, "go on");
+        for origin in interrupts {
+            let origin = origin.clone().map(Box::new);
+            rt.block_on(async { home.client().await.execute(Command::Interrupt { session_id: session.clone(), origin }, mpsc::channel(16).0).await.unwrap() });
+        }
+        let mut told = held.told(1);
+        if let Some(text) = then {
+            held.send(&session, text);
+            told = held.told(2);
+        }
+        let state = held.store.get(&session).unwrap().state;
+        drop(rt);
+        daemon.join().unwrap().unwrap();
+        (told, state)
+    }
+
+    #[test]
+    fn oc02_a_held_turn_that_completes_is_done() {
+        assert_eq!(ends("done", claude(&fake::answer("done")), &[]), (vec![(End::Done, None)], SessionState::Idle));
+        assert_eq!(ends("codex-done", codex(None, "completed", "null"), &[]), (vec![(End::Done, None)], SessionState::Idle));
+    }
+
+    #[test]
+    fn oc02_a_held_turn_that_fails_says_why_and_is_not_done() {
+        let error = r#"{"type":"result","subtype":"success","is_error":true,"result":"the model is overloaded","session_id":"{{SESSION}}"}"#;
+        for (name, h) in [("failed", claude(error)), ("codex-failed", codex(None, "failed", r#"{"message":"the model is overloaded"}"#))] {
+            let (told, state) = ends(name, h, &[]);
+            assert!(matches!(&told[..], [(End::Failed, Some(why))] if why.contains("the model is overloaded")), "{name}: {told:?}");
+            assert_eq!(state, SessionState::Idle, "{name}: it takes the next message");
+        }
+        let (told, state) = ends_then("failed-then", claude(error), &[], Some("start over"));
+        assert_eq!((told.iter().map(|t| t.0).collect::<Vec<_>>(), state), (vec![End::Failed, End::Done], SessionState::Idle), "the next message continued it: {told:?}");
+    }
+
+    #[test]
+    fn oc02_a_held_turn_whose_harness_dies_crashed() {
+        for (name, h, who) in [("crashed", claude("@exit 3"), "Claude Code"), ("codex-crashed", codex(Some("@exit 139"), "", ""), "Codex")] {
+            assert_eq!(ends(name, h, &[]), (vec![(End::Crashed, Some(format!("{who} exited before it finished")))], SessionState::Failed), "{name}");
+        }
+    }
+
+    /// Asked for by the person, at a terminal or with the chat's Stop, an
+    /// interrupt is a stop; an agent's, or one the harness made by itself,
+    /// is a failure.
+    #[test]
+    fn oc02_an_interrupt_is_a_stop_only_when_the_person_asked() {
+        let stopped = || (vec![(End::Stopped, None)], SessionState::Idle);
+        let broke = || (vec![(End::Failed, Some("It was interrupted before it finished".to_string()))], SessionState::Idle);
+        let agent = Origin { kind: OriginKind::Agent, session_id: Some("0190f3c2-0000-7000-8000-0000000000aa".into()), via: None, ..ChatAct::origin() };
+        let waits = format!("@await-interrupt\n{}", r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"{{SESSION}}"}"#);
+        assert_eq!(ends("stopped", claude(&waits), &[None]), stopped());
+        assert_eq!(ends("chat-stopped", claude(&waits), &[Some(ChatAct::origin())]), stopped());
+        assert_eq!(ends("agent-stopped", claude(&waits), &[Some(agent)]), broke());
+        let waits = format!("@await-interrupt\n{}", r#"{"method":"turn/completed","params":{"threadId":"{{THREAD}}","turn":{"id":"{{TURN}}","items":[],"status":"interrupted","error":null}}}"#);
+        assert_eq!(ends("codex-stopped", codex(Some(&waits), "", ""), &[None]), stopped());
+        assert_eq!(ends("codex-unasked", codex(None, "interrupted", "null"), &[]), broke());
+    }
 }

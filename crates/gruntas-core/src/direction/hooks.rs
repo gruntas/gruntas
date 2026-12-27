@@ -183,6 +183,19 @@ pub trait HeldSessions: Send + Sync {
     /// put never drops a set `chat_turn` (only the start path's clear does,
     /// `HeldSession::chat_turn`).
     fn put(&self, held: HeldSession);
+    /// `put` of the record as it was before a turn that never ran (its
+    /// message was not delivered): no end of the session, so none is told.
+    fn put_back(&self, held: HeldSession) {
+        self.put(held)
+    }
+    /// `put` of the record as its turn ended by `end`, and `reason` when it
+    /// failed or crashed: what the states alone do not say (a crash is held
+    /// `Failed`; a turn that failed or was interrupted leaves its session
+    /// `Idle`, so it takes the next message).
+    fn put_ended(&self, held: HeldSession, end: End, reason: Option<String>) {
+        let _ = (end, reason);
+        self.put(held)
+    }
     /// Hold `session` no longer. Never at Done (a reply to Done continues
     /// it, D14), nor while it failed or crashed (attach picks it up). Only
     /// once it is stopped (`Ended`) and its outcome reported (U09), or when
@@ -455,7 +468,9 @@ pub enum End {
     /// A turn finished: reported each time one does, the session left
     /// `Idle` and still held (a reply to Done continues it, D14).
     Done,
-    /// It was stopped: by the person, `stop --all`, or an undo (D11, D12).
+    /// It was stopped: by the person, `stop --all`, or an undo (D11, D12);
+    /// or its running turn was interrupted because someone asked, the
+    /// session left `Idle` and still held.
     Stopped,
     /// Its harness said it failed.
     Failed,
@@ -479,6 +494,11 @@ pub struct SessionEnded {
     /// the daemon said. Outcomes says it after "failed" (D14, D18).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// This end's own id, given as the session's record moved: the same end
+    /// reported again carries it, the session's next end another. Never
+    /// shown. None from a side older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 impl SessionEnded {
@@ -579,6 +599,12 @@ impl<T: HeldSessions + ?Sized> HeldSessions for std::sync::Arc<T> {
     }
     fn put(&self, held: HeldSession) {
         (**self).put(held)
+    }
+    fn put_back(&self, held: HeldSession) {
+        (**self).put_back(held)
+    }
+    fn put_ended(&self, held: HeldSession, end: End, reason: Option<String>) {
+        (**self).put_ended(held, end, reason)
     }
     fn remove(&self, session: &str) {
         (**self).remove(session)

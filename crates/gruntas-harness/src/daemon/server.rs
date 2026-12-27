@@ -951,6 +951,8 @@ async fn wind_down(state: &Shared) {
             };
             for (session_id, host) in running {
                 interrupted.insert(session_id.clone());
+                // Not the session's failure: it takes the next message.
+                crate::sync::start_engine::daemon_going(&session_id);
                 tokio::task::spawn_local(async move {
                     let (tx, _rx) = mpsc::channel::<StreamLine>(16);
                     let _ = host.execute(Command::Interrupt { session_id, origin: None }, tx).await;
@@ -1136,6 +1138,12 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             // turn is counted, so it cannot run out in between.
             if matches!(command, Command::Prompt { .. } | Command::Continue { .. }) {
                 state.borrow().wake.notify_one();
+            }
+            // Asked for by the person: a held session's turn it ends was
+            // stopped, not failed. The daemon's own (`wind_down`) is not.
+            // Forgotten if it is refused (`execute`).
+            if let Command::Interrupt { session_id, origin } = &command {
+                crate::sync::start_engine::interrupt_asked(session_id, origin.as_deref());
             }
             let after = state.borrow().generation;
             if let Some(r) = &client_ref {
@@ -2420,7 +2428,37 @@ async fn register(state: &Shared, root: Option<&str>, host: &Rc<Host>, client: u
     }
 }
 
+/// An interrupt told as asked for (`interrupt_asked`), while it runs. One
+/// that is refused, or never runs, ended no turn, and dropping this says so
+/// (`interrupt_refused`): the turn's own failure later is not the person's
+/// stop.
+struct Interrupting(Option<(String, Option<Box<crate::protocol::Origin>>)>);
+
+impl Interrupting {
+    /// `cmd`, when it is one; nothing to forget otherwise.
+    fn of(cmd: &Command) -> Interrupting {
+        Interrupting(match cmd {
+            Command::Interrupt { session_id, origin } => Some((session_id.clone(), origin.clone())),
+            _ => None,
+        })
+    }
+
+    /// It was answered: what it asked for stands when it was `taken`.
+    fn answered(mut self, taken: bool) {
+        self.0.take_if(|_| taken);
+    }
+}
+
+impl Drop for Interrupting {
+    fn drop(&mut self) {
+        if let Some((session, origin)) = &self.0 {
+            crate::sync::start_engine::interrupt_refused(session, origin.as_deref());
+        }
+    }
+}
+
 async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, client_ref: Option<String>) {
+    let interrupting = Interrupting::of(&cmd);
     let Some((cwd, answers)) = state.borrow().clients.get(&client).map(|c| (c.cwd.clone(), c.answers)) else {
         // Gone before it ran: never run, so nothing for its ref to find.
         return state.borrow_mut().settle_ref(client_ref.as_deref(), None);
@@ -2535,6 +2573,7 @@ async fn execute(state: Shared, client: u64, id: u64, cmd: Command, after: u64, 
     while let Ok(line) = rx.try_recv() {
         publish(line);
     }
+    interrupting.answered(r.is_ok());
     let mut s = state.borrow_mut();
     if turn {
         s.working -= 1;
