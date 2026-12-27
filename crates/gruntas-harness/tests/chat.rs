@@ -2805,7 +2805,7 @@ mod oc03 {
     use gruntas_client::direction::fake::{self, FakeHeld};
     use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Outcome, Profile, Route};
     use gruntas_client::direction::routing::Project;
-    use gruntas_client::direction::{Act, Decision, Request, SessionRef, SessionState, StoppedAll};
+    use gruntas_client::direction::{Act, Decision, Fix, Refusal, Request, SessionRef, SessionState, StoppedAll};
     use gruntas_client::host_command::{AssistantReply, HostAnswer};
     use gruntas_client::remote::Remote;
     use gruntas_harness::sync::chat::{Desk, Host, Link, Takes};
@@ -3360,6 +3360,34 @@ mod oc03 {
         }
         assert!(asked(&r), "{:?}", r.bot.said());
         r.login_untouched();
+    }
+
+    /// The other machine does not answer in time, refuses it or asks: "stop
+    /// it" typed after that is said, or in the same look as the start, asks
+    /// which, and never stops the session before it.
+    #[test]
+    fn oc03_a_stop_after_a_start_that_came_to_nothing_elsewhere_asks() {
+        let no_answer = || Decision::Refused(Refusal { code: "no_answer".into(), line: "laptop did not answer in time. It may still start it there".into(), fix: Fix { label: "See what runs on laptop".into(), command: "gruntas status".into() } });
+        for (n, answer, says) in [(0, no_answer(), "It may still start it there"), (1, fake::asked(), "Where?")] {
+            let mut r = Real::sent_away(&format!("away-after-{n}"), answer.clone());
+            r.place.gate.go.store(true, Ordering::SeqCst);
+            r.says(says);
+            r.types("stop it");
+            r.says("Which session?");
+            r.login_untouched();
+
+            let mut r = Real::new(&format!("away-with-{n}"), |_| {}, Some(answer));
+            r.place.gate.go.store(true, Ordering::SeqCst);
+            r.bot.text(8, "make the hero calmer in shop");
+            r.bot.text(9, "stop it");
+            let asked = |r: &Real| r.bot.said().iter().any(|t| t.starts_with("Which session?"));
+            let started = Instant::now();
+            while !asked(&r) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never asked: {:?}", r.bot.said());
+                r.desk.pass(&r.bot, &r.m, now());
+            }
+            r.login_untouched();
+        }
     }
 
     /// A start that takes long is said once to be still starting, by its

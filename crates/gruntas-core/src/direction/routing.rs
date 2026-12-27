@@ -69,9 +69,9 @@
 //! project that held it (unless it is the only one).
 //!
 //! **Requests at once.** A start can take minutes to begin, and what is
-//! typed meanwhile overtakes it. The focus is the latest request's that has
-//! one, in the order they came in (`Router::arrived`), never the last to
-//! end:
+//! typed meanwhile overtakes it. A request's focus is the latest one made by
+//! a request before it, in the order they came in (`Router::arrived`), never
+//! the last to end:
 //!
 //! - A start is the focus from when it is held, under the id it is held as
 //!   ([`Routing::accepted`]), and under its harness's id once it has one
@@ -79,8 +79,9 @@
 //! - Before that (being routed, or sent to another machine) it has no
 //!   record to name. A request that relies on the focus, or whose words name
 //!   that start, waits for it, [`HOLD`] at most, then asks which is meant.
-//! - A start that comes to nothing leaves a request that waited for it no
-//!   focus: it asks, and never acts on the work before it.
+//! - New work that ends with no session (refused, not answered in time, or
+//!   asked about) leaves no focus to what comes after it: that asks, and
+//!   never acts on the work before it. It may still start elsewhere.
 //!
 //! **Naming (D7).** A session is named by whole words: every content word
 //! (`words::content_words`, stop words and session words gone) must be a
@@ -198,16 +199,14 @@ pub struct Routing {
 /// What this machine's own requests did and are doing.
 #[derive(Default)]
 struct Moves {
-    /// The focus, per entrance and origin.
-    focus: HashMap<String, Focus>,
+    /// The focuses, per entrance and origin, by the places of the requests
+    /// that made them: a request reads the latest before its own.
+    focus: HashMap<String, BTreeMap<u64, Focus>>,
     /// The last place given (`Request::turn`).
     last: u64,
     /// The requests that came in and have not settled, by their places: not
     /// routed yet, or a start with no record yet.
     open: BTreeMap<u64, Open>,
-    /// Per entrance and origin, the latest start that came to nothing
-    /// before it was held, and the last request that had come in by then.
-    fell: HashMap<String, (u64, u64)>,
     /// The id a start was held as, to its harness's.
     began: HashMap<String, String>,
     /// Starts another machine answered, until it announces them.
@@ -216,11 +215,11 @@ struct Moves {
     changes: u64,
 }
 
-/// A focus: the session, when, and the request that made it so.
+/// A focus: the session, or none after new work that ended with none; and
+/// when.
 struct Focus {
-    session: String,
+    session: Option<String>,
     at: i64,
-    turn: u64,
 }
 
 #[derive(Clone)]
@@ -235,26 +234,25 @@ struct Open {
 }
 
 impl Moves {
-    /// `session` the focus of `req`'s entrance and origin at `now`, unless
-    /// a later request has one there.
-    fn claim(&mut self, req: &Request, session: &str, now: i64) {
+    /// `session` the focus of `req`'s entrance and origin at `now`, for what
+    /// came in after it; `None` leaves that no focus.
+    fn claim(&mut self, req: &Request, session: Option<&str>, now: i64) {
         let turn = req.turn.unwrap_or_else(|| {
             self.last += 1;
             self.last
         });
-        self.focus.retain(|_, f| now - f.at <= FOCUS_MS);
-        let key = focus_key(req);
-        if self.focus.get(&key).is_none_or(|f| f.turn <= turn) {
-            let session = session.to_string();
-            self.focus.insert(
-                key,
-                Focus {
-                    session,
-                    at: now,
-                    turn,
-                },
-            );
-        }
+        // From the oldest only: none is read again for a later one gone.
+        self.focus.retain(|_, all| {
+            while let Some(f) = all.first_entry()
+                && now - f.get().at > FOCUS_MS
+            {
+                f.remove();
+            }
+            !all.is_empty()
+        });
+        let session = session.map(str::to_string);
+        let all = self.focus.entry(focus_key(req)).or_default();
+        all.insert(turn, Focus { session, at: now });
     }
 
     fn close(&mut self, req: &Request) -> Option<Open> {
@@ -306,7 +304,7 @@ impl Routing {
         }
         self.change(|m, now| {
             m.close(request);
-            m.claim(request, session, now);
+            m.claim(request, Some(session), now);
         });
     }
 
@@ -314,8 +312,10 @@ impl Routing {
     /// and so is a focus on it. Said before its record is renamed.
     pub fn began(&self, held_as: &str, session: &str) {
         self.change(|m, _| {
-            for f in m.focus.values_mut().filter(|f| f.session == held_as) {
-                f.session = session.to_string();
+            for f in m.focus.values_mut().flat_map(BTreeMap::values_mut) {
+                if f.session.as_deref() == Some(held_as) {
+                    f.session = Some(session.to_string());
+                }
             }
             m.began.insert(held_as.to_string(), session.to_string());
         });
@@ -386,18 +386,12 @@ impl Routing {
             return b;
         }
         let (key, turn) = (focus_key(req), req.turn.unwrap_or(u64::MAX));
-        let focus = m.focus.get(&key);
-        let since = focus.map_or(0, |f| f.turn);
+        let focus = m.focus.get(&key).and_then(|f| f.range(..turn).next_back());
+        let since = focus.map_or(0, |(at, _)| *at);
         let now = (self.now)();
         b.focus = focus
-            .filter(|f| now - f.at <= FOCUS_MS)
-            .map(|f| f.session.clone());
-        if m.fell
-            .get(&key)
-            .is_some_and(|(start, by)| (since..turn).contains(start) && turn <= *by)
-        {
-            b.focus = None;
-        }
+            .filter(|(_, f)| now - f.at <= FOCUS_MS)
+            .and_then(|(_, f)| f.session.clone());
         for (at, o) in m.open.range(..turn) {
             let mine = o.key == key;
             b.unsettled |= mine && *at > since;
@@ -1035,7 +1029,12 @@ impl Router for Routing {
             }
             Routed::Route(Route::Continue { session, .. }) => {
                 m.close(request);
-                m.claim(request, session, now);
+                m.claim(request, Some(session), now);
+            }
+            // New work, asked about: where, or whether it is new.
+            Routed::Ask(a) if a.kind != AskKind::Session => {
+                m.close(request);
+                m.claim(request, None, now);
             }
             _ => drop(m.close(request)),
         });
@@ -1058,13 +1057,11 @@ impl Router for Routing {
                     } else if start {
                         m.away.push(away(s, now));
                     }
-                    m.claim(request, &s.session, now);
+                    m.claim(request, Some(&s.session), now);
                 }
-                Decision::Refused(_) if start => {
-                    let by = m.last;
-                    m.fell
-                        .extend(request.turn.map(|t| (focus_key(request), (t, by))));
-                }
+                // No session, whatever it says: refused, no answer in
+                // time (it may still start there), or a question.
+                _ if start => m.claim(request, None, now),
                 _ => {}
             }
         });
