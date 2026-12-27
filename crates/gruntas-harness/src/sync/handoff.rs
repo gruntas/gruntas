@@ -173,16 +173,20 @@ pub fn last_instance(events: &[Value]) -> Option<String> {
 
 /// The untracked files under `top` (`--exclude-standard`, links left out)
 /// changed at or after `since_ms`, read whole, those in a fenced directory
-/// left out when `fence`; `over(rel)` is the error when they come to more
+/// left out when `fence`, and those `only` does not name when it is given;
+/// `over(rel)` is the error when they come to more
 /// than `limit` bytes together, found from the sizes before any file past
 /// the limit is read.
-fn collect_untracked(top: &Path, since_ms: i64, limit: u64, fence: bool, over: impl Fn(&str) -> String) -> Result<Vec<Untracked>, String> {
+fn collect_untracked(top: &Path, since_ms: i64, limit: u64, fence: bool, only: Option<&[String]>, over: impl Fn(&str) -> String) -> Result<Vec<Untracked>, String> {
     let listed = git_out(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut untracked = Vec::new();
     let mut total = 0u64;
     for rel in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let rel = String::from_utf8(rel.to_vec()).map_err(|_| "an untracked file's name is not UTF-8, so it cannot move".to_string())?;
         if fence && crate::permissions::scope::fenced_dir(Path::new(&rel)).is_some() {
+            continue;
+        }
+        if only.is_some_and(|o| !o.contains(&rel)) {
             continue;
         }
         let path = top.join(&rel);
@@ -244,7 +248,7 @@ pub fn pack(cwd: &Path, session: &str, since_ms: i64, transcript: Option<(&str, 
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let diff = git_out(&top, &["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"])?;
-    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, |rel| format!("the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
+    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, None, |rel| format!("the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
     let transcript = match transcript {
         Some((backend, id, path)) if crate::handoff::valid_session_id(id) && path.file_name().and_then(|n| n.to_str()) == Some(&format!("{id}.jsonl")) && path.symlink_metadata().is_ok_and(|m| m.is_file()) => {
             Some(Transcript { backend: backend.to_string(), vendor_session_id: id.to_string(), bytes: std::fs::read(path).map_err(|e| format!("read the transcript {}: {e}", path.display()))? })
@@ -280,6 +284,14 @@ pub fn pack_job(cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, Strin
 /// only a clone gruntas made for the task, which runs nothing unless its
 /// code-running files are those the supervisor trusted (FL21).
 pub fn pack_job_for(cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
+    pack_own_job(cwd, session, prompt, direct, None)
+}
+
+/// `pack_job_for`, carrying of the uncommitted changes only those to the
+/// files `only` names, from the repository's top (OC07, `crate::own`): the
+/// asking session's own, in a checkout other sessions change too. None:
+/// every one.
+pub fn pack_own_job(cwd: &Path, session: &str, prompt: &str, direct: bool, only: Option<&[String]>) -> Result<Bundle, String> {
     let top = PathBuf::from(git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| format!("{} is not in a git repository, so its work cannot move ({e})", cwd.display()))?);
     let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "the repository has no commit yet to move from".to_string())?;
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -296,19 +308,19 @@ pub fn pack_job_for(cwd: &Path, session: &str, prompt: &str, direct: bool) -> Re
         let Ok(name) = std::str::from_utf8(name) else {
             return Err(format!("a changed file's name is not UTF-8, so it cannot move. {JOB_FENCED}"));
         };
-        if crate::permissions::scope::fenced_dir(Path::new(name)).is_some() {
+        if crate::permissions::scope::fenced_dir(Path::new(name)).is_some() || only.is_some_and(|o| !o.iter().any(|p| p == name)) {
             fenced.push(format!(":(exclude,literal){name}"));
         }
     }
     // One argument each: past what a command line takes, the job is not made.
     if fenced.len() > 1000 {
-        return Err(JOB_FENCED.to_string());
+        return Err(if only.is_some() { "More than 1000 files in this checkout have uncommitted changes that are not this session's own, so the task's snapshot was not made. Work in a checkout of your own (gruntas worktrees add), or commit them.".to_string() } else { JOB_FENCED.to_string() });
     }
     let mut args = vec!["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "HEAD", "--"];
     args.extend(fenced.iter().map(String::as_str));
     let diff = git_out(&top, &args)?;
     let mut left = MAX_JOB.checked_sub((diff.len() + prompt.len()) as u64).ok_or_else(|| JOB_TOO_BIG.to_string())?;
-    let untracked = collect_untracked(&top, 0, left, true, |_| JOB_TOO_BIG.to_string())?;
+    let untracked = collect_untracked(&top, 0, left, true, only, |_| JOB_TOO_BIG.to_string())?;
     left = left.saturating_sub(untracked.iter().map(|f| f.bytes.len() as u64).sum::<u64>());
     // Commits no remote has: none when every one is on a remote, which `git
     // bundle` would refuse to make an empty bundle of.
@@ -1410,6 +1422,38 @@ mod tests {
         assert!(apply_job(&rename, &b, &root.join("worktrees")).is_err(), "a rename out of a fenced directory");
         let tab = Bundle { diff: b"diff --git a/.claude/a\tb b/.claude/a\tb\nnew file mode 100644\n--- /dev/null\n+++ b/.claude/a\tb\n@@ -0,0 +1 @@\n+x\n".to_vec(), ..planted };
         assert!(apply_job(&tab, &b, &root.join("worktrees")).is_err(), "a tab in a fenced name");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// OC07: a job made from a checkout two sessions work in carries the
+    /// files named as the asker's own, changed, new and deleted, and nothing
+    /// of the rest; with none its own, nothing uncommitted.
+    #[test]
+    fn oc07_a_job_carries_only_the_asking_sessions_changes() {
+        let root = scratch("job-own");
+        let a = origin_and_clone(&root, "a");
+        for f in ["mine.rs", "theirs.rs", "gone.rs"] {
+            std::fs::write(a.join(f), "base\n").unwrap();
+        }
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "more"]);
+        git(&a, &["push", "-q", "origin", "HEAD"]);
+        std::fs::write(a.join("mine.rs"), "mine\n").unwrap();
+        std::fs::write(a.join("theirs.rs"), "theirs\n").unwrap();
+        // Staged by the other session: no more this one's for it.
+        git(&a, &["add", "theirs.rs"]);
+        std::fs::remove_file(a.join("gone.rs")).unwrap();
+        std::fs::write(a.join("my-new.rs"), "new\n").unwrap();
+        std::fs::write(a.join("their-new.rs"), "new\n").unwrap();
+        let only = ["mine.rs", "gone.rs", "my-new.rs"].map(String::from);
+        let job = pack_own_job(&a, "0190f3c2-0000-7000-8000-000000000001", "go", false, Some(&only)).unwrap();
+        let b = origin_and_clone(&root, "b");
+        let at = apply_job(&job, &b, &root.join("worktrees")).unwrap().applied.worktree.path;
+        let read = |f: &str| std::fs::read_to_string(at.join(f)).ok();
+        assert_eq!((read("mine.rs").as_deref(), read("my-new.rs").as_deref(), read("gone.rs")), (Some("mine\n"), Some("new\n"), None));
+        assert_eq!((read("theirs.rs").as_deref(), read("their-new.rs")), (Some("base\n"), None), "nothing of the other session's");
+        let none = pack_own_job(&a, "s", "go", false, Some(&[])).unwrap();
+        assert!(none.diff.is_empty() && none.untracked.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

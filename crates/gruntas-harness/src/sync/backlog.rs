@@ -255,7 +255,7 @@ pub(crate) mod tests {
     use gruntas_client::store::backlog::Priority;
 
     pub fn task(id: &str, priority: Priority, queued_at_ms: i64) -> BacklogTask {
-        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), priority, queued_at_ms, queued_by: "aa".repeat(16), job: "am9i".into(), state: TaskState::Waiting }
+        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), commands: false, priority, queued_at_ms, queued_by: "aa".repeat(16), asked_by: None, job: "am9i".into(), state: TaskState::Waiting }
     }
 
     /// FL19: a task queued on one machine is in the backlog another reads;

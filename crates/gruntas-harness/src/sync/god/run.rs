@@ -73,8 +73,10 @@ pub(crate) fn deliver(c: &Config, session: &str, s: &Steer) -> HostAnswer {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return HostAnswer::refused("host_failed", "this machine has no async runtime for the steer. Try again");
     };
+    // A task's session runs in a process of its own (OC07), which is asked.
+    let socket = crate::detached::socket_of(c.gruntas_home.as_deref(), session).unwrap_or_else(|| c.socket.clone());
     rt.block_on(async {
-        match tokio::time::timeout(WAIT, deliver_on(&c.socket, &c.version, session, s)).await {
+        match tokio::time::timeout(WAIT, deliver_on(&socket, &c.version, session, s)).await {
             Ok(answer) => answer,
             Err(_) => HostAnswer::refused("host_failed", format!("session {session} was not steered within {} s; it may yet take the message", WAIT.as_secs())),
         }

@@ -66,6 +66,7 @@ fn task(clone_url: Option<String>, history: Option<HistoryOffer>, origin: &str) 
         not_after_ms: i64::MAX,
         clone_url,
         history,
+        commands: false,
     }
 }
 

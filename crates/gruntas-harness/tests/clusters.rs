@@ -1236,7 +1236,7 @@ mod cl04 {
         assert_eq!(machines.iter().map(|m| (m.announcement.name.as_str(), m.teammate.as_ref().map(|t| t.user.as_str()))).collect::<Vec<_>>(), vec![("desk", Some(w.maya.user.as_str()))]);
         let model = ModelRef { instance: "anthropic".into(), model: MODEL.into() };
         let pin = HostPin::parse("cluster:default").unwrap();
-        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, exact: false, host: Some(&pin), needs: &[], task_memory: None };
+        let ask = Ask { origin: "github.com/acme/app", clone_url: "https://github.com/acme/app.git", model: &model, exact: false, host: Some(&pin), needs: &[], task_memory: None, commands: false };
         let choice = choose_with(&machines, &ask, &t).unwrap();
         let Some(Pick::There(i)) = choice.picks.first() else { panic!("{choice:?}") };
         assert_eq!(machines[*i].announcement.name, "desk");
@@ -1244,14 +1244,14 @@ mod cl04 {
         // Sent over the link while the desk answers it, as its presence
         // refresh is delivered it.
         let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
-        let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT, clone_url: None, history: None };
+        let task = RunTask { origin: "github.com/acme/app".into(), model: model.clone(), job, budget: Default::default(), requested_by: d.d.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: WAIT, clone_url: None, history: None, commands: false };
         // It hosts the task (CL04b), so unpinned placement sends to it too.
         assert!(f.sends_to_teammates());
         // A device list the pinned people list does not root is never
         // sealed to: a registry swapping the desk's key gets nothing.
         let mut forged = machines[*i].clone();
         forged.teammate.as_mut().unwrap().root = [7; 32];
-        let refused = f.send_teammate_run(&forged, &RunTask { origin: String::new(), model: model.clone(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), requested_by: String::new(), sending_session: None, permission_mode: None, not_after_ms: WAIT, clone_url: None, history: None }, Duration::from_secs(1)).unwrap_err();
+        let refused = f.send_teammate_run(&forged, &RunTask { origin: String::new(), model: model.clone(), job: JobRef { session: "s".into(), transport: "t".into(), key: "00".repeat(32) }, budget: Default::default(), requested_by: String::new(), sending_session: None, permission_mode: None, not_after_ms: WAIT, clone_url: None, history: None, commands: false }, Duration::from_secs(1)).unwrap_err();
         assert!(refused.contains("as the people list has it"), "{refused}");
         let answer = std::thread::scope(|s| {
             let sent = s.spawn(|| f.send_teammate_run(&machines[*i], &task, Duration::from_secs(20)));
@@ -1327,7 +1327,7 @@ mod cl05 {
 
     fn pick(c: &[Candidate], host: Option<&HostPin>, t: &Team) -> Result<Choice, String> {
         let m = model();
-        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host, needs: &[], task_memory: None }, t)
+        choose_with(c, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host, needs: &[], task_memory: None, commands: false }, t)
     }
 
     fn first(c: &[Candidate], choice: &Choice) -> String {
@@ -1483,7 +1483,7 @@ mod cl05 {
         let mut old = base();
         old.announcement.teammates = None;
         let m = model();
-        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: None, needs: &[], task_memory: None };
+        let ask = Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: None, needs: &[], task_memory: None, commands: false };
         assert_eq!(teammate_ruled_out(&old, &ask, &t, false).as_deref(), Some("rig runs a gruntas older than clusters. Maya can update it with gruntas upgrade"));
         assert_eq!(pick(&[busy_here(), old], None, &t).unwrap().picks, vec![Pick::Here]);
         assert_eq!(lines::no_account("rig", "Maya", "default", Some("claude-sonnet-5-5")), "rig has no account teammates can use for claude-sonnet-5-5. Maya can add one with gruntas cluster join default --account <api-key account>");
@@ -1861,7 +1861,7 @@ mod cl07 {
 
     fn task(by: &Device, now: &Now) -> RunTask {
         let job = JobRef { session: "s".into(), transport: "job-1".into(), key: "00".repeat(32) };
-        RunTask { origin: ORIGIN.into(), model: model(), job, budget: Default::default(), requested_by: by.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: (now.now as i64 + 300) * 1000, clone_url: None, history: None }
+        RunTask { origin: ORIGIN.into(), model: model(), job, budget: Default::default(), requested_by: by.device.id().to_string(), sending_session: None, permission_mode: None, not_after_ms: (now.now as i64 + 300) * 1000, clone_url: None, history: None, commands: false }
     }
 
     fn code(a: &HostAnswer) -> &str {
@@ -1949,11 +1949,11 @@ mod cl07 {
                 t.workspace = Some(self.ws.clone());
                 all.extend(theirs);
                 let m = model();
-                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: pin, needs: &[], task_memory: None }, &t);
+                let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: pin, needs: &[], task_memory: None, commands: false }, &t);
                 return (f, all, choice);
             }
             let m = model();
-            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: pin, needs: &[], task_memory: None }, &Default::default());
+            let choice = choose_with(&all, &Ask { origin: ORIGIN, clone_url: URL, model: &m, exact: false, host: pin, needs: &[], task_memory: None, commands: false }, &Default::default());
             (f, all, choice)
         }
 
@@ -2624,7 +2624,7 @@ mod cl07 {
             upgrade: None,
             awake: false,
             wire: None,
-            questions: None,
+            questions: None, tasks: None, memory: Box::new(gruntas_harness::builds::Memory::default),
         };
         let policy = || auto::policy(&|_| String::new(), None).map(|p| auto::Policy { accepting: true, ..p });
         let supervisor = auto::Supervisor::spawn(auto::Config { socket, sessions: w.sessions.clone(), version: "test".into(), gruntas_home: Some(desk.home.clone()), build, policy: Box::new(policy), ready: Box::new(|| Ok(())), bridged, paid_pause: auto::PAID_PAUSE, parked_recheck: auto::PARKED_RECHECK, lease_held_wait: Duration::from_secs(1), announce: Some(options) }, turns_rx);
@@ -2632,7 +2632,7 @@ mod cl07 {
         let mut denied = 0;
         for asked in [None, Some(PermissionMode::AcceptEdits), Some(PermissionMode::Unhinged)] {
             let store = f.open_store(None).unwrap();
-            let bundle = f.pack_job(&mine, &store.session, "write the file", false).unwrap();
+            let bundle = f.pack_job(&mine, &store.session, "write the file", false, None).unwrap();
             let job = f.put_job(&store, &bundle).unwrap();
             let sent = RunTask { job, permission_mode: asked, ..task(&w.dana.devices[0], &desk_now(now)) };
             let answer = f.send_teammate_run(&seen, &sent, Duration::from_secs(60)).unwrap();

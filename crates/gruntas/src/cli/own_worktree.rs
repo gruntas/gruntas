@@ -55,6 +55,11 @@ use std::sync::{Arc, OnceLock};
 /// What `--worktree` outside a git repository is refused with.
 pub(super) const NEEDS_A_REPOSITORY: &str = "--worktree makes a git worktree of the repository you are in, and this directory is in none. Run gruntas from inside a repository, or drop --worktree";
 
+/// The uncommitted changes the worktree of this process's one session
+/// starts with, when they are not all of the checkout's: set by a delegated
+/// task's own process, to its asker's (OC07, `gruntas_harness::own`).
+pub(super) static ONLY: OnceLock<Vec<String>> = OnceLock::new();
+
 /// Where gruntas's worktrees are.
 fn root(ctx: &Ctx) -> Result<PathBuf, Error> {
     gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under. Set HOME or XDG_DATA_HOME"))
@@ -124,7 +129,10 @@ pub(super) fn make(ctx: &Ctx, root: &Path, cwd: &Path, permissions: &permissions
     let readying = worktree::Readying { policy: &policy, config: &registry.worktrees, builds: Some(&registry.builds), cancel: None, runtime, made: None };
     let made = match from {
         Some(commit) => worktree::open_at(cwd, root, owner, commit, &readying),
-        None => worktree::open(cwd, root, owner, &readying),
+        None => match ONLY.get() {
+            Some(only) => worktree::open_own(cwd, root, owner, only, &readying),
+            None => worktree::open(cwd, root, owner, &readying),
+        },
     };
     made.map_err(|e| match e {
         worktree::Error::NotARepository => fail("not_a_repository", NEEDS_A_REPOSITORY),

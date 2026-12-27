@@ -365,6 +365,11 @@ impl Approvals {
     }
 }
 
+/// What the refusal of a call nobody is here to approve says after what it
+/// refused: how a delegated task's log is read for what it was refused
+/// (OC07).
+pub const NOBODY_ASKED: &str = ", and nobody is here to give it";
+
 /// What the model reads when it asks a question nobody is here to answer.
 pub const NOBODY_TO_ASK: &str = "nobody is here to answer: this session cannot ask. Decide, say what you assumed, and carry on.";
 
@@ -722,7 +727,7 @@ impl Gate {
         // A session tool is asked about only by an ask rule, which no allow
         // rule and no mode but unhinged gets past.
         if call.access == Access::Session {
-            return format!("{what} needs approval ({reason}), and nobody is here to give it: this session cannot ask. Run it where someone can answer (bare gruntas), remove what asks, or rerun with --permission-mode unhinged.");
+            return format!("{what} needs approval ({reason}){NOBODY_ASKED}: this session cannot ask. Run it where someone can answer (bare gruntas), remove what asks, or rerun with --permission-mode unhinged.");
         }
         // What bypassPermissions would still ask about — an ask rule, a line
         // a deny rule could not see into — only unhinged runs.
@@ -741,7 +746,7 @@ impl Gate {
             Some(r) => format!(" ({} allows it with {}, but a repository's own allow rules apply only once it is trusted. Run gruntas trust in that repository, or pass --trust.)", r.source, r.text),
             None => String::new(),
         };
-        format!("{what} needs approval ({reason}), and nobody is here to give it: this session cannot ask. It is allowed by {rule}rerunning with --permission-mode {mode}.{hint}")
+        format!("{what} needs approval ({reason}){NOBODY_ASKED}: this session cannot ask. It is allowed by {rule}rerunning with --permission-mode {mode}.{hint}")
     }
 }
 

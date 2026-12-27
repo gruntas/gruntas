@@ -1,0 +1,10 @@
+- **`gruntas server commands on` lets tasks from your own machines run
+  commands on a machine with nobody asked.** It is off until you turn it on
+  at a terminal of that machine, which tells you the risk first: any agent
+  session on any of your machines can then run any command there, as you.
+  That machine's deny rules still hold, and teammates' tasks and phones are
+  not let by it. Until then a task that will run commands is refused before
+  it starts, naming that command, where it used to start and have every
+  command refused. `gruntas_delegate` takes a task to run commands unless
+  told `commands: false`, and `gruntas -p --on` unless given
+  `--permission-mode acceptEdits`, `plan` or `default`.

@@ -369,10 +369,11 @@ fn origin_of(dir: &Path) -> String {
 /// `command` run here (`Fleet::run_exec_local`) as on another machine: the
 /// job packed from `cwd`'s state and applied in a fresh worktree of its
 /// repository under `worktrees`, the command run there, its artifacts copied
-/// into `cwd`'s working tree, and the worktree removed.
-pub fn local(cwd: &Path, command: &str, globs: &[String], worktrees: &Path, builds: Option<&crate::builds::Builds>, home: Option<&Path>) -> Result<Local, String> {
+/// into `cwd`'s working tree, and the worktree removed. `only`: the
+/// uncommitted changes it runs on (`handoff::pack_own_job`).
+pub fn local(cwd: &Path, command: &str, globs: &[String], worktrees: &Path, builds: Option<&crate::builds::Builds>, home: Option<&Path>, only: Option<&[String]>) -> Result<Local, String> {
     let id = gruntas_store::new_id();
-    let job = handoff::pack_job(cwd, &id, command)?;
+    let job = handoff::pack_own_job(cwd, &id, command, false, only)?;
     let out = gruntas_api::git::query(cwd).and_then(|mut c| c.args(["rev-parse", "--show-toplevel"]).output()).map_err(|e| format!("git rev-parse: {e}"))?;
     let top = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     let handoff::JobApplied { applied: handoff::Applied { worktree, held, cwd: dir }, .. } = handoff::apply_job(&job, &top, worktrees)?;

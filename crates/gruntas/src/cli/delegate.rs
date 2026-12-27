@@ -2,13 +2,16 @@
 //! the `Placer` its tasks are placed by (`synced::source`), and
 //! `gruntas machines --json` read back. A
 //! task that stays on this machine runs as `gruntas -p --worktree` does, in a
-//! worktree of its own, and lands as a remote one does.
+//! worktree and a process of its own (OC07), and lands as a remote one does.
 
-use super::{Io, VERSION};
+use super::{Ctx, Io, VERSION};
+use gruntas_api::Error;
+use gruntas_harness::detached::{self, How, Kind, Local, Record, Work};
 use gruntas_harness::instances::{default_model_of, Asked, Registry};
-use gruntas_harness::protocol::{ModelRef, RunResult, TurnStatus};
+use gruntas_harness::own::{Asker, Own};
+use gruntas_harness::protocol::{ModelRef, PermissionMode, RunResult, TurnStatus};
 use gruntas_harness::sync::fleet::{Resolver, RunLocal};
-use gruntas_harness::sync::placement::{LocalRun, Placer, PlacerSource};
+use gruntas_harness::sync::placement::{LocalRun, NotRun, Placer, PlacerSource};
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 
@@ -142,43 +145,315 @@ fn named(registry: &Registry, name: &str) -> Result<ModelRef, String> {
 }
 
 /// How a task that stays on this machine runs: one `gruntas -p --worktree`
-/// turn on the model, in the server's directory. Its changes are in the
-/// worktree it keeps; a task that changed nothing keeps none. It is trusted
-/// as a person's own run in the repository is, never more.
+/// turn on the model, in the caller's directory, in a process of its own
+/// (OC07, `gruntas_harness::detached`), which this one only waits for: the
+/// session that asked may end, and the server with it, and the task runs on.
+/// Its changes are in the worktree it keeps; a task that changed nothing
+/// keeps none. It is trusted as a person's own run in the repository is,
+/// never more.
+///
+/// A process that is a task's own already (a backlog task's runner) runs it
+/// itself.
 pub fn run_local() -> RunLocal {
-    Box::new(|spec, model| {
-        let mut args: Vec<String> = ["-p", "--worktree", "--output-format", "json", "--model"].map(String::from).into();
-        args.push(model.to_string());
-        if let Some(mode) = spec.permission_mode {
-            args.extend(["--permission-mode".to_string(), mode.name().to_string()]);
+    Box::new(|spec, model, w| {
+        let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: spec.permission_mode.or_else(|| lets_commands(spec.commands)), budget: spec.budget, cwd: spec.cwd.clone(), only: spec.only.clone() };
+        if OWN_PROCESS.load(std::sync::atomic::Ordering::SeqCst) {
+            let _room = admitted(&l.cwd, w.waiting);
+            return Ok(landed(turn(&l)?)?);
         }
-        if let Some(usd) = spec.budget.max_usd {
-            args.extend(["--max-usd".to_string(), usd.to_string()]);
-        }
-        if let Some(tokens) = spec.budget.max_tokens {
-            args.extend(["--max-tokens".to_string(), tokens.to_string()]);
-        }
-        // After `--`, so a task that starts with a dash is still the prompt.
-        args.push("--".into());
-        args.push(spec.prompt.clone());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (code, out, err) = run(&args);
-        let result: Option<RunResult> = out.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok());
-        let Some(result) = result.filter(|r| code == 0 && r.status == TurnStatus::Completed) else {
-            // Its stderr, which says what stopped it and, when it left edits
-            // behind, the worktree they are kept in.
-            let said: String = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").chars().take(600).collect();
-            return Err(if said.is_empty() { first_line(&out).unwrap_or_else(|| format!("gruntas {VERSION} stopped with code {code}")) } else { said });
-        };
-        let worktree = match &result.worktree {
-            None => None,
-            Some(kept) => {
-                let env = |k: &str| std::env::var(k).unwrap_or_default();
-                let root = gruntas_api::home::worktrees_root(&env).ok_or("gruntas found no home directory to find its worktrees under")?;
-                let found = gruntas_harness::worktree::manage::find(&root, &kept.path).map_err(|e| format!("the child's worktree {} could not be found: {e:?}", kept.path))?;
-                Some(found.worktree().ok_or_else(|| format!("the child's worktree {} has no known base", kept.path))?)
+        let home = gruntas_api::home::get().map_err(|e| e.fix())?;
+        let rec = Record { asked_by: spec.asked_by.clone(), ..Record::new(w.id, Kind::Local, &spec.description) };
+        let (dir, _) = detached::create(&home, &rec, Some(&Work::Local(l)))?;
+        detached::Starter::new(gruntas_exe()?, home).start(&dir, &["host", "task", w.id], &spec.cwd)?;
+        let mut said = None;
+        loop {
+            if (w.cancelled)() {
+                detached::stop(&dir);
+                return Err("the task was interrupted".to_string().into());
             }
-        };
-        Ok(LocalRun { summary: result.result, usage: result.usage, worktree, denied: Vec::new(), peak_memory_bytes: result.peak_memory_bytes })
+            // Read before its result: one that ended kept that first.
+            let now = detached::read(&dir);
+            if let Some(r) = detached::result::<Kept>(&dir) {
+                return Ok(landed(r)?);
+            }
+            let Some(now) = now else { return Err(NotRun::Lost) };
+            match &now.ended {
+                Some(e) if e.how == How::Over => return Err(format!("its process ended and kept no result: its output is in {}", dir.join("log").display()).into()),
+                Some(_) => return Err(NotRun::Lost),
+                None if detached::gone(&dir, &now, jiff::Timestamp::now().as_millisecond()) => return Err(NotRun::Lost),
+                None => {}
+            }
+            if now.waiting != said {
+                said = now.waiting.clone();
+                (w.waiting)(now.waiting);
+            }
+            std::thread::sleep(LOOK_EVERY);
+        }
     })
+}
+
+/// How often a task's own process is looked at by the one waiting for it.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// This process is one task's own (OC07): what it is asked to run, it runs
+/// itself.
+pub(super) static OWN_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The mode a task that will run commands runs in here, when the person let
+/// tasks run them (`gruntas server commands on`): the same one they run in
+/// when another machine sends them. None: this machine's own.
+fn lets_commands(commands: bool) -> Option<PermissionMode> {
+    (commands && commands_let()).then_some(PermissionMode::BypassPermissions)
+}
+
+/// Whether the person let tasks run commands on this machine
+/// (`sync.commands`, OC07): not when the setting does not read.
+fn commands_let() -> bool {
+    let config = super::prompt::config_json().ok();
+    gruntas_harness::sync::auto::policy(&gruntas_api::home::process_env, config.as_ref()).is_ok_and(|p| p.commands)
+}
+
+/// Whether a task here can run any command at all (OC07): in this
+/// directory's own mode, by a rule that allows some, or because the person
+/// let tasks run them. A child with none of these is refused every command
+/// it tries, so it is not started.
+pub(super) fn runs_commands(ctx: &mut Ctx) -> bool {
+    use gruntas_harness::permissions::settings;
+    if commands_let() {
+        return true;
+    }
+    let (Ok(config), Ok(cwd), Ok(gruntas)) = (super::prompt::config_json(), std::env::current_dir(), super::providers::gruntas_dir()) else { return true };
+    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+    let store = gruntas_harness::trust::Store::new(Some(gruntas.join(gruntas_harness::trust::FILE)), home);
+    let permissions = super::prompt::permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
+    // Settings that do not load are the child's to say.
+    settings::load(&permissions, &cwd).map_or(true, |l| l.default_mode.is_some_and(PermissionMode::asks_nothing) || l.rules.iter().any(|(k, r)| *k == gruntas_harness::permissions::rules::Kind::Allow && r.tool == "Bash"))
+}
+
+/// What a task's own process keeps of the turn it ran, for whoever asked
+/// for the task (`detached::keep_result`).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Kept {
+    /// Why it did not run to its end; the rest is then empty.
+    pub failed: Option<String>,
+    pub summary: String,
+    pub usage: gruntas_harness::protocol::Usage,
+    /// The worktree its changes are in.
+    pub worktree: Option<String>,
+    pub denied: Vec<String>,
+    pub peak_memory_bytes: Option<u64>,
+}
+
+/// `gruntas host task`'s work for a task of this machine's own: it waits
+/// for the memory the task needs, runs its turn, and keeps what it came to.
+pub(super) fn run_task(_: &mut Ctx, dir: &std::path::Path, l: Local) -> Result<(), Error> {
+    OWN_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(only) = &l.only {
+        let _ = super::own_worktree::ONLY.set(only.clone());
+    }
+    let kept = std::env::set_current_dir(&l.cwd).map_err(|e| format!("{} could not be entered: {e}", l.cwd.display())).and_then(|()| {
+        let _room = admitted(&l.cwd, &|why| {
+            let _ = detached::update(dir, |r| r.waiting = why);
+        });
+        turn(&l)
+    });
+    let kept = kept.unwrap_or_else(|why| Kept { failed: Some(why), summary: String::new(), usage: Default::default(), worktree: None, denied: Vec::new(), peak_memory_bytes: None });
+    detached::keep_result(dir, &kept).map_err(|e| gruntas_api::fail("host_failed", e))
+}
+
+/// The memory a task of `cwd`'s repository is learned to need, booked on
+/// this machine once it has it (OC07, `sizes::admit`), held while the task
+/// runs. Why it waits is told `waiting`, then none as it goes on.
+fn admitted(cwd: &std::path::Path, waiting: &dyn Fn(Option<String>)) -> Option<gruntas_harness::sizes::Running> {
+    use gruntas_harness::sizes;
+    let home = gruntas_api::home::get().ok()?;
+    let kind = gruntas_client::project::remote_url(cwd).map(|(origin, _)| sizes::task_kind(&origin));
+    let mut said = false;
+    loop {
+        let size = kind.as_deref().and_then(|k| sizes::size(&home, k)).unwrap_or(sizes::UNKNOWN);
+        match sizes::admit(&home, size, &gruntas_harness::sync::announce::memory) {
+            Ok(booked) => {
+                if said {
+                    waiting(None);
+                }
+                return Some(booked);
+            }
+            Err(why) => {
+                said = true;
+                waiting(Some(format!("this machine has no room for it now ({why})")));
+                std::thread::sleep(ROOM_AGAIN);
+            }
+        }
+    }
+}
+
+/// How often a task that found no memory looks again.
+const ROOM_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The task's one turn, in this process and its working directory: what
+/// came of it, its peak memory kept for the next task's size (FL16).
+fn turn(l: &Local) -> Result<Kept, String> {
+    let mut args: Vec<String> = ["-p", "--worktree", "--output-format", "json", "--model"].map(String::from).into();
+    args.push(l.model.to_string());
+    if let Some(mode) = l.mode {
+        args.extend(["--permission-mode".to_string(), mode.name().to_string()]);
+    }
+    if let Some(usd) = l.budget.max_usd {
+        args.extend(["--max-usd".to_string(), usd.to_string()]);
+    }
+    if let Some(tokens) = l.budget.max_tokens {
+        args.extend(["--max-tokens".to_string(), tokens.to_string()]);
+    }
+    // After `--`, so a task that starts with a dash is still the prompt.
+    args.push("--".into());
+    args.push(l.prompt.clone());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, out, err) = run(&args);
+    let result: Option<RunResult> = out.lines().rev().find_map(|l| serde_json::from_str(l.trim()).ok());
+    let Some(result) = result.filter(|r| code == 0 && r.status == TurnStatus::Completed) else {
+        // Its stderr, which says what stopped it and, when it left edits
+        // behind, the worktree they are kept in.
+        let said: String = err.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").chars().take(600).collect();
+        return Err(if said.is_empty() { first_line(&out).unwrap_or_else(|| format!("gruntas {VERSION} stopped with code {code}")) } else { said });
+    };
+    if let (Some(peak), Ok(home), Some((origin, _))) = (result.peak_memory_bytes, gruntas_api::home::get(), gruntas_client::project::remote_url(&l.cwd)) {
+        let run = gruntas_harness::sizes::Run { peak, cores: 0.0, duration_ms: result.duration_ms, status: 0, capped: false, at_ms: jiff::Timestamp::now().as_millisecond() };
+        let _ = gruntas_harness::sizes::record(&home, &gruntas_harness::sizes::task_kind(&origin), run);
+    }
+    let denied = denied(&result.session_id);
+    Ok(Kept { failed: None, summary: result.result, usage: result.usage, worktree: result.worktree.map(|w| w.path), denied, peak_memory_bytes: result.peak_memory_bytes })
+}
+
+/// What `session` asked for and was refused with nobody there to ask, one
+/// line each, from its log: the calls whose result says so.
+fn denied(session: &str) -> Vec<String> {
+    use gruntas_harness::protocol::{Item, LogBody};
+    const MOST: usize = 100;
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let Ok(dir) = gruntas_harness::log::sessions_dir(&env) else { return Vec::new() };
+    let events = gruntas_harness::log::read_events(&dir.join(session).join(gruntas_harness::log::EVENTS_FILE)).unwrap_or_default();
+    let mut out = Vec::new();
+    for e in &events {
+        if let LogBody::ItemCompleted { item: Item::ToolResult { output, is_error: true, .. }, .. } = &e.body
+            && let Some((asked, _)) = output.split_once(gruntas_harness::permissions::NOBODY_ASKED)
+        {
+            out.push(asked.lines().next_back().unwrap_or_default().chars().take(200).collect());
+        }
+    }
+    out.truncate(MOST);
+    out
+}
+
+/// A kept turn as the `Placer` lands it: its worktree found again.
+fn landed(k: Kept) -> Result<LocalRun, String> {
+    if let Some(why) = k.failed {
+        return Err(why);
+    }
+    let worktree = match &k.worktree {
+        None => None,
+        Some(path) => {
+            let env = |k: &str| std::env::var(k).unwrap_or_default();
+            let root = gruntas_api::home::worktrees_root(&env).ok_or("gruntas found no home directory to find its worktrees under")?;
+            let found = gruntas_harness::worktree::manage::find(&root, path).map_err(|e| format!("the child's worktree {path} could not be found: {e:?}"))?;
+            Some(found.worktree().ok_or_else(|| format!("the child's worktree {path} has no known base"))?)
+        }
+    };
+    Ok(LocalRun { summary: k.summary, usage: k.usage, worktree, denied: k.denied, peak_memory_bytes: k.peak_memory_bytes })
+}
+
+/// The `gruntas` binary: this one, or from gruntas-mcp, the `gruntas`
+/// beside it (else on the PATH), since gruntas-mcp runs no commands.
+pub(super) fn gruntas_exe() -> Result<std::path::PathBuf, String> {
+    let exe = gruntas_harness::daemon::own_exe().map_err(|e| e.to_string())?;
+    let mcp = exe.file_stem().is_some_and(|n| n.to_string_lossy().starts_with("gruntas-mcp"));
+    if !mcp {
+        return Ok(exe);
+    }
+    let beside = exe.with_file_name(format!("gruntas{}", std::env::consts::EXE_SUFFIX));
+    Ok(if beside.is_file() { beside } else { std::path::PathBuf::from("gruntas") })
+}
+
+/// What a task that ran here came to, for a caller that did not wait for it
+/// (the session that asked for it, or its gruntas-mcp, started again): its
+/// state in one word, and what is said of it. None when this machine kept
+/// no such task.
+pub(crate) fn kept_task(id: &str) -> Option<(&'static str, String)> {
+    let home = gruntas_api::home::get().ok()?;
+    let dir = detached::dir(&home, id)?;
+    let rec = detached::read(&dir).filter(|r| r.kind == Kind::Local)?;
+    if let Some(k) = detached::result::<Kept>(&dir) {
+        if let Some(why) = k.failed {
+            return Some(("failed", format!("Task {id} failed on this machine: {why}")));
+        }
+        let kept = k.worktree.as_deref().map(|w| format!("\n\nNobody waited for it, so its changes were not applied to a working tree: they are in the worktree {w}. gruntas worktrees apply {} applies them.", std::path::Path::new(w).file_name().unwrap_or_default().to_string_lossy())).unwrap_or_default();
+        return Some(match gruntas_harness::sync::placement::unfinished(&k.summary, &k.denied, k.worktree.is_some()) {
+            Some(why) => ("unfinished", format!("Task {id} ended on this machine and is not done: {why}\n\n{}{kept}", k.summary)),
+            None => ("done", format!("Task {id} is done, on this machine.\n\n{}{kept}", k.summary)),
+        });
+    }
+    let gone = detached::gone(&dir, &rec, jiff::Timestamp::now().as_millisecond());
+    Some(match rec.ended.as_ref().map(|e| e.how) {
+        Some(How::Canceled) => ("canceled", format!("Task {id} was stopped.")),
+        Some(How::Over) => ("failed", format!("Task {id} ended on this machine and kept no result: its output is in {}", dir.join("log").display())),
+        Some(How::Lost) => ("lost", detached::lost_line(&rec)),
+        None if gone => ("lost", detached::lost_line(&rec)),
+        None => ("running", format!("Task {id} is still running on this machine{}.", rec.waiting.map(|w| format!(", waiting: {w}")).unwrap_or_default())),
+    })
+}
+
+/// The task `id` that runs here (`kept_task`) stopped, with all it started.
+pub(crate) fn stop_kept_task(id: &str) {
+    if let Some(dir) = gruntas_api::home::get().ok().and_then(|home| detached::dir(&home, id)) {
+        detached::stop(&dir);
+    }
+}
+
+/// Who asks for a task from this process (OC07, `gruntas_harness::own`):
+/// the session it runs in, and every id that goes by. `person`: with no
+/// session around it, it is a person's own command.
+pub(crate) fn asker(env: &dyn Fn(&str) -> String, person: bool) -> (Asker, Vec<String>) {
+    use gruntas_harness::own::{self, Session};
+    let sessions = gruntas_harness::log::sessions_dir(env).ok();
+    let mut ids: Vec<String> = ["GRUNTAS_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"].iter().map(|k| env(k).trim().to_string()).filter(|s| !s.is_empty()).collect();
+    // gruntas's own log of it, and its backend's id there.
+    let own_log = ids.first().filter(|s| gruntas_harness::log::valid_id(s)).zip(sessions.as_ref()).map(|(s, d)| d.join(s).join(gruntas_harness::log::EVENTS_FILE)).filter(|p| p.is_file());
+    ids.extend(own_log.iter().flat_map(|l| own::vendors(l)));
+    let around = crate::mcp::enclosing_sessions(env);
+    let registered = around.first().cloned();
+    ids.extend(around.into_iter().map(|r| r.session_id));
+    ids.dedup();
+    let cwd = std::env::current_dir().ok();
+    let asker = match (&registered, own_log, ids.first()) {
+        // Its harness's transcript names each file as it was edited.
+        (Some(r), _, _) if r.transcript_path.is_some() => Asker::Session(Session { id: r.session_id.clone(), log: r.transcript_path.clone().map(Into::into), cwd: r.cwd.clone().map(Into::into).or(cwd) }),
+        (_, Some(log), Some(id)) => Asker::Session(Session { id: id.clone(), log: Some(log), cwd }),
+        (_, _, Some(id)) => Asker::Session(Session { id: id.clone(), log: None, cwd }),
+        _ if person => Asker::Person,
+        _ => Asker::Unknown,
+    };
+    (asker, ids)
+}
+
+/// The uncommitted changes in `cwd`'s checkout a task asked for by this
+/// process carries (OC07), and the session it is asked by, as registered
+/// here.
+pub(crate) fn own_changes(cwd: &std::path::Path, person: bool) -> Result<(Own, Option<String>), String> {
+    use gruntas_harness::own;
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let (asker, me) = asker(&env, person);
+    let id = match &asker {
+        Asker::Session(s) => Some(s.id.clone()),
+        _ => None,
+    };
+    if asker == Asker::Person {
+        return Ok((Own::default(), None));
+    }
+    let since = match &asker {
+        Asker::Session(s) => own::edits(s).and_then(|e| e.started_ms),
+        _ => None,
+    };
+    let daemon = gruntas_harness::daemon::dir(&env).ok();
+    let others = own::others(daemon.as_deref(), gruntas_harness::log::sessions_dir(&env).ok().as_deref(), cwd, &me, since);
+    own::state(cwd, &asker, &others).map(|o| (o, id))
 }

@@ -5,6 +5,8 @@
 //!
 //! - `serve` (not listed): the daemon. The first `gruntas` that needs it
 //!   (`gruntas -p --daemon`) starts it detached; a service runs it too.
+//! - `task <id>` (not listed): the process of one delegated task, which
+//!   outlives the daemon and the session that asked for it (OC07).
 //! - `status`: now `gruntas server status` (`server`), the server record.
 //! - `attach <session>`: follows a session in it as stream-json — the log,
 //!   the turn so far, then live — until the running turn ends.
@@ -38,13 +40,67 @@ fn engine(e: EngineError) -> Error {
     prompt::engine_error(&e.code, &e.message, e.status)
 }
 
-/// The daemon: every working directory's host made the way `gruntas -p`
+/// What a daemon runs sessions with, the server's and a task's own alike.
+struct Serving {
+    factory: server::Factory,
+    trusted: trust::Store,
+    permissions: gruntas_harness::permissions::Config,
+    sessions: std::path::PathBuf,
+}
+
+/// Every working directory's host made the way `gruntas -p`
 /// makes its own, save what only a person at a terminal could answer. A
 /// repository is trusted for a backend only when it is on the trusted
 /// list — a daemon asks nobody — and a turn asks approval of the clients
 /// following its session only when the client that ran it answers them;
 /// a `gruntas -p` client's turn refuses what would be asked, as
 /// in-process `-p` does.
+fn serving(ctx: &mut Ctx, config: &serde_json::Value) -> Result<Serving, Error> {
+    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
+    let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
+    let trusted_store = store.clone();
+    let trusted = store.clone();
+    // config.json's rules and hooks are read again for every turn: the
+    // daemon outlives an edit of them, and a deny rule added since holds.
+    let permissions = gruntas_harness::permissions::Config { reread: true, ..prompt::permissions_config(ctx, config, Arc::new(move |root: &std::path::Path| trusted_store.trusts(root)), true) };
+    let gate: trust::Gate = Arc::new(move |root: &std::path::Path| {
+        if store.trusts(root) {
+            return Ok(());
+        }
+        if let Some(why) = store.refuses(root) {
+            return Err(trust::untrusted(root, &format!("It cannot be trusted for good: {why}. Run gruntas -p --trust there, in this process rather than the daemon, for one run.")));
+        }
+        Err(store.untrusted(root, "The host daemon asks nobody: run gruntas trust in that repository, then send the prompt again."))
+    });
+    let publisher = prompt::publisher(ctx);
+    let sessions = log::sessions_dir(ctx.io.env)?;
+    let credentials = super::providers::credentials_path()?;
+    let env = gruntas_api::home::process_env;
+    let (sessions_dir, turn_permissions) = (sessions.clone(), permissions.clone());
+    let factory: server::Factory = Box::new(move |cwd: &std::path::Path, answers: bool| {
+        // Read again for each directory's host: a provider connected since
+        // the daemon started is one its next directory has.
+        let config = prompt::config_json().map_err(|e| EngineError::new("bad_config", e.fix()))?;
+        let instances = prompt::instances_from(&config).map_err(|e| EngineError::new("bad_config", e.fix()))?;
+        Ok(HostConfig {
+            sessions_dir: sessions_dir.clone(),
+            cwd: cwd.to_path_buf(),
+            registry: Registry::resolve(&instances, &env),
+            gruntas_version: super::running_version(),
+            pricer: prompt::pricer(&env),
+            catalog: prompt::catalog(&env),
+            credentials: credentials.clone(),
+            trust: gate.clone(),
+            publisher: Some(publisher.clone()),
+            permissions: gruntas_harness::permissions::Config { approvals: answers, ..turn_permissions.clone() },
+            agents: prompt::agents_config(&env),
+            session: Default::default(),
+        })
+    });
+    Ok(Serving { factory, trusted, permissions, sessions })
+}
+
+/// The daemon.
 pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     let config = prompt::config_json()?;
     let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
@@ -73,57 +129,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     }
     let _checker = upgrade.as_ref().and_then(|u| super::upgrade::auto::spawn_checker(u.clone()));
     let restarting = upgrade.clone();
-    let home = Some(ctx.env("HOME")).filter(|h| !h.trim().is_empty()).map(std::path::PathBuf::from);
-    let store = trust::Store::new(Some(super::providers::gruntas_dir()?.join(trust::FILE)), home);
-    let trusted_store = store.clone();
-    let announced_store = store.clone();
-    // config.json's rules and hooks are read again for every turn: the
-    // daemon outlives an edit of them, and a deny rule added since holds.
-    let permissions = gruntas_harness::permissions::Config { reread: true, ..prompt::permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| trusted_store.trusts(root)), true) };
-    let gate: trust::Gate = Arc::new(move |root: &std::path::Path| {
-        if store.trusts(root) {
-            return Ok(());
-        }
-        if let Some(why) = store.refuses(root) {
-            return Err(trust::untrusted(root, &format!("It cannot be trusted for good: {why}. Run gruntas -p --trust there, in this process rather than the daemon, for one run.")));
-        }
-        Err(store.untrusted(root, "The host daemon asks nobody: run gruntas trust in that repository, then send the prompt again."))
-    });
-    // A session another device starts here runs in the mode `gruntas -p`
-    // would with no `--permission-mode` (R-HOST-4): the most specific
-    // `defaultMode`, a repository's once it is trusted. No sandbox's
-    // upgrade: a remote start never runs looser than the default.
-    let mode_permissions = permissions.clone();
-    let mode_for: gruntas_harness::sync::announce::ModeFor = Box::new(move |cwd: &std::path::Path| prompt::resolve_mode(None, &mode_permissions, cwd).map(|(m, _)| m).map_err(|e| (e.code(), e.fix())));
-    // A started session's repository settings as its worktree is made,
-    // before its first turn (Direction D4): what it is held to.
-    let pin_permissions = permissions.clone();
-    let pin_for: gruntas_harness::sync::announce::PinFor = Box::new(move |cwd: &std::path::Path| gruntas_harness::permissions::Policy::load(&pin_permissions, cwd).map(|p| p.pin()));
-    let publisher = prompt::publisher(ctx);
-    let sessions_dir = log::sessions_dir(ctx.io.env)?;
-    let sessions_dir_home = sessions_dir.clone();
-    let credentials = super::providers::credentials_path()?;
-    let env = gruntas_api::home::process_env;
-    let factory: server::Factory = Box::new(move |cwd: &std::path::Path, answers: bool| {
-        // Read again for each directory's host: a provider connected since
-        // the daemon started is one its next directory has.
-        let config = prompt::config_json().map_err(|e| EngineError::new("bad_config", e.fix()))?;
-        let instances = prompt::instances_from(&config).map_err(|e| EngineError::new("bad_config", e.fix()))?;
-        Ok(HostConfig {
-            sessions_dir: sessions_dir.clone(),
-            cwd: cwd.to_path_buf(),
-            registry: Registry::resolve(&instances, &env),
-            gruntas_version: super::running_version(),
-            pricer: prompt::pricer(&env),
-            catalog: prompt::catalog(&env),
-            credentials: credentials.clone(),
-            trust: gate.clone(),
-            publisher: Some(publisher.clone()),
-            permissions: gruntas_harness::permissions::Config { approvals: answers, ..permissions.clone() },
-            agents: prompt::agents_config(&env),
-            session: Default::default(),
-        })
-    });
+    let Serving { factory, trusted, permissions, sessions } = serving(ctx, &config)?;
     // Automatic sync (R-SYNC-3): every session a turn starts in, bridged
     // as `gruntas sync host` would, by a supervisor on a thread of its own —
     // never this one, nor the daemon's. Its checks run per turn, so a
@@ -159,7 +165,20 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     // In the trial's mode: a "service" no service manager started is the
     // detached one.
     let shown = upgrade.clone().map(|opts| gruntas_harness::sync::upgrades::Source { opts, mode: daemon::upgrade::trial::mode_here(run_mode, ctx.io.env) });
-    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, log::sessions_dir(ctx.io.env)?, bridged.clone(), announced_store, (mode_for, pin_for), introductions.clone(), joins, announced.clone(), shown), turns_rx);
+    // Tasks from the person's other machines, each in a process of its own
+    // (OC07): this daemon's end is not theirs.
+    let tasks = match (daemon::own_exe(), gruntas_api::home::dir(ctx.io.env)) {
+        (Ok(exe), Ok(home)) => Some(gruntas_harness::detached::Starter::new(exe, home)),
+        _ => None,
+    };
+    let beside = Beside { introductions: Some(introductions.clone()), joins: Some(joins), announced: Some(announced.clone()), upgrade: shown, tasks: tasks.clone() };
+    let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, sessions.clone(), bridged.clone(), trusted, &permissions, beside), turns_rx);
+    // Those an earlier daemon left running, and this one's, followed: one
+    // whose process is gone is said lost where it was asked.
+    if let (Some(s), Some(dir)) = (tasks, socket.parent()) {
+        let flags = ctx.f.clone();
+        gruntas_harness::detached::follow(s.home, dir.to_path_buf(), Box::new(move || own_ctx(&flags, super::backlog::settle)));
+    }
     // The store's lists (central state D4): this daemon's handle on them,
     // connected at the first list change that needs it, off its thread.
     super::synced::install_store_lists(ctx);
@@ -170,7 +189,7 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
         gruntas_harness::sync::list_outbox::keep_flushing(dir.to_path_buf());
     }
     // Where a plugin's usage windows go: the record rollover reads (R-KIT-7).
-    let usage = gruntas_harness::usage::Usage::in_home(sessions_dir_home.parent().unwrap_or(&sessions_dir_home));
+    let usage = gruntas_harness::usage::Usage::in_home(sessions.parent().unwrap_or(&sessions));
     // The accounts and ladder an attended launched session moves on by (D5),
     // and an unattended one is moved by (D4), read again each time.
     let accounts: server::Accounts = Arc::new(|| super::prompt::load_instances().map(|c| gruntas_harness::instances::Registry::resolve(&c, &gruntas_api::home::process_env)).map_err(|e| e.to_string()));
@@ -302,6 +321,92 @@ pub(super) fn mode(env: &dyn Fn(&str) -> String, idle: Option<std::time::Duratio
     }
 }
 
+/// `gruntas host task <id>`: the process of one task (OC07,
+/// `gruntas_harness::detached`), which whoever wants the task run starts:
+/// the server for another machine's, `gruntas_delegate` for one that runs
+/// here. Not for people.
+pub(super) fn task(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    use gruntas_harness::detached::{self, Work};
+    let id = args.first().ok_or_else(|| fail("bad_args", "a task's process needs the task's id: gruntas starts it itself"))?;
+    let home = gruntas_api::home::dir(ctx.io.env)?;
+    let dir = detached::dir(&home, id).ok_or_else(|| fail("bad_args", format!("{id:?} is no task id")))?;
+    let live = detached::claim(&dir).map_err(|e| fail("host_failed", e))?;
+    detached::yield_memory();
+    let ran = match detached::take_work(&dir).map_err(|e| fail("host_failed", e))? {
+        Work::Local(l) => super::delegate::run_task(ctx, &dir, l),
+        work => hosted(ctx, &dir, work),
+    };
+    live.end();
+    ran
+}
+
+/// How long a finished child's worktree is waited for to go, which is once
+/// its result is stored; and how long its bridge has to store and log it.
+const RESULT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+const BRIDGE_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
+
+/// A task another machine sent, run to its end in this process: a daemon of
+/// its own for the child's one session, on a socket of its own, the bridge
+/// that syncs it, and the host's side of the task (`commands::run_detached`).
+/// The server is not in it: it may stop, and another take its place.
+fn hosted(ctx: &mut Ctx, dir: &std::path::Path, work: gruntas_harness::detached::Work) -> Result<(), Error> {
+    use gruntas_harness::{detached, sync::{auto, commands}};
+    let config = prompt::config_json()?;
+    let server_dir = daemon::dir(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
+    let socket = detached::socket(&server_dir, dir).map_err(|e| fail("host_unavailable", e))?;
+    let Serving { factory, trusted, permissions, sessions } = serving(ctx, &config)?;
+    raise_open_files(OPEN_FILES);
+    let (turns_tx, turns_rx) = auto::turn_hook();
+    let bridged = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let sync = |ctx: &Ctx| auto_sync(ctx, &socket, sessions.clone(), bridged.clone(), trusted.clone(), &permissions, Beside::default());
+    // The bridge's side announces nothing: the server does.
+    let bridges = auto::Supervisor::spawn(auto::Config { announce: None, ..sync(ctx) }, turns_rx);
+    let usage = gruntas_harness::usage::Usage::in_home(sessions.parent().unwrap_or(&sessions));
+    let options = server::Options { socket: socket.clone(), idle: None, gruntas_version: super::running_version(), turns: Some(turns_tx), bridged: Some(bridged.clone()), usage: Some(usage), mode: Some("task".into()), ..Default::default() };
+    let served = std::thread::Builder::new().name("gruntas-task-daemon".into()).spawn(move || server::run(options, factory)).map_err(|e| fail("host_failed", e.to_string()))?;
+    let up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        if served.is_finished() || std::time::Instant::now() >= up {
+            return Err(fail("host_failed", "the task's own daemon did not start"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = detached::update(dir, |r| r.socket = Some(socket.clone()));
+    let c = sync(ctx);
+    if let Some(o) = &c.announce {
+        commands::run_detached(&c, o, &server_dir, work, &|a| detached::keep_answer(dir, &a));
+    }
+    // The child's bridge stores its result once its turn is over, and its
+    // worktree goes when that is done.
+    let session = detached::read(dir).and_then(|r| r.session);
+    if let Some(t) = session.and_then(|s| commands::read_task(&sessions, &s)) {
+        let until = std::time::Instant::now() + RESULT_WAIT;
+        while std::path::Path::new(&t.worktree).exists() && std::time::Instant::now() < until && !served.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    bridges.stop(BRIDGE_WAIT);
+    // Its daemon ends as the server's does on a signal, its backends with it.
+    if !served.is_finished() {
+        // SAFETY: a signal to this very process, which its daemon handles.
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+    }
+    let _ = served.join();
+    detached::drop_socket(&socket);
+    Ok(())
+}
+
+/// What the server's announcement has beside the sync itself, and a task's
+/// own process does without.
+#[derive(Default)]
+struct Beside {
+    introductions: Option<Arc<gruntas_harness::sync::introduce::Introductions>>,
+    joins: Option<Arc<gruntas_harness::sync::join_requests::Joins>>,
+    announced: Option<Arc<std::sync::atomic::AtomicI64>>,
+    upgrade: Option<gruntas_harness::sync::upgrades::Source>,
+    tasks: Option<gruntas_harness::detached::Starter>,
+}
+
 /// The supervisor's config: the policy and whether sync is set up, read
 /// again for every session (an edit of config.json, a `gruntas sync init`
 /// since the daemon started, holds at the next turn), and each bridge's
@@ -309,10 +414,20 @@ pub(super) fn mode(env: &dyn Fn(&str) -> String, idle: Option<std::time::Duratio
 /// announcement of itself (R-HOST-3): its instances checked as `gruntas
 /// status` checks them, their models from the models.dev cache, and the
 /// repositories `trusted` lists. The sessions another device starts here
-/// (R-HOST-4) run in `mode_for`'s mode.
-#[allow(clippy::too_many_arguments)]
-fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, (mode_for, pin_for): (gruntas_harness::sync::announce::ModeFor, gruntas_harness::sync::announce::PinFor), introductions: Arc<gruntas_harness::sync::introduce::Introductions>, joins: Arc<gruntas_harness::sync::join_requests::Joins>, announced: Arc<std::sync::atomic::AtomicI64>, upgrade: Option<gruntas_harness::sync::upgrades::Source>) -> gruntas_harness::sync::auto::Config {
+/// (R-HOST-4) run in the mode `permissions` give their directory.
+fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, bridged: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>, trusted: trust::Store, permissions: &gruntas_harness::permissions::Config, beside: Beside) -> gruntas_harness::sync::auto::Config {
     use gruntas_harness::sync::{announce, auto};
+    // A session another device starts here runs in the mode `gruntas -p`
+    // would with no `--permission-mode` (R-HOST-4): the most specific
+    // `defaultMode`, a repository's once it is trusted. No sandbox's
+    // upgrade: a remote start never runs looser than the default.
+    let mode_permissions = permissions.clone();
+    let mode_for: announce::ModeFor = Box::new(move |cwd: &std::path::Path| prompt::resolve_mode(None, &mode_permissions, cwd).map(|(m, _)| m).map_err(|e| (e.code(), e.fix())));
+    // A started session's repository settings as its worktree is made,
+    // before its first turn (Direction D4): what it is held to.
+    let pin_permissions = permissions.clone();
+    let pin_for: announce::PinFor = Box::new(move |cwd: &std::path::Path| gruntas_harness::permissions::Policy::load(&pin_permissions, cwd).map(|p| p.pin()));
+    let Beside { introductions, joins, announced, upgrade, tasks } = beside;
     let (f, f2, f3, f4) = (ctx.f.clone(), ctx.f.clone(), ctx.f.clone(), ctx.f.clone());
     let env = gruntas_api::home::process_env;
     let pin = ctx.env("GRUNTAS_TEST_POWER");
@@ -355,15 +470,17 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             mode_for,
             pin_for,
             take: take_up(ctx),
-            introductions: Some(introductions),
-            joins: Some(joins),
-            announced: Some(announced),
+            introductions,
+            joins,
+            announced,
             on_battery: Box::new(move || super::power::power_unless_pinned(&pin) == super::power::Power::Battery),
             ledger: Some(prompt::pricer(&env)),
             upgrade,
             awake: true,
             wire: None,
             questions: None,
+            tasks,
+            memory: Box::new(announce::memory),
         }),
     }
 }

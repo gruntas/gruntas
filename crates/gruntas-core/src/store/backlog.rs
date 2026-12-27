@@ -62,28 +62,61 @@ pub enum TaskState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
+    /// It did not do its work: it failed, its process went (`lost`), or it
+    /// ended its turn with the work not done, what it had done then kept as
+    /// `Done` keeps a result.
     #[serde(rename_all = "camelCase")]
-    Failed { by: String, at_ms: i64, reason: String },
+    Failed {
+        by: String,
+        at_ms: i64,
+        reason: String,
+        /// The process that ran it is gone, having said nothing (OC07). A
+        /// gruntas older than it reads the task as failed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<String>,
+    },
     /// Stopped while it ran.
     #[serde(rename_all = "camelCase")]
     Canceled { by: String, at_ms: i64 },
 }
 
+/// The branch the backlog task `task`'s result is kept on: named by its
+/// whole id, since the first digits of an id are the time it was made, the
+/// same for every task queued within about a minute (OC07).
+pub fn branch(task: &str) -> String {
+    format!("gruntas/backlog/{task}")
+}
+
 impl TaskState {
     /// The state as one word: `waiting`, `running`, `stopping`, `done`,
-    /// `failed`, `canceled`.
+    /// `failed`, `lost`, `canceled`.
     pub fn word(&self) -> &'static str {
         match self {
             TaskState::Waiting => "waiting",
             TaskState::Running { .. } => "running",
             TaskState::Stopping { .. } => "stopping",
             TaskState::Done { .. } => "done",
+            TaskState::Failed { lost: true, .. } => "lost",
             TaskState::Failed { .. } => "failed",
             TaskState::Canceled { .. } => "canceled",
         }
     }
 
-    /// It has ended: done, failed or canceled.
+    /// Failed on `by` for `reason`, with nothing kept.
+    pub fn failed(by: &str, at_ms: i64, reason: impl Into<String>) -> TaskState {
+        TaskState::Failed { by: by.into(), at_ms, reason: reason.into(), lost: false, branch: None, worktree: None }
+    }
+
+    /// Lost: the process that ran it on `by` is gone (OC07).
+    pub fn lost(by: &str, at_ms: i64, reason: impl Into<String>) -> TaskState {
+        TaskState::Failed { by: by.into(), at_ms, reason: reason.into(), lost: true, branch: None, worktree: None }
+    }
+
+    /// It has ended: done, failed, lost or canceled.
     pub fn ended(&self) -> bool {
         matches!(self, TaskState::Done { .. } | TaskState::Failed { .. } | TaskState::Canceled { .. })
     }
@@ -108,10 +141,17 @@ pub struct BacklogTask {
     /// What it needs of its machine (FL13).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// It will run commands (`host_command::RunTask::commands`, OC07).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
     pub priority: Priority,
     pub queued_at_ms: i64,
     /// The device that queued it, hex.
     pub queued_by: String,
+    /// The session on that device that queued it, told when it is lost
+    /// (OC07); none when none is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
     /// The job's bytes, base64; emptied once the task has ended.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub job: String,

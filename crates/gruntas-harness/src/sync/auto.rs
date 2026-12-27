@@ -89,7 +89,7 @@ pub const DEFAULT_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// The keys `sync` takes. Any other is refused, so a misspelt opt-out
 /// (`"Auto": false`, `"excludes"`) is never read as nothing said.
-const KEYS: [&str; 5] = ["auto", "exclude", "idleMinutes", "accept", "routesChats"];
+const KEYS: [&str; 6] = ["auto", "exclude", "idleMinutes", "accept", "routesChats", "commands"];
 
 /// A window this long or longer is never: no supervisor runs for a
 /// century, and a `Duration` near `u64::MAX` seconds would overflow an
@@ -123,6 +123,11 @@ pub struct Policy {
     /// away. On unless set false: `gruntas server chats off` writes
     /// `false`, and `chats on` removes the key.
     pub routes_chats: bool,
+    /// `sync.commands` (OC07): a task from one of the person's own machines
+    /// may run commands here with nobody asked. Off unless set true, which
+    /// `gruntas server commands on` does, for a person at a terminal of this
+    /// machine who said yes to it: nothing another machine sends sets it.
+    pub commands: bool,
 }
 
 /// Why a directory's sessions are not synced, naming the source a person
@@ -214,7 +219,13 @@ pub fn policy(env: &dyn Fn(&str) -> String, config: Option<&Value>) -> Result<Po
         Some(v) => return Err(format!("sync.routesChats in config.json is {v}, not true or false. Run gruntas server chats on or off, or remove it")),
     };
 
-    Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting, routes_chats })
+    let commands = match key("commands") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(v) => return Err(format!("sync.commands in config.json is {v}, not true or false. Run gruntas server commands on or off, or remove it")),
+    };
+
+    Ok(Policy { on, off_by, exclude, idle: (secs > 0 && secs < NEVER_AFTER).then(|| Duration::from_secs(secs)), accepting, routes_chats, commands })
 }
 
 impl Policy {
@@ -1754,6 +1765,17 @@ mod tests {
         assert!(policy(&env(&NONE), Some(&json!({"sync": {"accept": "no"}}))).unwrap_err().contains("gruntas server accept"));
     }
 
+    /// OC07: no task from another machine runs commands unasked here until
+    /// the person says so in their own config; anything but a plain `true`
+    /// is not it.
+    #[test]
+    fn oc07_tasks_run_no_commands_unasked_unless_the_person_said_so() {
+        assert!(!policy(&env(&NONE), None).unwrap().commands);
+        assert!(!policy(&env(&NONE), Some(&json!({"sync": {"accept": true, "commands": false}}))).unwrap().commands);
+        assert!(policy(&env(&NONE), Some(&json!({"sync": {"commands": true}}))).unwrap().commands);
+        assert!(policy(&env(&NONE), Some(&json!({"sync": {"commands": "yes"}}))).unwrap_err().contains("gruntas server commands"));
+    }
+
     /// R-SYNC-3: on unless the device turns it off. R-SYNC-1: the policy is
     /// the environment and the person's own config, read with no account
     /// and nothing on the network; whether a paid account is there is the
@@ -1870,7 +1892,7 @@ mod tests {
         let (gruntas_home, in_home) = (mk("home/.gruntas"), mk("home/code/proj"));
         mk("home/.gruntas/no-sync");
 
-        let p = Policy { on: true, off_by: None, exclude: vec![secret.clone()], idle: None, accepting: true, routes_chats: true };
+        let p = Policy { on: true, off_by: None, exclude: vec![secret.clone()], idle: None, accepting: true, routes_chats: true, commands: false };
         let home = Some(gruntas_home.as_path());
         assert_eq!(p.opted_out(&secret, home), Some(OptOut::Excluded(secret.clone())));
         assert_eq!(p.opted_out(&deep, home), Some(OptOut::Excluded(secret.clone())), "its subdirectories too");
@@ -1960,7 +1982,7 @@ mod tests {
         std::fs::create_dir_all(sessions.join(id)).unwrap();
         let e = crate::protocol::LogEvent { id: id.into(), parent_id: None, session_id: id.into(), time_ms: 1, body: LogBody::SessionStarted { cwd: sessions.display().to_string(), gruntas_version: "t".into(), protocol_version: 1, parent_session_id: None, agent: None, attendance: None, started_by_session_id: None, fenced: false } };
         std::fs::write(sessions.join(id).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
-        let on = Policy { on: true, off_by: None, exclude: Vec::new(), idle: None, accepting: true, routes_chats: true };
+        let on = Policy { on: true, off_by: None, exclude: Vec::new(), idle: None, accepting: true, routes_chats: true, commands: false };
         let off = Policy { on: false, off_by: Some("GRUNTAS_SYNC_AUTO"), ..on.clone() };
         type Case = (Result<Policy, String>, Result<(), String>, usize);
         let cases: [Case; 4] = [

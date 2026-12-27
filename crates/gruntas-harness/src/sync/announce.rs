@@ -209,6 +209,14 @@ pub struct Options {
     /// none refused after a minute. None hands them nowhere: they wait for
     /// the session's bridge or an attached client.
     pub questions: Option<Arc<dyn gruntas_client::direction::hooks::QuestionHold>>,
+    /// Starts a process of its own for each task another of the person's
+    /// machines sends (OC07, `crate::detached`), so the server's end is not
+    /// the task's. None runs it in this process: that process itself does,
+    /// and a test's daemon.
+    pub tasks: Option<crate::detached::Starter>,
+    /// The machine's memory now, which a task is admitted by (OC07): a test
+    /// says what it is.
+    pub memory: Box<dyn Fn() -> crate::builds::Memory + Send + Sync>,
 }
 
 impl Options {
@@ -318,6 +326,15 @@ pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool, daemon
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
         agent_slots: slots(agents.size(), agents.in_use().ok(), sessions_in_use(agents, daemon)),
     }
+}
+
+/// This machine's memory now, as a task is admitted by it (OC07): the OS's,
+/// or a debug build's pinned one (`IDLE_ROOM`), as `capacity` reads it.
+pub fn memory() -> crate::builds::Memory {
+    if cfg!(debug_assertions) && std::env::var(IDLE_ROOM).is_ok_and(|v| v == "idle") {
+        return crate::builds::Memory { available: Some(16 << 30), ..Default::default() };
+    }
+    crate::builds::Memory::now()
 }
 
 /// The live working sessions of the daemon in `daemon` that hold no slot
@@ -443,6 +460,8 @@ pub fn fill(record: &mut Announcement, policy: &super::auto::Policy, capacity: p
     record.repositories = repositories(&record.directories);
     // A machine that takes work clones what it has no clone of (FL21).
     record.clones_on_demand = record.accepting;
+    // Whether a task that will run commands may be sent here at all (OC07).
+    record.commands = Some(policy.commands);
     // A machine that takes work routes the person's chats, unless they
     // turned it off (Direction D16).
     record.routes_chats = routes_chats(policy, on_battery);
