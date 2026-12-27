@@ -90,6 +90,9 @@ pub(crate) struct Ask {
     /// left.
     #[serde(skip)]
     taken: Option<Instant>,
+    /// The chat was told that it is still being placed.
+    #[serde(skip)]
+    late: bool,
 }
 
 impl Ask {
@@ -154,7 +157,7 @@ impl Asks {
     /// be handed to the action: its id here. `Err` when it can't be kept: it
     /// is not here then, and must not be acted on.
     pub(crate) fn placing(&self, update: &str, message: i64, text: &str, quoted: Option<&str>, now: Timestamp) -> std::io::Result<String> {
-        let ask = Ask { update: update.into(), message, text: text.into(), quoted: quoted.map(String::from), at: now.to_string(), nonce: gruntas_client::ring::nonce(), tries: 0, step: Step::Placing, taken: Some(Instant::now()) };
+        let ask = Ask { update: update.into(), message, text: text.into(), quoted: quoted.map(String::from), at: now.to_string(), nonce: gruntas_client::ring::nonce(), tries: 0, step: Step::Placing, taken: Some(Instant::now()), late: false };
         let nonce = ask.nonce.clone();
         if let Err(e) = self.change(|held| held.push(ask)) {
             self.held.lock().unwrap_or_else(|p| p.into_inner()).retain(|a| a.nonce != nonce);
@@ -181,6 +184,16 @@ impl Asks {
         self.held.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|a| a.placing()).map(|a| a.update.clone()).collect()
     }
 
+    /// The messages this daemon's desk has been placing for `after`, each
+    /// told of once.
+    pub(crate) fn late(&self, after: Duration) -> Vec<Ask> {
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        held.iter_mut().filter(|a| a.placing() && !a.late && a.taken.is_some_and(|t| t.elapsed() >= after)).map(|a| {
+            a.late = true;
+            a.clone()
+        }).collect()
+    }
+
     /// The oldest message for the `Asker`: none the desk is placing now, nor
     /// one asked after a message it began to place within `ORDER_WAIT`.
     fn next(&self) -> Option<Ask> {
@@ -190,7 +203,7 @@ impl Asks {
 }
 
 /// The person's words `text`, short enough to quote on one line.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let s = gruntas_client::lists::clean(text).replace('*', "");
     if s.chars().count() <= QUOTED { s } else { s.chars().take(QUOTED - 1).chain(std::iter::once('…')).collect() }
 }

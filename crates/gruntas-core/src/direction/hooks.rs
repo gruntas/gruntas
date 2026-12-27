@@ -262,7 +262,16 @@ pub enum Routed {
 /// With a `project` answer, a `confirmStart` answer of `elsewhere` is a
 /// yes to that project: it starts there, with `confirmStart` not asked
 /// again.
+///
+/// **Requests at once.** A start takes as long as its first turn takes to
+/// begin, and what comes in meanwhile is carried out beside it. The action
+/// says each local request as it comes in ([`Router::arrived`]), and the
+/// focus is always the latest one's that has any, whichever ends first.
 pub trait Router: Send + Sync {
+    /// A local `request` came in, before anything of it is read: its place
+    /// among them (`Request::turn`), open until it is `acted`. A router over
+    /// another hands this on. None from one that keeps no focus.
+    fn arrived(&self, request: &Request) -> Option<u64>;
     fn route(&self, request: &Request) -> Routed;
     /// The action did `decision` on a local `request`: a start, message or
     /// stop makes its session the focus of the request's entrance and
@@ -556,6 +565,9 @@ pub trait Action: Send + Sync {
 // Shared parts: the action holds its router, starter and view by `Arc`, so
 // an entrance and the daemon's end hook can hold the same ones.
 impl<T: Router + ?Sized> Router for std::sync::Arc<T> {
+    fn arrived(&self, request: &Request) -> Option<u64> {
+        (**self).arrived(request)
+    }
     fn route(&self, request: &Request) -> Routed {
         (**self).route(request)
     }

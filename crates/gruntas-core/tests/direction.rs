@@ -72,6 +72,7 @@ fn full_request() -> Request {
         attendance: Some(gruntas_core::protocol::Attendance::Unattended),
         remote: false,
         sent_from: None,
+        turn: None,
     }
 }
 

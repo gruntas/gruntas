@@ -2802,14 +2802,18 @@ mod u06 {
 #[cfg(unix)]
 mod oc03 {
     use gruntas_client::chat::{AssistantFlag, ChatInput, ChatSend, ChatUpdate};
-    use gruntas_client::direction::fake;
-    use gruntas_client::direction::hooks::{HeldSession, Outcome};
-    use gruntas_client::direction::{Decision, Request, SessionState};
+    use gruntas_client::direction::fake::{self, FakeHeld};
+    use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Outcome, Profile, Route};
+    use gruntas_client::direction::routing::Project;
+    use gruntas_client::direction::{Act, Decision, Request, SessionRef, SessionState, StoppedAll};
     use gruntas_client::host_command::{AssistantReply, HostAnswer};
     use gruntas_client::remote::Remote;
     use gruntas_harness::sync::chat::{Desk, Host, Link, Takes};
     use gruntas_harness::sync::chat_progress::Work;
     use gruntas_harness::sync::chat_route;
+    use gruntas_harness::sync::direction::Parts;
+    use gruntas_harness::sync::start::fakes::{FakeEngine, Gate, GateAt};
+    use gruntas_harness::sync::start::{Place, Placement, StartPath};
     use jiff::Timestamp;
     use gruntas_harness::sync::chat::{Action, TAKEN};
     use std::path::{Path, PathBuf};
@@ -2897,13 +2901,15 @@ mod oc03 {
         dies: Mutex<Option<Dies>>,
         /// The action, when it is called on a thread of its own.
         slow: Option<Arc<Slow>>,
+        /// The same, for a test's own action.
+        action: Option<Arc<Action>>,
         /// Whether it is the assistant's; if not, it only routes chats.
         designated: bool,
     }
 
     impl Machine {
         fn new(dir: &Path) -> Machine {
-            Machine { dir: dir.into(), go: AtomicBool::new(true), running: AtomicBool::new(false), placed: Mutex::default(), asked: Mutex::default(), sessions: Mutex::default(), work: Work::default(), refuses: false, dies: Mutex::default(), slow: None, designated: true }
+            Machine { dir: dir.into(), go: AtomicBool::new(true), running: AtomicBool::new(false), placed: Mutex::default(), asked: Mutex::default(), sessions: Mutex::default(), work: Work::default(), refuses: false, dies: Mutex::default(), slow: None, action: None, designated: true }
         }
         /// The files as they are now, kept as the daemon that ends here left them.
         fn end(&self, at: Dies) {
@@ -2926,6 +2932,9 @@ mod oc03 {
             true
         }
         fn action(&self) -> Option<Arc<Action>> {
+            if let Some(a) = &self.action {
+                return Some(a.clone());
+            }
             let slow = self.slow.clone()?;
             Some(Arc::new(move |r: Request| {
                 slow.handed.lock().unwrap().push(r.sentence.clone());
@@ -3080,6 +3089,309 @@ mod oc03 {
         look("the start is acknowledged", &|| bot.held.lock().unwrap().is_empty());
         assert_eq!(*slow.handed.lock().unwrap(), ["make the slow hero calmer", "stop the hero one"], "each once");
         assert!(!desk.asker().waits());
+    }
+
+    /// A message that takes long to place is said once to be on its way, by
+    /// its words when no session is held for it yet.
+    #[test]
+    fn oc03_a_message_still_being_placed_is_said_once_to_be() {
+        let d = dir("still");
+        let slow = Arc::new(Slow::default());
+        let (bot, m) = (Bot::default(), Machine { slow: Some(slow.clone()), ..Machine::new(&d) });
+        let mut desk = Desk::taking(d.clone(), Takes::Gruntas).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(4));
+        bot.text(1, "make the slow hero calmer");
+        desk.pass(&bot, &m, now());
+        assert!(bot.said().is_empty(), "not late yet: {:?}", bot.said());
+        std::thread::sleep(Duration::from_secs(4));
+        for _ in 0..3 {
+            desk.pass(&bot, &m, now());
+        }
+        let said = bot.said();
+        assert!(matches!(said.as_slice(), [one] if one.starts_with("Still working on \"make the slow hero calmer\"")), "{said:?}");
+        slow.go.store(true, Ordering::SeqCst);
+        until("it is placed", || desk.take_placed());
+        desk.pass(&bot, &m, now());
+        assert!(bot.said().len() == 2 && bot.said()[1].contains("Started in"), "{:?}", bot.said());
+    }
+
+    /// The daemon's own action (`direction::build`: the real routing and
+    /// start path) behind the desk, over a fake engine and Placer.
+    struct Real {
+        bot: Bot,
+        m: Machine,
+        desk: Desk,
+        held: Arc<FakeHeld>,
+        engine: Arc<FakeEngine>,
+        path: StartPath,
+        place: Arc<Away>,
+        n: u8,
+    }
+
+    /// The other machine, `laptop`: a start sent there is answered once the
+    /// gate opens, with `answer`.
+    struct Away {
+        there: bool,
+        gate: Arc<Gated>,
+        answer: Decision,
+        sent: Mutex<Vec<Route>>,
+    }
+
+    #[derive(Default)]
+    struct Gated {
+        reached: AtomicBool,
+        go: AtomicBool,
+    }
+
+    impl Place for Away {
+        fn place(&self, _: &str, _: bool) -> Placement {
+            if self.there { Placement::There("laptop".into()) } else { Placement::Here }
+        }
+        fn forward(&self, _: &str, _: &Request, route: &Route) -> Decision {
+            self.sent.lock().unwrap().push(route.clone());
+            match route {
+                Route::Start { .. } => {
+                    self.gate.reached.store(true, Ordering::SeqCst);
+                    until("the other machine answers", || self.gate.go.load(Ordering::SeqCst));
+                    self.answer.clone()
+                }
+                Route::Continue { act: Act::Stop, .. } => fake::stopped(),
+                _ => fake::sent(),
+            }
+        }
+        fn holder(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn stop_all_elsewhere(&self, _: &Request) -> StoppedAll {
+            StoppedAll::default()
+        }
+    }
+
+    const LOGIN: &str = "0190f3c2-0000-7000-8000-00000000a001";
+
+    impl Real {
+        /// The login session just messaged, so in focus; then a start typed,
+        /// and held at `gate` as it begins.
+        fn starting(name: &str, gate: &Arc<Gate>) -> Real {
+            let gate = gate.clone();
+            let mut r = Real::new(name, |e| e.gate = Some(gate), None);
+            r.types("make the hero calmer in shop");
+            let g = r.engine.gate.clone().unwrap();
+            until("the start begins", || g.reached.load(Ordering::SeqCst));
+            r
+        }
+
+        /// The same, the start sent to another machine, which answers it
+        /// with `answer` once the gate opens.
+        fn sent_away(name: &str, answer: Decision) -> Real {
+            let mut r = Real::new(name, |_| {}, Some(answer));
+            r.types("make the hero calmer in shop");
+            until("the start is sent there", || r.place.gate.reached.load(Ordering::SeqCst));
+            r
+        }
+
+        fn new(name: &str, engine: impl FnOnce(&mut FakeEngine), away: Option<Decision>) -> Real {
+            let d = dir(name);
+            let login = HeldSession { session: LOGIN.into(), title: "Fix the login test".into(), project: "gruntas".into(), state: SessionState::Idle, ..fake::held_session() };
+            let held = Arc::new(FakeHeld::with(vec![login]));
+            let mut e = FakeEngine::new(4);
+            engine(&mut e);
+            let engine = Arc::new(e);
+            let place = Arc::new(Away { there: away.is_some(), gate: Arc::default(), answer: away.unwrap_or(Decision::Unplaced), sent: Mutex::default() });
+            struct Shared(Arc<Away>);
+            impl Place for Shared {
+                fn place(&self, p: &str, l: bool) -> Placement {
+                    self.0.place(p, l)
+                }
+                fn forward(&self, m: &str, r: &Request, to: &Route) -> Decision {
+                    self.0.forward(m, r, to)
+                }
+                fn holder(&self, s: &str) -> Option<String> {
+                    self.0.holder(s)
+                }
+                fn stop_all_elsewhere(&self, r: &Request) -> StoppedAll {
+                    self.0.stop_all_elsewhere(r)
+                }
+            }
+            let (action, path) = gruntas_harness::sync::direction::build(Parts {
+                here: held.clone(),
+                others: Box::new(Vec::new),
+                projects: Box::new(|| vec![Project::named("gruntas"), Project::named("shop")]),
+                policy: Arc::new(fake::FakePolicy::allow(Profile::Safe)),
+                hold: Arc::new(fake::FakeHold::default()),
+                engine: engine.clone(),
+                place: Arc::new(Shared(place.clone())),
+                ask_first: Box::new(|| false),
+                on_end: Arc::new(|_, _| {}),
+            });
+            let m = Machine { action: Some(Arc::new(move |r| gruntas_client::direction::Action::direct(&action, r))), ..Machine::new(&d) };
+            let mut r = Real { bot: Bot::default(), m, desk: desk(&d), held, engine, path, place, n: 0 };
+            r.types("tell the login one to use cents");
+            r.says("Sent to \"Fix the login test\"");
+            assert_eq!(r.turns(), [(LOGIN.to_string(), "tell the login one to use cents".to_string())]);
+            r
+        }
+
+        fn types(&mut self, text: &str) {
+            self.n += 1;
+            self.bot.text(self.n, text);
+            self.desk.pass(&self.bot, &self.m, now());
+        }
+
+        /// Until the last line the chat got has `text` in it.
+        fn says(&mut self, text: &str) {
+            let started = Instant::now();
+            while !self.bot.said().last().is_some_and(|s| s.contains(text)) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never {text:?}: {:?}", self.bot.said());
+                self.desk.pass(&self.bot, &self.m, now());
+            }
+        }
+
+        fn turns(&self) -> Vec<(String, String)> {
+            self.engine.turns.lock().unwrap().iter().map(|(s, t, ..)| (s.clone(), t.clone())).collect()
+        }
+
+        fn hero(&self) -> HeldSession {
+            self.held.list().into_iter().find(|h| h.title == "Make the hero calmer").expect("the hero session")
+        }
+
+        /// Nothing more was done to the login session than its first turn.
+        fn login_untouched(&self) {
+            assert!(!self.engine.stopped.lock().unwrap().iter().any(|s| s == LOGIN), "the login session stopped");
+            assert_ne!(self.held.get(LOGIN).unwrap().state, SessionState::Ended);
+            assert!(self.path.unread(LOGIN).is_empty(), "sent to the login session");
+            assert_eq!(self.turns().iter().filter(|(s, _)| s == LOGIN).count(), 1);
+        }
+    }
+
+    /// What is typed while a start begins, and names nothing, is about that
+    /// start, not the session acted on before it: whether its worktree is
+    /// still being made or its first turn has started.
+    #[test]
+    fn oc03_what_is_typed_as_a_start_begins_is_about_that_start() {
+        for at in [GateAt::BeforeReady, GateAt::AfterTurn] {
+            // "stop it".
+            let gate = Gate::new(at);
+            let mut r = Real::starting(&format!("focus-stop-{at:?}"), &gate);
+            r.types("stop it");
+            r.says("Stopped \"Make the hero calmer\"");
+            r.login_untouched();
+            gate.open();
+            until("the start is over", || r.desk.take_placed());
+            r.login_untouched();
+            assert_eq!(r.hero().state, SessionState::Ended);
+            // Nothing of it ran, or what did is stopped.
+            let (ran, stopped) = (r.engine.begun.lock().unwrap().len(), r.engine.stopped.lock().unwrap().clone());
+            match at {
+                GateAt::BeforeReady => assert_eq!((ran, stopped.len()), (0, 0)),
+                GateAt::AfterTurn => assert_eq!((ran, stopped), (1, vec![r.hero().session])),
+            }
+
+            // "also add a footer".
+            let gate = Gate::new(at);
+            let mut r = Real::starting(&format!("focus-more-{at:?}"), &gate);
+            r.types("also add a footer");
+            r.says("Sent to \"Make the hero calmer\"");
+            r.login_untouched();
+            gate.open();
+            r.says("Started in shop");
+            let hero = r.hero().session;
+            assert_eq!(r.path.unread(&hero).len(), 1, "kept for its first turn's end");
+            r.path.turn_ended(&hero);
+            assert_eq!(r.turns().last().unwrap(), &(hero, "also add a footer".to_string()));
+            r.login_untouched();
+        }
+    }
+
+    /// A start that ends late does not take the focus back from what was
+    /// typed since.
+    #[test]
+    fn oc03_a_start_that_ends_late_takes_no_focus_back() {
+        let gate = Gate::new(GateAt::AfterTurn);
+        let mut r = Real::starting("focus-late", &gate);
+        r.types("tell the login one to round down");
+        r.says("Sent to \"Fix the login test\"");
+        gate.open();
+        r.says("Started in shop");
+        r.types("stop it");
+        r.says("Stopped \"Fix the login test\"");
+        assert_eq!(*r.engine.stopped.lock().unwrap(), [LOGIN]);
+        assert_ne!(r.hero().state, SessionState::Ended);
+    }
+
+    /// A start being sent to another machine has no record here to name:
+    /// what means it, by its words or as "it", waits for it and reaches it
+    /// there. What names another session does not wait.
+    #[test]
+    fn oc03_what_means_a_start_sent_elsewhere_waits_for_it() {
+        let there = || Decision::Started(SessionRef { title: "Make the hero calmer".into(), project: "shop".into(), machine: Some("laptop".into()), ..fake::session_ref() });
+        for (n, text, act) in [(0, "stop it", Act::Stop), (1, "stop the hero one", Act::Stop), (2, "also add a footer", Act::Message)] {
+            let mut r = Real::sent_away(&format!("away-{n}"), there());
+            r.types(text);
+            r.desk.pass(&r.bot, &r.m, now());
+            r.login_untouched();
+            assert_eq!(r.bot.said().len(), 1, "it waits: {:?}", r.bot.said());
+            r.place.gate.go.store(true, Ordering::SeqCst);
+            until("it reaches the other machine", || r.place.sent.lock().unwrap().len() == 2);
+            assert_eq!(r.place.sent.lock().unwrap()[1], Route::Continue { session: fake::SESSION.into(), act }, "{text}");
+            r.login_untouched();
+        }
+        let mut r = Real::sent_away("away-other", there());
+        r.types("stop the login one");
+        r.says("Stopped \"Fix the login test\"");
+        assert_eq!(*r.engine.stopped.lock().unwrap(), [LOGIN]);
+        r.place.gate.go.store(true, Ordering::SeqCst);
+        r.says("Started in shop");
+    }
+
+    /// The other machine refuses it: "stop it" typed meanwhile asks which,
+    /// and never stops the session before it.
+    #[test]
+    fn oc03_a_stop_for_a_start_that_was_refused_elsewhere_asks() {
+        let mut r = Real::sent_away("away-refused", fake::refused(gruntas_client::direction::failure::Failure::NotOptedIn));
+        r.types("stop it");
+        r.place.gate.go.store(true, Ordering::SeqCst);
+        let asked = |r: &Real| r.bot.said().iter().any(|t| t.starts_with("Which session?"));
+        for _ in 0..200 {
+            if asked(&r) {
+                break;
+            }
+            r.desk.pass(&r.bot, &r.m, now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(asked(&r), "{:?}", r.bot.said());
+        r.login_untouched();
+    }
+
+    /// A start that takes long is said once to be still starting, by its
+    /// title and project.
+    #[test]
+    fn oc03_a_start_that_takes_long_is_said_once_to_be_starting() {
+        let gate = Gate::new(GateAt::BeforeReady);
+        let mut r = Real::starting("still-starting", &gate);
+        *r.m.sessions.lock().unwrap() = Some(r.held.list());
+        r.desk = r.desk.paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::ZERO);
+        for _ in 0..3 {
+            r.desk.pass(&r.bot, &r.m, now());
+        }
+        let said = r.bot.said();
+        assert!(said.len() == 2 && said[1].starts_with("Still starting \"Make the hero calmer\" in shop"), "{said:?}");
+        gate.open();
+        r.says("Started in shop");
+    }
+
+    /// What a start came to once the assistant's run no longer waited for
+    /// it: a start gets its line, one that failed or asks says so.
+    #[test]
+    fn oc03_a_late_start_of_the_assistants_is_said_whatever_it_came_to() {
+        let d = dir("late");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        let mut desk = desk(&d);
+        for (n, decision, says) in [(1, fake::started(), "Started in"), (2, fake::refused(gruntas_client::direction::failure::Failure::NotOptedIn), "Nothing was started for \"fix the login test\""), (3, fake::asked(), "Nothing was started yet for \"fix the login test\"")] {
+            chat_route::late(&d, "fix the login test", n, &decision, now()).unwrap();
+            desk.pass(&bot, &m, now());
+            assert!(bot.said().len() == n as usize && bot.said().last().unwrap().starts_with(says), "{:?}", bot.said());
+        }
+        assert!(chat_route::said_for(&d, 1, now()), "a started one can be stopped from its line");
     }
 
     /// Text the action takes long to leave unplaced, on a machine that is

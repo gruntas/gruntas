@@ -460,7 +460,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
             let names = a.chain.devices().iter().map(|x| (x.id().to_string(), shown_name(&a.chain, &x.id().to_string()))).collect();
             let status = machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions);
             // Last, as its time runs from here, as the run's does.
-            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions, inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text)).until(std::time::Instant::now() + chat_run_limit());
+            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions, inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text)).telling(late(dir)).until(std::time::Instant::now() + chat_run_limit());
             Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status, read: &read, acts })
         }
         Lane::Person => None,
@@ -505,11 +505,23 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
     }
 }
 
+/// Says in the chat of the daemon at `dir` what a start came to once its run
+/// had stopped waiting for it.
+pub(crate) fn late(dir: &Path) -> crate::assistant::chat::Late {
+    let dir = dir.to_path_buf();
+    std::sync::Arc::new(move |sentence, message, d| {
+        if let Err(e) = super::chat_route::late(&dir, sentence, message, d, jiff::Timestamp::now()) {
+            eprintln!("gruntas: what a start asked for in the chat came to could not be kept to be said: {e}");
+        }
+    })
+}
+
 /// `ask`'s answer from the machine called `name`, or that it gave none,
 /// `wait` after it was asked at the latest: `god::ask` waits that long for
 /// the answer, and a registry that hangs holds each of its calls for longer.
 fn within(name: &str, wait: std::time::Duration, ask: impl FnOnce() -> Result<HostAnswer, (String, String)> + Send + 'static) -> Result<HostAnswer, (String, String)> {
-    super::chat::by(ask)(std::time::Instant::now() + wait).unwrap_or_else(|| Err(("host_silent".into(), format!("{name} didn't answer within {} s", wait.as_secs()))))
+    let answer = super::chat::by(ask).map_err(|e| ("host_failed".to_string(), format!("this machine is too busy to ask {name} now, so nothing was sent: {e}")))?;
+    answer(std::time::Instant::now() + wait).unwrap_or_else(|| Err(("host_silent".into(), format!("{name} didn't answer within {} s", wait.as_secs()))))
 }
 
 /// The open decisions across the machines in `reach` that are announced

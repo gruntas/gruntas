@@ -47,7 +47,9 @@
 //!   answers on a thread of its own, one at a time, in order: a stop, a
 //!   message or new work typed while it runs waits for nothing. Nor does
 //!   it wait for work that is slow to start (`Placing`): the desk goes on
-//!   after `PLACING_WAIT`, and the start says its line when it has. A run has
+//!   after `PLACING_WAIT`, and the start says its line when it has, or once,
+//!   past `WORKING_AFTER`, that it is still starting. What is typed after it
+//!   still means it (`direction::routing`, "Requests at once"). A run has
 //!   the last 24 hours of the chat as context
 //!   (`assistant::chat::Context`), "typing…" sent while it runs and
 //!   "Working on it…" past `WORKING_AFTER`, then the reply sent labelled as
@@ -92,7 +94,7 @@ use crate::daemon::lists::Store;
 use gruntas_client::chat::{self, Act, AssistantFlag, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label};
 use gruntas_client::direction::hooks::HeldSession;
 use gruntas_client::direction::telegram::Counts;
-use gruntas_client::direction::RoutesChatsFlag;
+use gruntas_client::direction::{Origin, RoutesChatsFlag, SessionState};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{DecideRequest, HostAnswer};
 use gruntas_client::lists::{self, Choice, Decision, DecisionState, Refusal};
@@ -544,6 +546,10 @@ pub struct Desk {
     /// Whether a message was placed since the last pass said what waited to
     /// be said: its line waits for nothing (`take_placed`).
     placed: Arc<AtomicBool>,
+    /// Whether this pass left a typed message with the registry to try
+    /// again: what is acted on after it waits too, as "stop it" is about
+    /// what was typed before it.
+    put_off: bool,
 }
 
 /// How long one pass waits for the action to place what was typed, all of
@@ -552,6 +558,10 @@ pub struct Desk {
 const PLACING_WAIT: Duration = Duration::from_secs(1);
 /// The least it waits for each, once `PLACING_WAIT` is used.
 const PLACING_LEAST: Duration = Duration::from_millis(200);
+/// How long it waits, past either, for a message to reach the action at
+/// all: on a machine too busy to start its thread sooner, the next one must
+/// not get there first.
+const HANDED_WAIT: Duration = Duration::from_secs(5);
 
 /// One typed message on its way through the action, whichever thread that
 /// is on: kept as `Step::Placing` until it is dealt with.
@@ -614,7 +624,7 @@ impl Desk {
     pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
         // The items' desk takes no typed text, and leaves its record alone.
         let (asks, lost) = if takes == Takes::Items { (Asks::none(&dir), false) } else { Asks::open(&dir) };
-        Desk { asks: Arc::new(asks), lost, placed: Arc::default(), dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default(), routeless: None }
+        Desk { asks: Arc::new(asks), lost, placed: Arc::default(), dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default(), routeless: None, put_off: false }
     }
 
     /// With other times than the spec's, and the day told in `tz`: for tests.
@@ -667,6 +677,7 @@ impl Desk {
         };
         (self.failures, self.said) = (0, None);
         let mut took = false;
+        self.put_off = false;
         let placing_until = Instant::now() + PLACING_WAIT;
         // Read before `TAKEN`: a message placed in between is taken there,
         // or known to wait (`Placing::run`).
@@ -737,6 +748,7 @@ impl Desk {
         } else if self.takes != Takes::Items && !on {
             let _ = super::chat_route::unpin(&self.dir, now);
         }
+        self.still_placing(host, at(now));
         // One placed from here on is said by the next pass, at once.
         self.placed.store(false, Ordering::SeqCst);
         let _ = self.flush(link, now);
@@ -775,17 +787,45 @@ impl Desk {
         // the daemon ends in between (`chat_asks`). One that can't be kept,
         // or taken, is not acted on: it stays with the registry, and the
         // next pass tries again.
+        if std::mem::replace(&mut self.put_off, true) {
+            return false;
+        }
         let Ok(ask) = self.asks.placing(id, chat.message, text, quoted, now) else { return false };
         if !taken.add(&self.dir, id, now) {
             self.asks.done(&ask);
             return false;
         }
         let assistant = if on { None } else { host.assistant_machine() };
-        let placing = Placing { dir: self.dir.clone(), asks: self.asks.clone(), waiting: self.waiting.clone(), update: id.into(), ask, text: text.into(), message: chat.message, on, assistant, placed: self.placed.clone() };
+        let placing = Placing { dir: self.dir.clone(), asks: self.asks.clone(), waiting: self.waiting.clone(), update: id.into(), ask: ask.clone(), text: text.into(), message: chat.message, on, assistant, placed: self.placed.clone() };
         let done = match host.action() {
-            Some(action) => by(move || placing.run(&|r| action(r), now))(until.max(Instant::now() + PLACING_LEAST)),
+            Some(action) => {
+                let (hand, handed) = mpsc::channel();
+                let begun = by(move || {
+                    let direct = move |r| {
+                        let _ = hand.send(());
+                        action(r)
+                    };
+                    placing.run(&direct, now)
+                });
+                match begun {
+                    Ok(done) => {
+                        // Done without it, the sender is gone, and this too.
+                        let _ = handed.recv_timeout(HANDED_WAIT);
+                        done(until.max(Instant::now() + PLACING_LEAST))
+                    }
+                    // Nothing has it: left with the registry, as one that
+                    // could not be kept, and tried again by the next pass.
+                    Err(e) => {
+                        eprintln!("gruntas: a chat message waits, as this machine could not start a thread for it: {e}");
+                        taken.remove(&self.dir, id, now);
+                        self.asks.done(&ask);
+                        return false;
+                    }
+                }
+            }
             None => Some(placing.run(&|r| host.direct(r), now)),
         };
+        self.put_off = false;
         match done {
             Some(true) => drop(link.ack(id)),
             Some(false) => return false,
@@ -793,6 +833,23 @@ impl Desk {
             None => drop(link.send(&ChatSend::Typing)),
         }
         true
+    }
+
+    /// Each message placed for longer than `working_after` said once to be
+    /// still on its way: as a start when its session is held already, which
+    /// is known by the message it was asked in.
+    fn still_placing(&self, host: &dyn Host, now: Timestamp) {
+        let late = self.asks.late(self.working_after);
+        if late.is_empty() {
+            return;
+        }
+        let held = host.sessions_now().unwrap_or_default();
+        for a in late {
+            let of_it = |h: &&HeldSession| matches!(&h.origin, Some(Origin::Chat { chat, message }) if chat == chat::VIA && *message == a.message) && h.state != SessionState::Ended;
+            let what = held.iter().find(of_it).map_or_else(|| format!("Still working on \"{}\"", super::chat_asks::quote(&a.text)), |h| format!("Still starting \"{}\" in {}", lists::clean(&h.title), lists::clean(&h.project)));
+            let text = format!("{what}: it is taking longer than usual. You'll hear here once it is done, or if it can't be");
+            let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: None, text, buttons: Vec::new(), item: None, ring: None }, now);
+        }
     }
 
     /// The answer to `text` when it asks how work is going and what the
@@ -1127,11 +1184,41 @@ fn answering(c: &Arc<Config>, stop: &Arc<std::sync::atomic::AtomicBool>, asker: 
 const FACTS_WAIT: Duration = Duration::from_millis(1500);
 
 /// `f`'s answer, on a thread of its own, if it comes by `until`; past it
-/// `f` goes on, and what it says is dropped.
-pub(crate) fn by<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl FnOnce(Instant) -> Option<T> {
+/// `f` goes on, and what it says is dropped. `Err` when no thread could be
+/// started: `f` never runs.
+pub(crate) fn by<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::io::Result<impl FnOnce(Instant) -> Option<T>> {
+    by_or(f, drop)
+}
+
+/// `by`, an answer that comes too late handed to `late`: each answer goes
+/// to one of the two.
+pub(crate) fn by_or<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, late: impl FnOnce(T) + Send + 'static) -> std::io::Result<impl FnOnce(Instant) -> Option<T>> {
+    #[cfg(test)]
+    if tests::NO_THREADS.get() > 0 {
+        tests::NO_THREADS.set(tests::NO_THREADS.get() - 1);
+        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+    }
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new().name("chat-facts".into()).spawn(move || drop(tx.send(f())));
-    move |until| rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+    let gone = Arc::new(Mutex::new(false));
+    let left = gone.clone();
+    std::thread::Builder::new().name("chat-by".into()).spawn(move || {
+        let said = f();
+        let left = left.lock().unwrap_or_else(|p| p.into_inner());
+        if *left {
+            drop(left);
+            late(said);
+        } else {
+            let _ = tx.send(said);
+        }
+    })?;
+    Ok(move |until: Instant| {
+        rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok().or_else(|| {
+            let mut gone = gone.lock().unwrap_or_else(|p| p.into_inner());
+            let just = rx.try_recv().ok();
+            *gone = just.is_none();
+            just
+        })
+    })
 }
 
 /// This daemon as the chat's host: the designation read again from the
@@ -1229,7 +1316,7 @@ impl Host for Live<'_> {
 
     fn sessions_now(&self) -> Option<Vec<HeldSession>> {
         let held = super::direction::held()?;
-        by(move || held.list())(Instant::now() + FACTS_WAIT).or_else(|| super::direction::here().map(|h| h.list()))
+        by(move || held.list()).ok().and_then(|by| by(Instant::now() + FACTS_WAIT)).or_else(|| super::direction::here().map(|h| h.list()))
     }
 
     /// This machine's sessions by their worktrees and their boards' Tasks;
@@ -1240,13 +1327,14 @@ impl Host for Live<'_> {
             .iter()
             .map(|h| {
                 let h = h.clone();
-                (!h.worktree.is_empty() && Path::new(&h.worktree).is_dir()).then(|| by(move || super::direction::files_changed(&h)))
+                (!h.worktree.is_empty() && Path::new(&h.worktree).is_dir()).then(|| by(move || super::direction::files_changed(&h)).ok()).flatten()
             })
             .collect();
         let mut tasks = self.c.socket.parent().map(|dir| super::boards::board(dir, &self.device).tasks).unwrap_or_default();
         if held.iter().any(|h| h.worktree.is_empty())
             && let Some(Ok(a)) = self.c.announce.as_ref().map(|o| (o.keys)(false))
-            && let Some(Ok(read)) = by(move || super::boards::read(&a.api, &a.keys, &a.chain))(until)
+            && let Ok(read) = by(move || super::boards::read(&a.api, &a.keys, &a.chain))
+            && let Some(Ok(read)) = read(until)
         {
             tasks.extend(read.into_iter().filter_map(|r| r.board.ok()).flat_map(|b| b.tasks));
         }
@@ -1323,8 +1411,99 @@ impl Ringer for Outboxed<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// How often `by`, called on this thread, finds no thread to start.
+        pub(crate) static NO_THREADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// OC03: a typed message whose thread can't be started is not taken: it
+    /// stays with the registry, and the next pass places it, once, and
+    /// before the one typed after it.
+    #[test]
+    fn oc03_a_message_with_no_thread_for_it_is_tried_again() {
+        const IDS: [&str; 2] = ["00000000-0000-4000-8000-000000000301", "00000000-0000-4000-8000-000000000302"];
+        #[derive(Default)]
+        struct Chat {
+            acked: Mutex<Vec<String>>,
+            handed: Arc<Mutex<Vec<String>>>,
+        }
+        impl Link for Chat {
+            fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
+                let typed = |(n, text): (usize, &str)| ChatUpdate { id: IDS[n].into(), at: Timestamp::now().to_string(), input: gruntas_client::chat::ChatInput::Text { message: n as i64 + 1, text: text.into() } };
+                let acked = self.acked.lock().unwrap();
+                Ok(["make the hero calmer", "stop it"].into_iter().enumerate().map(typed).filter(|u| !acked.contains(&u.id)).collect())
+            }
+            fn ack(&self, id: &str) -> Result<(), String> {
+                self.acked.lock().unwrap().push(id.into());
+                Ok(())
+            }
+            fn send(&self, _: &ChatSend) -> Result<(), Unsent> {
+                Ok(())
+            }
+            fn flag(&self, _: &AssistantFlag) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        impl Host for Chat {
+            fn designated(&self) -> bool {
+                true
+            }
+            fn name(&self) -> String {
+                "studio".into()
+            }
+            fn account(&self) -> Option<String> {
+                None
+            }
+            fn remote(&self) -> Remote {
+                Remote::Steer
+            }
+            fn ask(&self, _: &str, _: i64, _: &crate::sync::assistant::Take<'_>) -> HostAnswer {
+                HostAnswer::refused("none", "none")
+            }
+            fn action(&self) -> Option<Arc<Action>> {
+                let handed = self.handed.clone();
+                Some(Arc::new(move |r| {
+                    handed.lock().unwrap().push(r.sentence);
+                    gruntas_client::direction::fake::started()
+                }))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("gruntas-oc03-no-thread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let chat = Chat::default();
+        let mut desk = Desk::taking(dir.clone(), Takes::Gruntas);
+        NO_THREADS.set(1);
+        desk.pass(&chat, &chat, Timestamp::now());
+        assert!(chat.acked.lock().unwrap().is_empty() && !taken(&dir, IDS[0]) && desk.asks.being_placed().is_empty(), "left with the registry");
+        assert!(chat.handed.lock().unwrap().is_empty(), "nor is what was typed after it acted on first");
+        desk.pass(&chat, &chat, Timestamp::now());
+        assert_eq!(*chat.acked.lock().unwrap(), IDS);
+        assert_eq!(*chat.handed.lock().unwrap(), ["make the hero calmer", "stop it"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC03: an answer that comes just as it is no longer waited for is
+    /// neither dropped nor given twice.
+    #[test]
+    fn oc03_an_answer_goes_to_the_one_who_waits_or_to_the_chat() {
+        let late = Arc::new(Mutex::new(0));
+        let mut in_time = 0;
+        for i in 0..200_u64 {
+            let l = late.clone();
+            let wait = Duration::from_micros(300 + i * 5);
+            let answer = by_or(move || std::thread::sleep(Duration::from_micros(600)), move |()| *l.lock().unwrap() += 1).unwrap();
+            in_time += usize::from(answer(Instant::now() + wait).is_some());
+        }
+        let until = Instant::now() + Duration::from_secs(20);
+        while in_time + *late.lock().unwrap() < 200 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(in_time + *late.lock().unwrap(), 200);
+    }
 
     /// OC03: a fact that is slow to read is answered without, inside the 5
     /// seconds a question about work has; one read in time is said.
@@ -1333,8 +1512,8 @@ mod tests {
         assert!(FACTS_WAIT * 2 < Duration::from_secs(5), "the sessions, then their work");
         let started = Instant::now();
         let (go, held) = mpsc::channel::<()>();
-        let slow = by(move || held.recv());
-        let quick = by(|| 7);
+        let slow = by(move || held.recv()).unwrap();
+        let quick = by(|| 7).unwrap();
         assert_eq!(quick(started + FACTS_WAIT), Some(7));
         assert!(slow(Instant::now() + Duration::from_millis(20)).is_none());
         assert!(started.elapsed() < Duration::from_secs(5));

@@ -228,6 +228,24 @@ pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Times
     Ok(false)
 }
 
+/// The action's decision on a start the assistant asked for in `sentence`,
+/// for the person's message `message`, that came once its run had stopped
+/// waiting: said as a message of its own. A start gets its route line; what
+/// started nothing says why, or what is still to be answered, and is sent
+/// again by the person, as its run was told.
+pub fn late(dir: &Path, sentence: &str, message: i64, d: &Decision, now: Timestamp) -> std::io::Result<()> {
+    let quoted = super::chat_asks::quote(sentence);
+    match d {
+        Decision::Started(_) => {
+            let mut line = Line::new(message, sentence, now);
+            line.shows(d.clone());
+            say(dir, &line, true, now)
+        }
+        Decision::Asked(a) => plain(dir, &format!("Nothing was started yet for \"{quoted}\". {} Send it again with your answer in it", gruntas_client::lists::clean(&a.question)), now),
+        d => plain(dir, &format!("Nothing was started for \"{quoted}\".\n{}", telegram::said(d).text), now),
+    }
+}
+
 /// The updates whose unplaced text this machine told the chat waits for
 /// the assistant (D16), by id, with when: left unacknowledged with the
 /// registry, which hands them to the assistant's machine, and neither

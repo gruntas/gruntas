@@ -302,7 +302,7 @@ pub fn build_routed<R: gruntas_client::direction::Router + 'static>(parts: Parts
     let projects = parts.projects;
     let routing = Arc::new(Routing::new(everywhere.clone(), projects));
     let ending: Arc<dyn HeldSessions> = Arc::new(Ending { store: parts.here, on_end: parts.on_end });
-    let path = StartPath::new(parts.policy, parts.hold, ending, parts.engine, parts.place);
+    let path = StartPath::focusing(parts.policy, parts.hold, ending, parts.engine, parts.place, Some(routing.clone()));
     let ask_first = parts.ask_first;
     (Direct::new(router(routing), path.clone(), everywhere, ask_first), path)
 }
