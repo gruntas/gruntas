@@ -242,15 +242,16 @@ fn changed(top: &Path) -> Result<Vec<String>, String> {
 /// When the file `rel` of the repository whose top is `top` was last
 /// committed, on the branch that is out or by a commit made in this checkout
 /// on any (its HEAD's reflog, which no other worktree writes): none when it
-/// never was.
+/// never was. By when it was authored: an amend or a rebase makes a commit
+/// anew, and need not hold what was uncommitted then.
 fn committed_ms(top: &Path, rel: &str) -> Option<i64> {
     let log = |args: &[&str]| -> Option<String> {
         let out = gruntas_api::git::query(top).ok()?.args(["--literal-pathspecs", "log"]).args(args).args(["--", rel]).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let here = log(&["-1", "--format=%ct commit"]).unwrap_or_default();
+    let here = log(&["-1", "--format=%at commit"]).unwrap_or_default();
     // What else moved HEAD, a checkout or a pull, committed nothing.
-    let made = log(&["-g", "--format=%ct %gs", "HEAD"]).unwrap_or_default();
+    let made = log(&["-g", "--format=%at %gs", "HEAD"]).unwrap_or_default();
     here.lines().chain(made.lines()).filter_map(|l| l.split_once(' ')).filter(|(_, how)| how.starts_with("commit")).filter_map(|(at, _)| at.parse::<i64>().ok()).max().map(|s| s * 1000)
 }
 
@@ -515,8 +516,7 @@ mod tests {
         };
         let write = |file: &str, text: &str| std::fs::write(top.join(file), text).unwrap();
         // The base commit is older than any edit here.
-        let old = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&top).env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success(), "git {args:?}");
-        old(&["commit", "--quiet", "--amend", "--no-edit"]);
+        git(&top, &["commit", "--quiet", "--amend", "--no-edit", "--date", "2020-01-01T00:00:00Z"]);
         git(&top, &["reflog", "expire", "--expire=all", "--all"]);
         let main = || git(&top, &["checkout", "--quiet", "-"]);
 
@@ -551,6 +551,31 @@ mod tests {
         git(&top, &["commit", "--quiet", "-m", "theirs", "src/b.rs"]);
         write("src/b.rs", "mine\n");
         assert_eq!(state(&top, &mine(), &[theirs("src/b.rs", false)]).unwrap(), Own::default());
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: a commit only made anew since another session's edit, its
+    /// message amended, does not hold that edit: still refused, on this
+    /// branch and by an amend made here on another.
+    #[test]
+    fn oc07_an_amend_since_commits_no_ones_edit() {
+        let top = repo("amend");
+        let mine = || Asker::Session(claude(&top, "mine", LONG_AGO, &["src/a.rs"]));
+        let theirs = || {
+            let s = claude(&top, "theirs", LONG_AGO, &["src/a.rs"]);
+            an_hour_old(s.log.as_ref().unwrap());
+            s
+        };
+        git(&top, &["commit", "--quiet", "--amend", "--no-edit", "--date", "2020-01-01T00:00:00Z"]);
+        git(&top, &["reflog", "expire", "--expire=all", "--all"]);
+        std::fs::write(top.join("src/a.rs"), "theirs and mine\n").unwrap();
+        let refused = || state(&top, &mine(), &[theirs()]).unwrap_err().contains("may have some of another");
+        assert!(refused());
+        git(&top, &["checkout", "--quiet", "-b", "amended"]);
+        git(&top, &["commit", "--quiet", "--amend", "-m", "said better"]);
+        assert!(refused(), "amended on this branch");
+        git(&top, &["checkout", "--quiet", "-"]);
+        assert!(refused(), "amended on another");
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
