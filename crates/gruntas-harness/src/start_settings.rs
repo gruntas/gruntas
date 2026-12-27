@@ -10,7 +10,10 @@
 //!   started from a chat, set at a terminal with `gruntas trust --chat`
 //!   (`failure::OPT_IN_COMMAND`). Each is kept by its root's path and by
 //!   the identity of its `.git` on this machine's disk, so a clone made
-//!   elsewhere, or one made again at the same path, is not opted in.
+//!   elsewhere, or one made again at the same path, is not opted in. Each
+//!   lasts `failure::OPT_IN_DAYS` days from when it was given
+//!   (`ChatOptIns::standing`), and the same command renews it; one that
+//!   does not say when it was given is over.
 //! - **The day's count** of chat starts (D13's cap), counted here, on the
 //!   machine that runs the work (`Count`).
 //!
@@ -19,7 +22,7 @@
 use gruntas_client::add_machine::AtTerminal;
 use gruntas_client::direction::failure::{self, Refusal};
 use gruntas_client::direction::hooks::HeldSessions;
-use gruntas_client::direction::policy::{self, ChatStarts, Policy};
+use gruntas_client::direction::policy::{self, ChatStarts, OptIn, Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -95,7 +98,37 @@ struct OptedIn {
     root: String,
     /// Its `.git`'s identity on this disk when it was opted in (`identity`).
     git: String,
+    /// When it was given, in milliseconds since the Unix epoch. None in a
+    /// record made before authorizations had a date: over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given_ms: Option<i64>,
 }
+
+impl OptedIn {
+    /// When it ends, when it says when it was given; one given ahead of the
+    /// clock at `now_ms` (a date written by hand, or a clock set back by more
+    /// than `SKEW_MS`) says nothing.
+    fn ends_ms(&self, now_ms: i64) -> Option<i64> {
+        self.given_ms.filter(|g| *g <= now_ms.saturating_add(SKEW_MS)).and_then(|g| g.checked_add(OPT_IN_MS))
+    }
+
+    /// Whether it still stands at `now_ms`: given within `OPT_IN_DAYS`.
+    fn stands(&self, now_ms: i64) -> bool {
+        self.ends_ms(now_ms).is_some_and(|e| now_ms < e)
+    }
+}
+
+/// How far a clock may step back after an authorization is given and it
+/// still stands: what a time server corrects.
+const SKEW_MS: i64 = 5 * 60 * 1000;
+
+/// How long an authorization lasts.
+const OPT_IN_MS: i64 = failure::OPT_IN_DAYS * 24 * 60 * 60 * 1000;
+
+/// What a repository's entry was before `ChatOptIns::opt_in` replaced it,
+/// to put back (`ChatOptIns::restore`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before(Option<OptedIn>);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct OptIns {
@@ -127,12 +160,23 @@ fn identity(root: &Path) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct ChatOptIns {
     path: PathBuf,
+    /// Now, in milliseconds since the Unix epoch.
+    now: fn() -> i64,
+}
+
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
 }
 
 impl ChatOptIns {
     /// The opt-in file in gruntas's home `home`.
     pub fn new(home: &Path) -> ChatOptIns {
-        ChatOptIns { path: home.join(OPT_IN_FILE) }
+        ChatOptIns { path: home.join(OPT_IN_FILE), now: now_ms }
+    }
+
+    /// As `new`, on a clock the caller sets.
+    pub fn on(home: &Path, now: fn() -> i64) -> ChatOptIns {
+        ChatOptIns { now, ..ChatOptIns::new(home) }
     }
 
     fn read(&self) -> Result<OptIns, String> {
@@ -158,27 +202,50 @@ impl ChatOptIns {
         canonical.starts_with(root) || given.starts_with(root)
     }
 
-    /// Whether `root`, a repository's root, takes sessions started from a
-    /// chat on this machine: it was opted in here, it is the same `.git` it
-    /// was, and the opt-in is not kept inside it. A file that does not read
-    /// opts nothing in.
-    pub fn opted_in(&self, root: &Path) -> bool {
+    /// `root`'s entry, a repository's root, when it was opted in on this
+    /// machine, however long ago: it is the same `.git` it was, and the
+    /// opt-in is not kept inside it. A file that does not read opts nothing
+    /// in.
+    fn entry(&self, root: &Path) -> Option<OptedIn> {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         if self.inside(&root) {
-            return false;
+            return None;
         }
-        let (Ok(listed), Some(git)) = (self.read(), identity(&root)) else { return false };
+        let (listed, git) = (self.read().ok()?, identity(&root)?);
         // Kept inside any repository it lists, a session there could have
         // written every entry: none counts.
         if listed.repositories.iter().any(|r| self.inside(Path::new(&r.root))) {
-            return false;
+            return None;
         }
         let key = root.display().to_string();
-        listed.repositories.iter().any(|r| r.root == key && r.git == git)
+        listed.repositories.into_iter().find(|r| r.root == key && r.git == git)
     }
 
-    /// Opts `root` in, at a terminal (`at`).
-    pub fn opt_in(&self, root: &Path, at: AtTerminal) -> Result<(), String> {
+    /// Whether `root` takes sessions started from a chat on this machine
+    /// now, or did until its authorization ran out.
+    pub fn standing(&self, root: &Path) -> OptIn {
+        match self.entry(root) {
+            None => OptIn::No,
+            Some(e) if e.stands((self.now)()) => OptIn::Yes,
+            Some(_) => OptIn::Expired,
+        }
+    }
+
+    /// Whether `root` takes sessions started from a chat now.
+    pub fn opted_in(&self, root: &Path) -> bool {
+        self.standing(root) == OptIn::Yes
+    }
+
+    /// When `root`'s authorization ends or ended, in milliseconds since the
+    /// Unix epoch; None without one, or for one that does not say when it
+    /// was given, or says a time still to come.
+    pub fn ends_ms(&self, root: &Path) -> Option<i64> {
+        self.entry(root)?.ends_ms((self.now)())
+    }
+
+    /// Authorizes `root`, at a terminal (`at`), for `OPT_IN_DAYS` days from
+    /// now, or renews it for as long from now. What it replaced.
+    pub fn opt_in(&self, root: &Path, at: AtTerminal) -> Result<Before, String> {
         let _ = at;
         let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
         if self.inside(&root) {
@@ -188,8 +255,21 @@ impl ChatOptIns {
         let _disk = self.lock()?;
         let mut listed = self.read()?;
         let key = root.display().to_string();
+        let before = Before(listed.repositories.iter().find(|r| r.root == key).cloned());
         listed.repositories.retain(|r| r.root != key && Path::new(&r.root).exists());
-        listed.repositories.push(OptedIn { root: key, git });
+        listed.repositories.push(OptedIn { root: key, git, given_ms: Some((self.now)()) });
+        listed.repositories.sort_by(|a, b| a.root.cmp(&b.root));
+        self.write(&listed).map(|()| before)
+    }
+
+    /// Puts back what `opt_in` replaced for `root`, when the command that
+    /// gave it failed: a failed renewal never lengthens one.
+    pub fn restore(&self, root: &Path, before: Before) -> Result<(), String> {
+        let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf()).display().to_string();
+        let _disk = self.lock()?;
+        let mut listed = self.read()?;
+        listed.repositories.retain(|r| r.root != key);
+        listed.repositories.extend(before.0);
         listed.repositories.sort_by(|a, b| a.root.cmp(&b.root));
         self.write(&listed)
     }
@@ -302,7 +382,7 @@ pub fn policy<'a>(home: &Path, held: Arc<dyn HeldSessions>, root_of: impl Fn(&st
     let opt_ins = ChatOptIns::new(home);
     Policy {
         held: Box::new(move |s| held.get(s)),
-        opted_in: Box::new(move |project| root_of(project).is_some_and(|root| opt_ins.opted_in(&root))),
+        opted_in: Box::new(move |project| root_of(project).map_or(OptIn::No, |root| opt_ins.standing(&root))),
         sandboxed: sandboxed(),
         starts: Box::new(Count::new(home)),
     }
@@ -377,7 +457,7 @@ mod tests {
         // could: none is read from the repository.
         std::fs::create_dir_all(clone.join(".gruntas")).unwrap();
         std::fs::write(clone.join(".gruntas/config.json"), r#"{"start": "go", "chat": true}"#).unwrap();
-        std::fs::write(clone.join(".gruntas").join(OPT_IN_FILE), serde_json::to_vec(&OptIns { repositories: vec![OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap() }] }).unwrap()).unwrap();
+        std::fs::write(clone.join(".gruntas").join(OPT_IN_FILE), serde_json::to_vec(&OptIns { repositories: vec![OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap(), given_ms: Some(now_ms()) }] }).unwrap()).unwrap();
         assert!(!ChatOptIns::new(&clone.join(".gruntas")).opted_in(&clone), "a home inside the tree opts nothing in");
         assert!(ChatOptIns::new(&clone.join(".gruntas")).opt_in(&clone, at()).is_err());
         assert_eq!(dial(&clone), Dial::Ask, "the dial is not the repository's either");
@@ -398,12 +478,57 @@ mod tests {
         // included (a session there could have written them all).
         let inner = again.join("nested-home");
         std::fs::create_dir_all(&inner).unwrap();
-        let listed = OptIns { repositories: vec![OptedIn { root: again.display().to_string(), git: identity(&again).unwrap() }, OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap() }] };
+        let listed = OptIns { repositories: vec![OptedIn { root: again.display().to_string(), git: identity(&again).unwrap(), given_ms: Some(now_ms()) }, OptedIn { root: clone.display().to_string(), git: identity(&clone).unwrap(), given_ms: Some(now_ms()) }] };
         std::fs::write(inner.join(OPT_IN_FILE), serde_json::to_vec(&listed).unwrap()).unwrap();
         assert!(!ChatOptIns::new(&inner).opted_in(&clone));
         // A file that does not read opts nothing in.
         std::fs::write(home.join(OPT_IN_FILE), "{").unwrap();
         assert!(!ins.opted_in(&again));
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// An authorization lasts 30 days from when it was given, and the same
+    /// command renews it for 30 from then; one recorded before it had a
+    /// date, or dated ahead of the clock, is over. A failed renewal leaves
+    /// what was there.
+    #[test]
+    fn d13_an_authorization_lasts_30_days_and_renews_and_an_undated_one_is_over() {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        const T0: i64 = 1_798_000_000_000;
+        let b = base("expiry");
+        let home = b.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let shop = repo(&b.join("shop"));
+        let given = ChatOptIns::on(&home, || T0);
+        assert_eq!((given.standing(&shop), given.ends_ms(&shop)), (OptIn::No, None));
+        given.opt_in(&shop, at()).unwrap();
+        assert_eq!(given.ends_ms(&shop), Some(T0 + 30 * DAY));
+        assert_eq!(ChatOptIns::on(&home, || T0 + 30 * DAY - 1).standing(&shop), OptIn::Yes, "to the last moment");
+        let over = ChatOptIns::on(&home, || T0 + 30 * DAY);
+        assert_eq!((over.standing(&shop), over.opted_in(&shop)), (OptIn::Expired, false));
+        let back = ChatOptIns::on(&home, || T0 - 60 * 1000);
+        assert_eq!((back.standing(&shop), back.ends_ms(&shop)), (OptIn::Yes, Some(T0 + 30 * DAY)), "a clock corrected by a minute");
+        let ahead = ChatOptIns::on(&home, || T0 - DAY);
+        assert_eq!((ahead.standing(&shop), ahead.ends_ms(&shop)), (OptIn::Expired, None), "dated ahead of the clock: over, and no day to come named as its end");
+        // Renewed: 30 days from now; put back when the command fails.
+        let before = over.opt_in(&shop, at()).unwrap();
+        assert_eq!((over.standing(&shop), over.ends_ms(&shop)), (OptIn::Yes, Some(T0 + 60 * DAY)));
+        over.restore(&shop, before).unwrap();
+        assert_eq!(over.standing(&shop), OptIn::Expired);
+        // As an older gruntas wrote it: no date.
+        let git = identity(&shop).unwrap();
+        std::fs::write(home.join(OPT_IN_FILE), serde_json::json!({"repositories": [{"root": shop, "git": git}]}).to_string()).unwrap();
+        assert_eq!((given.standing(&shop), given.ends_ms(&shop)), (OptIn::Expired, None));
+        // Through the policy: refused with the line and the renewing command.
+        if sandboxed() {
+            let held: Arc<dyn HeldSessions> = Arc::new(gruntas_client::direction::fake::FakeHeld::default());
+            let s = shop.clone();
+            let p = policy(&home, held, move |_| Some(s.clone()));
+            let a = PolicyAsk { turn: Turn::Start, project: "shop".into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, harness: Harness::Claude, session: None, origin: None, from_here: true };
+            assert_eq!(p.may(&a), PolicyAnswer::Refuse(failure::opt_in_expired("shop")));
+            ChatOptIns::new(&home).opt_in(&shop, at()).unwrap();
+            assert_eq!(p.may(&a), PolicyAnswer::Allow(Profile::Chat), "renewed");
+        }
         let _ = std::fs::remove_dir_all(&b);
     }
 

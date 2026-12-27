@@ -833,9 +833,9 @@ mod tests {
     #[test]
     fn r_dir_15_the_start_tool_starts_a_chat_s_work_under_its_limits() {
         use gruntas_client::direction::failure;
-        use gruntas_client::direction::policy::{self, Counted, Policy};
+        use gruntas_client::direction::policy::{self, Counted, OptIn, Policy};
         let none = |_: &str, _: &HostCommand, _: Duration| Err(("none".to_string(), "no machine".to_string()));
-        let policed = |opted_in: bool, sandboxed: bool| Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(move |_| opted_in), sandboxed, starts: Box::new(Counted::default()) }, asked: Mutex::default() };
+        let policed = |opted_in: bool, sandboxed: bool| Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed, starts: Box::new(Counted::default()) }, asked: Mutex::default() };
         let start = json!({ "sentence": "fix the login test in gruntas", "project": "gruntas" });
         let msg = "can you fix the login test in gruntas? thanks";
         let acts_said = |message: i64, action: Option<&'static dyn Action>, said: &str| Acts::new(message, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(action, said);
@@ -893,9 +893,9 @@ mod tests {
     /// message saying not to starts nothing.
     #[test]
     fn r_dir_15_the_start_tool_sends_only_the_persons_whole_message() {
-        use gruntas_client::direction::policy::{Counted, Policy};
+        use gruntas_client::direction::policy::{Counted, OptIn, Policy};
         let none = |_: &str, _: &HostCommand, _: Duration| Err(("none".to_string(), "no machine".to_string()));
-        let action: &'static Policed<'static> = Box::leak(Box::new(Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) }, asked: Mutex::default() }));
+        let action: &'static Policed<'static> = Box::leak(Box::new(Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(|_| OptIn::Yes), sandboxed: true, starts: Box::new(Counted::default()) }, asked: Mutex::default() }));
         let start = |said: &str, sentence: &str, project: Option<&str>| Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(action), said).call(tool::START, &json!({ "sentence": sentence, "project": project }));
         // Negation: the model's sub-span drops the "don't".
         for said in ["please don't delete the staging branch in cloud", "do not delete the staging branch in cloud", "never delete the staging branch in cloud", "pls don\u{2019}t delete the staging branch in cloud"] {

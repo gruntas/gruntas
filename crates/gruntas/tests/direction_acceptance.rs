@@ -37,7 +37,7 @@
 use gruntas_client::direction::action::Direct;
 use gruntas_client::direction::fake::FakeHeld;
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Profile, Route, Routed, Router, StartedBy};
-use gruntas_client::direction::policy::{Counted, Policy};
+use gruntas_client::direction::policy::{Counted, OptIn, Policy};
 use gruntas_client::direction::routing::{Project, Routing};
 use gruntas_client::direction::{choice, Act, Action, Answer, AskKind, Asked, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use gruntas_client::host_command::{HostAnswer, HostCommand};
@@ -254,7 +254,7 @@ impl World {
                 w.machines.iter().filter(|m| m.name != name).flat_map(|m| held_announced(&w.candidate(m, false).announcement)).collect()
             };
             let h = held.clone();
-            let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
+            let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| OptIn::Yes), sandboxed: true, starts: Box::new(Counted::default()) });
             let projects = || ["shop", "shop-api", "gruntas", "cloud", "pairing"].iter().map(|p| Project::named(*p)).collect();
             let parts = Parts {
                 here: held.clone(),

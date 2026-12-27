@@ -152,6 +152,11 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
 
     let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
     assert!(ok && screen.contains("takes sessions from a chat now"), "{screen}");
+    // It says what it allows, for how long, and how to renew and end it.
+    let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in ["for 30 days, until ", "run any command without asking, in a sandbox", "not your keys, logins or other projects", "Merges, deploys and anything outside the sandbox still ask you", "not signed", "run gruntas trust --chat here again", "gruntas trust --chat --revoke"] {
+        assert!(flat.contains(said), "{said:?}: {screen}");
+    }
     println!("$ gruntas trust --chat   # at a terminal\n{screen}");
     assert_eq!(b.chat_listed(), std::slice::from_ref(&repo));
     // Kept in gruntas's home: nothing in the repo changed.
@@ -168,6 +173,26 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
     std::fs::remove_dir_all(b.repo()).unwrap();
     std::fs::rename(&old, b.repo()).unwrap();
     assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "the opted-in .git, back");
+
+    // The list says when it ends, in words and in JSON.
+    let listed = said(&b.piped(&["trust", "--list", "--format", "human"], false));
+    assert!(listed.contains("takes sessions from a chat until "), "{listed}");
+    let ends = |b: &Sandbox| -> Value { serde_json::from_slice::<Value>(&b.piped(&["trust", "--list", "--json"], false).stdout).unwrap()["data"]["chat_authorizations"].clone() };
+    assert_eq!((&ends(&b)[0]["directory"], &ends(&b)[0]["expired"], ends(&b)[0]["expires"].is_string()), (&json!(repo), &json!(false), true));
+    // As an older gruntas kept it, with no date: over, and renewed only by
+    // a person at a terminal running the same command.
+    let file = b.root.join("home/.gruntas/chat-opt-in.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["repositories"][0].as_object_mut().unwrap().remove("given_ms").expect("it is dated");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    assert!(b.chat_listed().is_empty(), "undated is over");
+    assert_eq!((&ends(&b)[0]["expired"], &ends(&b)[0]["expires"]), (&json!(true), &Value::Null));
+    let listed = said(&b.piped(&["trust", "--list", "--format", "human"], false));
+    assert!(listed.contains("have expired") && listed.contains("gruntas trust --chat"), "{listed}");
+    assert!(!b.piped(&["trust", "--chat"], false).status.success() && !b.at_terminal(&b.repo(), &["trust", "--chat"], true).0);
+    assert!(b.chat_listed().is_empty(), "neither a script nor an agent renews it");
+    assert!(b.at_terminal(&b.repo(), &["trust", "--chat"], false).0);
+    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "renewed");
 
     // Out from anywhere, the trust kept.
     let out = b.piped(&["trust", "--chat", "--revoke"], true);

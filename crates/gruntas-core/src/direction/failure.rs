@@ -133,6 +133,17 @@ pub fn not_signed_in(harness: Harness) -> Refusal {
 /// the repo. U08 implements exactly this command.
 pub const OPT_IN_COMMAND: &str = "gruntas trust --chat";
 
+/// How long one authorization to take sessions from a chat lasts, in days
+/// from when it was given (the owner's decision of 2026-12-27, amending
+/// D13). `OPT_IN_COMMAND` gives it, and renews it.
+pub const OPT_IN_DAYS: i64 = 30;
+
+/// `project`'s authorization to take sessions from a chat ran out: the same
+/// failure as none, its line saying so.
+pub fn opt_in_expired(project: &str) -> Refusal {
+    Refusal::new(Failure::NotOptedIn, format!("{project} took sessions from a chat for {OPT_IN_DAYS} days, and they are over"), "To renew it, at a terminal in its clone, run", OPT_IN_COMMAND)
+}
+
 /// `project` is not opted in to sessions started from a chat (D13).
 pub fn not_opted_in(project: &str) -> Refusal {
     Refusal::new(Failure::NotOptedIn, format!("{project} does not take sessions from a chat yet"), "At a terminal, in its clone, run", OPT_IN_COMMAND)

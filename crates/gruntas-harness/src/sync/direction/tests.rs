@@ -4,7 +4,7 @@ use crate::sync::start::fakes::FakeEngine;
 use crate::sync::start_place::DaemonPlace;
 use gruntas_client::direction::fake::{self, FakeAction, FakeHeld, OTHER, SESSION};
 use gruntas_client::direction::hooks::{End, Profile, StartedBy};
-use gruntas_client::direction::policy::{Counted, Policy};
+use gruntas_client::direction::policy::{Counted, OptIn, Policy};
 use gruntas_client::direction::{Decision, Entrance, Intent, Origin};
 use gruntas_client::host_command::HostCommand;
 use gruntas_client::presence::{AnnouncedRepository, Announcement, Capacity, Slots};
@@ -145,7 +145,7 @@ fn local_direct(here: FakeHeld, room: usize, request: Request) -> (Decision, usi
         Ok(Some(HostAnswer::Directed(Box::new(fake::started()))))
     };
     let h = here.clone();
-    let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
+    let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| OptIn::Yes), sandboxed: true, starts: Box::new(Counted::default()) });
     let (action, _path) = build(Parts {
         here,
         others,
