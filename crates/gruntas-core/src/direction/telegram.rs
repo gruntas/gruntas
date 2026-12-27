@@ -13,7 +13,8 @@
 //!   tap confirms it (D5, rule 2).
 //! - Done: `✓ Done · <title> · <project>`, the PR's link under it, with
 //!   `[Open PR #N] [Follow up]`. Failed and crashed: the same line, why
-//!   under it, with `[Follow up]`.
+//!   under it, and no `[Follow up]`: nothing reads a failed session's
+//!   messages, so a reply is not offered.
 //! - A question: at most 3 lines, its choices as buttons.
 //! - A failure: one line, the fix's command alone on the next, and one
 //!   button, `[Try again]`. Never a button that runs the fix: a fix is a
@@ -305,12 +306,12 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
         End::Crashed => {
             let r = super::failure::crashed(crashed_title);
             let why = o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()).map(|r| format!("{}. ", line(&r))).unwrap_or_default();
-            Said::new(format!("✗ Crashed · {title} · {project}\n{why}Its work is kept. {}:\n{}", r.fix.label, line(&r.fix.command)), vec![follow])
+            Said::new(format!("✗ Crashed · {title} · {project}\n{why}Its work is kept. {}:\n{}", r.fix.label, line(&r.fix.command)), Vec::new())
         }
         // Why, in one line, as the terminal says it (D18).
         End::Failed | End::Unknown => match o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()) {
-            Some(why) => Said::new(format!("✗ Failed · {title} · {project}\n{}", line(&why)), vec![follow]),
-            None => Said::new(format!("✗ Failed · {title} · {project}"), vec![follow]),
+            Some(why) => Said::new(format!("✗ Failed · {title} · {project}\n{}", line(&why)), Vec::new()),
+            None => Said::new(format!("✗ Failed · {title} · {project}"), Vec::new()),
         },
     }
 }

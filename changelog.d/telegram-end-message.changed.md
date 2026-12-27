@@ -3,5 +3,6 @@
   project, the pull request's link or the reason, and its buttons. Before,
   Gruntas only edited its earlier message, which Telegram never notifies
   you of. That message is still edited, so scrolling back shows how the
-  work ended. Reply to the new one to continue the session. A session you
-  stopped yourself sends nothing new.
+  work ended. Reply to a done one to continue the session. A session you
+  stopped or interrupted yourself sends nothing new. A turn that fails or
+  crashes midway now says so, where it used to be reported as done.

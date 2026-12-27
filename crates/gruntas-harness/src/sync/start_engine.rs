@@ -38,10 +38,14 @@
 //!   for as long as it runs, which hands every approval and question to the
 //!   question hold (`Events::asked`), rather than lingering 60 s and
 //!   leaving later ones to be refused.
+//! - **A turn's end** ([`over`]): done only when the turn completed. An
+//!   interrupt the person asked for ([`interrupt_asked`]) is a stop; one
+//!   they did not (an agent's, the daemon going, the harness's own) is a
+//!   failure, as a turn's error is; a harness whose process died crashed.
 
-use super::start::{Begun, Engine, Events, Plan};
+use super::start::{Begun, Engine, Events, Plan, TurnOver};
 use crate::daemon::client::{Client, ConnectError};
-use crate::protocol::{Attendance, Command, LiveEvent, LogBody, ModelRef, PermissionMode, Rollover, StreamLine};
+use crate::protocol::{Attendance, Command, LiveEvent, LogBody, ModelRef, PermissionMode, Rollover, RunResult, StreamLine, TurnStatus};
 use gruntas_client::direction::failure::{self, Fix, Refusal};
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
 use gruntas_client::direction::{Entrance, Harness, Origin, Request, SessionState};
@@ -500,11 +504,80 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A client asked, as `origin`, for `session`'s running turn to be
+/// interrupted: told by the daemon as it takes the command, so before that
+/// turn ends. An agent's is not the person's stop, and may yet be refused
+/// (`steer::check`); one with no origin is a terminal's.
+pub fn interrupt_asked(session: &str, origin: Option<&crate::protocol::Origin>) {
+    if origin.is_some_and(|o| o.kind == crate::protocol::OriginKind::Agent) {
+        return;
+    }
+    let mut a = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    a.retain(|s| s != session);
+    a.push(session.to_string());
+    // Most are sessions nothing here started, whose turns nobody takes.
+    let over = a.len().saturating_sub(64);
+    a.drain(..over);
+}
+
+/// Whether the person asked for an interrupt of `session` since last taken.
+fn take_asked(session: &str) -> bool {
+    let mut a = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let before = a.len();
+    a.retain(|s| s != session);
+    a.len() < before
+}
+
+/// Whether a turn's error `code` says its harness's process died: Claude
+/// Code's or Codex's, pi's, or pi's gate, which runs inside pi and goes
+/// with it (a pi that outlives it is stopped).
+pub fn harness_died(code: &str) -> bool {
+    matches!(code, "backend_exited" | "pi_exited" | "pi_gate_lost")
+}
+
+/// How a turn that started ended, by what the daemon answered for it;
+/// `asked` when the person asked for its interrupt.
+fn over(harness: Harness, asked: bool, done: Result<Option<RunResult>, crate::engine::EngineError>) -> TurnOver {
+    let (status, error, instance) = match done {
+        Ok(Some(r)) => (Some(r.status), r.error, r.model.instance),
+        Ok(None) => (None, None, String::new()),
+        Err(e) => (None, Some(e.info()), String::new()),
+    };
+    match (status, error) {
+        (Some(TurnStatus::Completed), _) => TurnOver::Done,
+        _ if asked => TurnOver::Stopped,
+        (_, Some(e)) if harness_died(&e.code) => TurnOver::Crashed(format!("{} exited before it finished", harness.name())),
+        (_, Some(e)) => TurnOver::Failed(why(harness, &instance, &e)),
+        (Some(TurnStatus::Interrupted), None) => TurnOver::Failed("It was interrupted before it finished".into()),
+        (_, None) => TurnOver::Failed("It ended without saying why".into()),
+    }
+}
+
+/// Why a turn on the account `instance` failed, as a chat may show it: the
+/// catalog's line where it has one, else the error's first sentence, without
+/// the account. What follows it says how to go on at a terminal, by the
+/// session's id or with another message, which a failed session does not
+/// take.
+fn why(harness: Harness, instance: &str, e: &crate::protocol::ErrorInfo) -> String {
+    match e.code.as_str() {
+        "rate_limited" | "usage_limit" => failure::out_of_usage(e.resets_at_ms.map(crate::host::clock).as_deref()).line,
+        "not_authenticated" => failure::not_signed_in(harness).line,
+        "backend_resume_failed" => format!("{} could not open its session again", harness.name()),
+        _ => {
+            let first = super::direction::first_sentence(&e.message);
+            if instance.is_empty() { first.to_string() } else { first.replace(&format!(" on {instance}"), "") }
+        }
+    }
+}
+
 /// Runs `cmd` on a client of the daemon connected in `cwd` that answers
 /// approvals, on a thread of its own, for the whole turn: its session id is
 /// sent back once the turn has started (or why it did not), each approval
-/// handed to `events` as a question, and the turn's end told to `events`.
-fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<ModelRef>, cmd: Command, events: Events) -> Result<String, Refusal> {
+/// handed to `events` as a question, and how the turn ended ([`over`]) told
+/// to `events`, `harness` named in it.
+fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<ModelRef>, (harness, cmd): (Harness, Command), events: Events) -> Result<String, Refusal> {
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, Refusal>>();
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
@@ -521,6 +594,10 @@ fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<Model
                 && let Err(e) = d.execute(Command::SwitchModel { session_id: None, model, origin: None }, tokio::sync::mpsc::channel(1).0).await
             {
                 return drop(tx.send(Err(engine_refusal(e))));
+            }
+            // One asked before this turn is not this turn's.
+            if let Command::Prompt { session_id: Some(s), .. } = &cmd {
+                take_asked(s);
             }
             let (out, mut lines) = tokio::sync::mpsc::channel(256);
             let run = d.execute(cmd, out);
@@ -540,7 +617,7 @@ fn run_turn(socket: PathBuf, cwd: PathBuf, version: String, switch: Option<Model
                     },
                     done = &mut run => {
                         match (&session, done) {
-                            (Some(s), _) => events.turn_ended(s),
+                            (Some(s), done) => events.turn_ended(s, over(harness, take_asked(s), done)),
                             (None, Err(e)) => drop(tx.send(Err(engine_refusal(e)))),
                             (None, Ok(_)) => drop(tx.send(Err(host_refusal("not_started", "The session ended before its turn started. Send it again")))),
                         }
@@ -638,7 +715,7 @@ impl Engine for DaemonEngine {
             discard(live, true);
             return Err(super::start::no_session());
         }
-        let started = run_turn(self.m.socket.clone(), wt.path.clone(), self.m.version.clone(), Some(model.clone()), plan_prompt(plan, model, mode, self.parent_of(plan)), events);
+        let started = run_turn(self.m.socket.clone(), wt.path.clone(), self.m.version.clone(), Some(model.clone()), (plan.harness, plan_prompt(plan, model, mode, self.parent_of(plan))), events);
         let session = match started {
             Ok(s) => s,
             Err(r) => {
@@ -656,7 +733,7 @@ impl Engine for DaemonEngine {
         }
         // The mode it began in; one held from before a restart, `default`.
         let mode = self.live.lock().unwrap_or_else(|e| e.into_inner()).get(&held.session).map_or(PermissionMode::Default, |(_, m)| *m);
-        run_turn(self.m.socket.clone(), PathBuf::from(&held.worktree), self.m.version.clone(), None, next_prompt(held, text, mode, confined, None), events).map(drop)
+        run_turn(self.m.socket.clone(), PathBuf::from(&held.worktree), self.m.version.clone(), None, (held.harness, next_prompt(held, text, mode, confined, None)), events).map(drop)
     }
 
     fn stop(&self, held: &HeldSession) -> Result<(), Refusal> {
@@ -958,6 +1035,58 @@ mod tests {
         assert_eq!((steering_origin(&unsigned, "studio").kind, steering_origin(&unsigned, "studio").session_id), (OriginKind::Agent, None));
         assert!(!judge(&unsigned));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn ended(status: TurnStatus, error: Option<crate::engine::EngineError>) -> Result<Option<RunResult>, crate::engine::EngineError> {
+        let model = ModelRef { instance: "claude:work".into(), model: "sonnet-5-5".into() };
+        Ok(Some(RunResult { session_id: fake::SESSION.into(), turn_id: "t".into(), status, is_error: error.is_some(), result: String::new(), model, usage: Default::default(), cost_usd: None, duration_ms: 1, num_model_calls: 1, error: error.map(|e| e.info()), unread_steers: Vec::new(), switch_offer: None, worktree: None, peak_memory_bytes: None }))
+    }
+
+    /// OC02: a turn is done only when it completed. An interrupt someone
+    /// asked for is a stop, whatever the harness made of it; one nobody
+    /// asked for is a failure; a harness that died crashed, on each of the
+    /// three; and no reason names an account or a session's id, or says
+    /// that another message picks the session up.
+    #[test]
+    fn oc02_a_turn_is_done_only_when_it_completed() {
+        use crate::engine::EngineError;
+        let failed = |code: &str, said: &str| ended(TurnStatus::Failed, Some(EngineError::new(code, said)));
+        assert_eq!(over(Harness::Claude, false, ended(TurnStatus::Completed, None)), TurnOver::Done);
+        assert_eq!(over(Harness::Claude, true, ended(TurnStatus::Completed, None)), TurnOver::Done, "it finished before the interrupt landed");
+        let gone = [
+            (Harness::Claude, "backend_exited", "claude exited (exit status: 3) before the turn finished. The session is kept. Continue it with --resume", "Claude Code exited before it finished"),
+            (Harness::Codex, "backend_exited", "codex app-server exited before the turn finished. The session is kept. Continue it with --resume", "Codex exited before it finished"),
+            (Harness::Pi, "pi_exited", "pi exited. Its session is kept: send the message again to resume it", "pi exited before it finished"),
+            (Harness::Pi, "pi_gate_lost", "pi's gruntas gate let go of gruntas mid-turn, so pi was stopped. Its session is kept", "pi exited before it finished"),
+        ];
+        for (harness, code, said, why) in gone {
+            assert_eq!(over(harness, false, failed(code, said)), TurnOver::Crashed(why.into()));
+            assert_eq!(over(harness, true, failed(code, said)), TurnOver::Stopped, "asked to stop, and gone");
+        }
+        for harness in [Harness::Claude, Harness::Codex, Harness::Pi] {
+            assert_eq!(over(harness, true, ended(TurnStatus::Interrupted, None)), TurnOver::Stopped);
+            assert_eq!(over(harness, false, ended(TurnStatus::Interrupted, None)), TurnOver::Failed("It was interrupted before it finished".into()), "nobody asked");
+            assert_eq!(over(harness, false, failed("usage_limit", "the account behind claude:work has reached its limit")), TurnOver::Failed("Every account is out of usage".into()));
+        }
+        assert_eq!(over(Harness::Codex, false, failed("not_authenticated", "Codex is not signed in for the codex:team account")), TurnOver::Failed("Codex is not signed in".into()));
+        assert_eq!(over(Harness::Codex, false, failed("backend_resume_failed", "Codex on codex:team could not resume its thread 0190")), TurnOver::Failed("Codex could not open its session again".into()));
+        assert_eq!(over(Harness::Claude, false, failed("backend_failed", "Claude Code on claude:work did not connect gruntas's tools. The session continues on claude/opus-5-5")), TurnOver::Failed("Claude Code did not connect gruntas's tools".into()));
+        // The daemon went, or answered nothing: not done either.
+        assert_eq!(over(Harness::Claude, false, Err(EngineError::new("host_stopping", "the gruntas server is exiting. Send it again, and the next server runs it"))), TurnOver::Failed("the gruntas server is exiting".into()));
+        assert!(matches!(over(Harness::Claude, false, Ok(None)), TurnOver::Failed(_)));
+    }
+
+    /// OC02: an interrupt asked for is one turn's, and one session's; an
+    /// agent's is not the person's.
+    #[test]
+    fn oc02_an_interrupt_asked_for_is_taken_once() {
+        interrupt_asked("oc02-a", None);
+        interrupt_asked("oc02-a", Some(&crate::steer::attach_origin(true, None)));
+        assert!(!take_asked("oc02-b"));
+        assert!(take_asked("oc02-a"));
+        assert!(!take_asked("oc02-a"));
+        interrupt_asked("oc02-a", Some(&crate::steer::attach_origin(false, None)));
+        assert!(!take_asked("oc02-a"));
     }
 
     fn machine_without_sandbox() -> Machine {

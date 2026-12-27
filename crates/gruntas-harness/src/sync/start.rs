@@ -57,7 +57,7 @@
 //! refuses them after a minute.
 
 use gruntas_client::direction::failure::{self, Fix, Refusal};
-use gruntas_client::direction::hooks::{HeldQuestion, HeldSession, HeldSessions, PolicyAnswer, PolicyAsk, Profile, QuestionHold, Route, StartPolicy, StartedBy, Starter, Turn};
+use gruntas_client::direction::hooks::{End, HeldQuestion, HeldSession, HeldSessions, PolicyAnswer, PolicyAsk, Profile, QuestionHold, Route, StartPolicy, StartedBy, Starter, Turn};
 use gruntas_client::direction::{Act, Decision, Entrance, Harness, Origin, Request, SessionRef, SessionState, StoppedAll};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
@@ -115,6 +115,20 @@ pub struct Begun {
     pub session: String,
     pub worktree: String,
     pub branch: String,
+}
+
+/// How a session's turn ended, as the engine tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOver {
+    /// It completed.
+    Done,
+    /// It was interrupted because someone asked (at a terminal, or by a
+    /// stop button).
+    Stopped,
+    /// It could not finish: why, in one line, as a chat may show it.
+    Failed(String),
+    /// Its harness's process died: the same.
+    Crashed(String),
 }
 
 /// This machine, as the start path drives it.
@@ -222,17 +236,17 @@ struct State {
     /// A queued or cloning start's id, to its harness's session id once it
     /// began: a route naming the first still finds it.
     alias: HashMap<String, String>,
-    /// Sessions whose first turn ended before they were held: their end is
-    /// taken up as they are.
-    early: HashSet<String>,
+    /// Sessions whose first turn ended before they were held, and how: their
+    /// end is taken up as they are.
+    early: HashMap<String, TurnOver>,
     /// A start sent to another machine, by the id that machine answered it
     /// with, to that machine: queued or cloning there, it is announced by
     /// no harness id yet, and becomes one only there.
     elsewhere: HashMap<String, String>,
-    /// Sessions the engine is being asked to stop, each with whether its
-    /// turn ended meanwhile: a stop that fails then puts the record back
+    /// Sessions the engine is being asked to stop, each with how its turn
+    /// ended, if it did meanwhile: a stop that fails then puts the record back
     /// and takes that end up (`end`).
-    stopping: HashMap<String, bool>,
+    stopping: HashMap<String, Option<TurnOver>>,
 }
 
 struct Inner {
@@ -269,10 +283,11 @@ impl Events {
         }
     }
 
-    /// `session`'s turn ended: its next unread message runs, or it is idle.
-    pub fn turn_ended(&self, session: &str) {
+    /// `session`'s turn ended, by `how`: its next unread message runs, or
+    /// it is idle; or, failed or crashed, it is held as failed.
+    pub fn turn_ended(&self, session: &str, how: TurnOver) {
         if let Some(inner) = self.inner.upgrade() {
-            inner.turn_ended(session);
+            inner.turn_ended(session, how);
         }
     }
 
@@ -306,9 +321,14 @@ impl StartPath {
         self.inner.events(title)
     }
 
-    /// `session`'s turn ended (`Events::turn_ended`).
+    /// `session`'s turn completed (`Events::turn_ended`).
     pub fn turn_ended(&self, session: &str) {
-        self.inner.turn_ended(session);
+        self.turn_over(session, TurnOver::Done);
+    }
+
+    /// `session`'s turn ended by `how` (`Events::turn_ended`).
+    pub fn turn_over(&self, session: &str, how: TurnOver) {
+        self.inner.turn_ended(session, how);
     }
 
     /// The ids of the messages `session` has not read yet, oldest first.
@@ -611,8 +631,8 @@ impl Inner {
         self.held.put(held.clone());
         let early = st.early.remove(&begun.session);
         drop(st);
-        if early {
-            self.turn_ended(&begun.session);
+        if let Some(how) = early {
+            self.turn_ended(&begun.session, how);
             return Ok(self.held.get(&begun.session).unwrap_or(held));
         }
         Ok(held)
@@ -842,11 +862,11 @@ impl Inner {
         if waiting || held.state == SessionState::Failed {
             return Ok(ended);
         }
-        st.stopping.insert(held.session.clone(), false);
+        st.stopping.insert(held.session.clone(), None);
         drop(st);
         let stopped = self.engine.stop(&held);
         let mut st = self.lock();
-        let turn_over = st.stopping.remove(&held.session).unwrap_or(false);
+        let turn_over = st.stopping.remove(&held.session).flatten();
         let Err(r) = stopped else { return Ok(ended) };
         if self.held.get(&held.session).is_some_and(|h| h.state == SessionState::Ended) {
             self.held.put(held.clone());
@@ -858,8 +878,8 @@ impl Inner {
                 st.chat_running.insert(held.session.clone());
             }
             drop(st);
-            if turn_over {
-                self.turn_ended(&held.session);
+            if let Some(how) = turn_over {
+                self.turn_ended(&held.session, how);
             }
         }
         Err(r)
@@ -919,27 +939,42 @@ impl Inner {
     }
 
     /// `session`'s turn ended: its next unread message runs as the next
-    /// turn, or, with none, it is idle and its chat-turn mark cleared. A
+    /// turn, or, with none, it is idle and its chat-turn mark cleared. One
+    /// that failed or crashed is held as failed, what it has not read kept
+    /// unread: the next message's Done would say its work was finished. A
     /// message that could not be delivered is kept unread, and the session
     /// held as failed: its fix is attach (`failure::crashed`).
-    fn turn_ended(self: &Arc<Self>, session: &str) {
+    fn turn_ended(self: &Arc<Self>, session: &str, how: TurnOver) {
         let session = self.resolve(session);
         let mut st = self.lock();
         let Some(mut held) = self.held.get(&session) else {
-            st.early.insert(session);
+            st.early.insert(session, how);
             return;
         };
         if matches!(held.state, SessionState::Ended | SessionState::Failed) {
             if let Some(over) = st.stopping.get_mut(&session) {
-                *over = true;
+                *over = Some(how);
             }
             return;
         }
         st.chat_running.remove(&session);
+        let broke = match &how {
+            TurnOver::Failed(why) => Some((End::Failed, why.clone())),
+            TurnOver::Crashed(why) => Some((End::Crashed, why.clone())),
+            TurnOver::Done | TurnOver::Stopped => None,
+        };
+        if let Some((end, why)) = broke {
+            held.state = SessionState::Failed;
+            held.chat_turn = st.inbox.get(&session).is_some_and(|q| q.iter().any(|m| m.chat));
+            self.held.put_ended(held, end, Some(why));
+            drop(st);
+            self.drain();
+            return;
+        }
         let Some(next) = st.inbox.get_mut(&session).and_then(VecDeque::pop_front) else {
             held.state = SessionState::Idle;
             held.chat_turn = false;
-            self.held.put(held);
+            self.held.put_ended(held, if how == TurnOver::Stopped { End::Stopped } else { End::Done }, None);
             drop(st);
             self.drain();
             return;
@@ -1045,8 +1080,8 @@ pub mod fakes {
         pub running: Mutex<HashSet<String>>,
         /// Every stop it is asked for fails.
         pub fail_stop: AtomicBool,
-        /// A failing stop's turn ends meanwhile, told to these events.
-        pub turn_ends_in_stop: Mutex<Option<Events>>,
+        /// A failing stop's turn ends meanwhile, so, told to these events.
+        pub turn_ends_in_stop: Mutex<Option<(Events, TurnOver)>>,
     }
 
     impl FakeEngine {
@@ -1121,9 +1156,9 @@ pub mod fakes {
         }
         fn stop(&self, held: &HeldSession) -> Result<(), Refusal> {
             if self.fail_stop.load(Ordering::SeqCst) {
-                if let Some(events) = self.turn_ends_in_stop.lock().unwrap().take() {
+                if let Some((events, how)) = self.turn_ends_in_stop.lock().unwrap().take() {
                     self.running.lock().unwrap().remove(&held.session);
-                    events.turn_ended(&held.session);
+                    events.turn_ended(&held.session, how);
                 }
                 return Err(Refusal { code: "host_unavailable".into(), line: "gruntas is not running in the background here".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
             }
@@ -1736,7 +1771,7 @@ mod tests {
         assert_eq!(w.held.get(SESSION).unwrap().state, SessionState::Running, "held as it was");
         // Review round 3 (security m1): its turn ends while the stop fails:
         // that end is taken up, so it is idle, never running with no turn.
-        *w.engine.turn_ends_in_stop.lock().unwrap() = Some(w.path.events("Ship it"));
+        *w.engine.turn_ends_in_stop.lock().unwrap() = Some((w.path.events("Ship it"), TurnOver::Done));
         assert!(matches!(w.path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Refused(r) if r.code == "host_unavailable"));
         assert_eq!(w.held.get(SESSION).unwrap().state, SessionState::Idle, "its turn's end taken up");
         let mut running = w.held.get(SESSION).unwrap();
@@ -1877,5 +1912,73 @@ mod tests {
         assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
         path.turn_ended(SESSION);
         assert_eq!(*ends.lock().unwrap(), [gruntas_client::direction::End::Done]);
+    }
+
+    /// Every end the store's `Ending` told, with why.
+    type Told = Arc<Mutex<Vec<(End, Option<String>)>>>;
+
+    /// A start path over `h`, its ends told as the daemon's are.
+    fn telling(h: HeldSession, f: impl FnOnce(&mut FakeEngine)) -> (StartPath, Arc<FakeEngine>, Arc<dyn HeldSessions>, Told) {
+        let told = Told::default();
+        let t = told.clone();
+        let store: Arc<dyn HeldSessions> = Arc::new(super::super::direction::Ending { store: Arc::new(FakeHeld::with(vec![h])), on_end: Arc::new(move |e, _| t.lock().unwrap().push((e.end, e.reason))) });
+        let mut engine = FakeEngine::new(1);
+        f(&mut engine);
+        let engine = Arc::new(engine);
+        let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), Arc::new(FakeHold::default()), store.clone(), engine.clone(), Arc::new(FakePlace::new(Placement::Here)));
+        (path, engine, store, told)
+    }
+
+    /// OC02: a turn that failed or crashed is told as that, with why, and
+    /// its session held failed, never idle as finished work is; one
+    /// interrupted by a person is told as a stop, and still takes a message.
+    #[test]
+    fn oc02_a_turns_true_end_is_told_and_held() {
+        let running = || held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe);
+        for (how, told_as, state) in [
+            (TurnOver::Done, (End::Done, None), SessionState::Idle),
+            (TurnOver::Stopped, (End::Stopped, None), SessionState::Idle),
+            (TurnOver::Failed("no".into()), (End::Failed, Some("no".to_string())), SessionState::Failed),
+            (TurnOver::Crashed("gone".into()), (End::Crashed, Some("gone".to_string())), SessionState::Failed),
+        ] {
+            let (path, engine, store, told) = telling(running(), |_| {});
+            path.turn_over(SESSION, how.clone());
+            assert_eq!((told.lock().unwrap().clone(), store.get(SESSION).unwrap().state), (vec![told_as], state), "{how:?}");
+            let d = path.start(&Request::new("go on", Entrance::Terminal), &Route::Continue { session: SESSION.into(), act: Act::Message });
+            assert_eq!(matches!(d, Decision::Sent(_)), state == SessionState::Idle, "{how:?}: {d:?}");
+            assert_eq!(engine.turns.lock().unwrap().len(), usize::from(state == SessionState::Idle));
+        }
+    }
+
+    /// OC02: a message waiting behind a turn that broke is not run, or its
+    /// Done would say the broken work was finished: it is kept unread. One
+    /// waiting behind an interrupted turn is the next turn, and no end.
+    #[test]
+    fn oc02_a_waiting_message_does_not_hide_a_broken_turn() {
+        let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+        for (how, runs) in [(TurnOver::Crashed("gone".into()), false), (TurnOver::Failed("no".into()), false), (TurnOver::Stopped, true)] {
+            let (path, engine, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |_| {});
+            assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
+            path.turn_over(SESSION, how.clone());
+            assert_eq!((engine.turns.lock().unwrap().len(), path.unread(SESSION).len(), told.lock().unwrap().len()), if runs { (1, 0, 0) } else { (0, 1, 1) }, "{how:?}");
+            assert_eq!(store.get(SESSION).unwrap().state, if runs { SessionState::Running } else { SessionState::Failed });
+        }
+    }
+
+    /// OC02: a turn that broke while a stop was being asked for, which then
+    /// failed, is taken up as broken once the record is back; and one whose
+    /// stop landed is only stopped, however its turn ended.
+    #[test]
+    fn oc02_a_turn_that_breaks_during_a_stop_keeps_its_end() {
+        let stop = Route::Continue { session: SESSION.into(), act: Act::Stop };
+        let (path, engine, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |e| e.fail_stop = true.into());
+        *engine.turn_ends_in_stop.lock().unwrap() = Some((path.events("Ship it"), TurnOver::Crashed("gone".into())));
+        assert!(matches!(path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Refused(_)));
+        assert_eq!(store.get(SESSION).unwrap().state, SessionState::Failed);
+        assert_eq!(told.lock().unwrap().last(), Some(&(End::Crashed, Some("gone".into()))));
+        let (path, _, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |_| {});
+        assert!(matches!(path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Sent(_)));
+        path.turn_over(SESSION, TurnOver::Failed("interrupted".into()));
+        assert_eq!((store.get(SESSION).unwrap().state, told.lock().unwrap().clone()), (SessionState::Ended, vec![(End::Stopped, None)]));
     }
 }

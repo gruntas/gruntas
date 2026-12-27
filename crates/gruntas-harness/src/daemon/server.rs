@@ -1137,6 +1137,11 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
             if matches!(command, Command::Prompt { .. } | Command::Continue { .. }) {
                 state.borrow().wake.notify_one();
             }
+            // Asked for by the person: a held session's turn it ends was
+            // stopped, not failed. The daemon's own (`wind_down`) is not.
+            if let Command::Interrupt { session_id, origin } = &command {
+                crate::sync::start_engine::interrupt_asked(session_id, origin.as_deref());
+            }
             let after = state.borrow().generation;
             if let Some(r) = &client_ref {
                 let mut s = state.borrow_mut();

@@ -2390,15 +2390,16 @@ mod u06 {
 
     /// OC02 (amends D19): done, failed and crashed, as the daemon reports
     /// them (`outcomes::Reporter::routing_chats`), are each one new message
-    /// with the title, the project, the PR's link or why, and the buttons;
+    /// with the title, the project, the PR's link or why, and the buttons
+    /// (none on one that broke: no reply is promised to pick it up);
     /// the route line is edited to the same, with no button left.
     #[test]
     fn oc02_an_end_is_one_new_message_and_the_line_edited_without_buttons() {
         use gruntas_client::direction::hooks::Outcomes;
         for (end, text, buttons) in [
             (End::Done, format!("✓ Done · Fix the login test · gruntas\n{PR}"), vec!["Open PR #7", "Follow up"]),
-            (End::Failed, "✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens".into(), vec!["Follow up"]),
-            (End::Crashed, "✗ Crashed · Fix the login test · gruntas\nIts work is kept. Pick it up again:\ngruntas sessions attach 'Fix the login test'".into(), vec!["Follow up"]),
+            (End::Failed, "✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens".into(), vec![]),
+            (End::Crashed, "✗ Crashed · Fix the login test · gruntas\nIts work is kept. Pick it up again:\ngruntas sessions attach 'Fix the login test'".into(), vec![]),
         ] {
             let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started()]), dir(&format!("oc02-{end:?}")));
             bot.text(1, 10, "fix the login test in gruntas");
@@ -2596,8 +2597,9 @@ mod u06 {
     }
 
     /// D14, OC02: the new message shows Open PR and Follow up; Follow up,
-    /// and a reply to the message itself, continue the same session; and so
-    /// does a reply to one that failed.
+    /// and a reply to the message itself, continue the same session. A
+    /// reply to one that failed names that session too, and what is said is
+    /// the start path's answer.
     #[test]
     fn oc02_a_reply_to_the_new_message_continues_the_same_session() {
         let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::sent()]), dir("done"));

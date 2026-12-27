@@ -172,6 +172,13 @@ pub fn ended_by(before: Option<SessionState>, after: SessionState) -> Option<End
     }
 }
 
+/// What `line` says happened, less what follows on how to go on: sending it
+/// again, or resuming by the session's id, which a failed session's chat
+/// message must not promise (nothing reads its messages).
+pub(crate) fn first_sentence(line: &str) -> &str {
+    line.split(". ").next().unwrap_or_default().trim_end_matches('.')
+}
+
 static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Why `session` failed, in one line, as the start path learned it (its
@@ -180,7 +187,7 @@ static REASONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(
 pub fn failed_because(session: &str, line: &str) {
     let mut r = REASONS.lock().unwrap_or_else(|e| e.into_inner());
     r.retain(|(s, _)| s != session);
-    r.push((session.to_string(), line.to_string()));
+    r.push((session.to_string(), first_sentence(line).to_string()));
     // A reason whose record never moved is not kept for long.
     let over = r.len().saturating_sub(64);
     r.drain(..over);
@@ -202,6 +209,19 @@ pub struct Ending {
     pub on_end: OnEnd,
 }
 
+impl Ending {
+    /// `held` written; and when that ends the session, its end told: `how`
+    /// and why, when the start path said, else as the states say.
+    fn write(&self, held: HeldSession, how: Option<(End, Option<String>)>) {
+        let before = self.store.get(&held.session).map(|h| h.state);
+        let end = ended_by(before, held.state);
+        self.store.put(held.clone());
+        let Some(end) = end else { return };
+        let (end, reason) = how.unwrap_or_else(|| (end, (end == End::Failed).then(|| reason_of(&held.session)).flatten()));
+        (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason, id: Some(gruntas_store::new_id()) }, held);
+    }
+}
+
 impl HeldSessions for Ending {
     fn get(&self, session: &str) -> Option<HeldSession> {
         self.store.get(session)
@@ -210,12 +230,10 @@ impl HeldSessions for Ending {
         self.store.list()
     }
     fn put(&self, held: HeldSession) {
-        let before = self.store.get(&held.session).map(|h| h.state);
-        let end = ended_by(before, held.state);
-        self.store.put(held.clone());
-        if let Some(end) = end {
-            (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason: (end == End::Failed).then(|| reason_of(&held.session)).flatten(), id: Some(gruntas_store::new_id()) }, held);
-        }
+        self.write(held, None)
+    }
+    fn put_ended(&self, held: HeldSession, end: End, reason: Option<String>) {
+        self.write(held, Some((end, reason)))
     }
     fn put_back(&self, held: HeldSession) {
         self.store.put(held)
