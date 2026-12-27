@@ -15,6 +15,9 @@
 //!   `[Open PR #N] [Follow up]`. Failed and crashed: the same line, why
 //!   under it, and no `[Follow up]`. A reply to a failed one continues it;
 //!   nothing reads a crashed one's messages, and its fix is attach.
+//! - Cut short and taken up again: `↻ Restarted · <title> · <project>`, why
+//!   under it, with `[Stop]`. Failed after that too: as failed, with `[Try
+//!   again]`.
 //! - A question: at most 3 lines, its choices as buttons.
 //! - A failure: one line, the fix's command alone on the next, and one
 //!   button, `[Try again]`. Never a button that runs the fix: a fix is a
@@ -53,7 +56,8 @@ pub enum Tap {
     NotThatOne,
     /// One of a question's choices, by its place among them.
     Pick(u8),
-    /// `[Try again]`: a failure's one button, the same sentence again.
+    /// `[Try again]`: a failure's one button, the same sentence again; on
+    /// work gruntas gave up on, the session told to go on.
     TryAgain,
     /// `[Open PR #N]`: the PR's link.
     OpenPr,
@@ -308,11 +312,18 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
             let why = o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()).map(|r| format!("{}. ", line(&r))).unwrap_or_default();
             Said::new(format!("✗ Crashed · {title} · {project}\n{why}Its work is kept. {}:\n{}", r.fix.label, line(&r.fix.command)), Vec::new())
         }
+        End::Resumed => {
+            let why = o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()).map(|r| format!("\n{}", line(&r))).unwrap_or_default();
+            Said::new(format!("↻ Restarted · {title} · {project}{why}"), vec![button(Tap::Stop, "Stop")])
+        }
         // Why, in one line, as the terminal says it (D18).
-        End::Failed | End::Unknown => match o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()) {
-            Some(why) => Said::new(format!("✗ Failed · {title} · {project}\n{}", line(&why)), Vec::new()),
-            None => Said::new(format!("✗ Failed · {title} · {project}"), Vec::new()),
-        },
+        End::Failed | End::GaveUp | End::Unknown => {
+            let again = if o.ended.end == End::GaveUp { vec![button(Tap::TryAgain, "Try again")] } else { Vec::new() };
+            match o.ended.reason.as_deref().map(clean).filter(|r| !r.is_empty()) {
+                Some(why) => Said::new(format!("✗ Failed · {title} · {project}\n{}", line(&why)), again),
+                None => Said::new(format!("✗ Failed · {title} · {project}"), again),
+            }
+        }
     }
 }
 
@@ -405,6 +416,18 @@ mod tests {
             assert!(s.buttons.len() <= MAX_BUTTONS);
             assert!(s.buttons.iter().all(|b| !b.text.is_empty() && b.text.chars().count() <= MAX_SHORT));
         }
+    }
+
+    /// OC04, D19: work taken up again says why, with its stop; work given up
+    /// on says why, with a way to try again. No id, path or machine.
+    #[test]
+    fn oc04_work_taken_up_again_or_given_up_on_says_why() {
+        let end = |end, why: &str| outcome(&Outcome { ended: SessionEnded { session: SESSION.into(), branch: "gruntas/x".into(), changed: false, end, reason: Some(why.into()), id: None }, pr: Pr::NotDone }, "Fix the login test", "gruntas");
+        let s = end(End::Resumed, "gruntas restarted, so it goes on where it was");
+        assert_eq!((s.text.as_str(), s.labels()), ("↻ Restarted · Fix the login test · gruntas\ngruntas restarted, so it goes on where it was", vec!["Stop".to_string()]));
+        let s = end(End::GaveUp, "It went quiet for too long again");
+        assert_eq!((s.text.as_str(), s.labels()), ("✗ Failed · Fix the login test · gruntas\nIt went quiet for too long again", vec!["Try again".to_string()]));
+        assert_eq!(s.buttons[0].tap, Tap::TryAgain);
     }
 
     /// D19: the machine is named only when the work is queued or cloning.

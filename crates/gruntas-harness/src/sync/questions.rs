@@ -32,6 +32,15 @@
 //! `tick` drops any a missed end leaves, its session found idle, failed,
 //! ended or gone.
 //!
+//! **Across a restart.** The approval a question came in goes with the
+//! daemon that held it, and the question stays: open, on the lists and in
+//! the chat, under the same decision, which `take_up` opens again if a
+//! reboot emptied the lists. Its session waits (`StartPath::take_up`, by
+//! `QuestionHold::open`), and its answer, once every question of the session
+//! is answered, is handed to it in words as what its next turn says
+//! (`Answerer::resume`). A secret is not kept so: nothing could answer it,
+//! and the session, taken up again, asks it afresh.
+//!
 //! **A secret** (`Question::secret`) is never written to the lists: its
 //! answer would be kept there. It rings content-free, for the session, and
 //! is answered at the terminal (`gruntas sessions attach`).
@@ -47,6 +56,7 @@ use super::rings;
 use crate::daemon::lasting;
 use crate::daemon::lists::{Claim, Store};
 use crate::daemon::registry::write_private_synced;
+use gruntas_client::direction::hooks::GO_ON;
 use gruntas_client::direction::{HeldQuestion, HeldSessions, QuestionHold, SessionState};
 use gruntas_client::lists::{self, Choice, DecisionState, NewDecision, Resolution};
 use gruntas_client::protocol::{ApprovalDecision, Question, QuestionAnswer};
@@ -185,6 +195,12 @@ fn read(dir: &Path) -> std::io::Result<State> {
 /// look.
 pub trait Answerer {
     fn answer(&self, session: &str, request: &str, decision: ApprovalDecision, answers: Vec<QuestionAnswer>) -> bool;
+    /// `session`, whose turn went with an earlier daemon, taken up again
+    /// with `text` (the answers in words). Whether it was taken.
+    fn resume(&self, session: &str, text: &str) -> bool {
+        let _ = (session, text);
+        false
+    }
 }
 
 /// Whether `q`, held for `request`, is the tool call itself (a call that
@@ -228,7 +244,13 @@ pub struct Hold {
     sessions: Arc<dyn HeldSessions>,
     clock: Box<dyn Fn() -> Timestamp + Send + Sync>,
     forward: Option<Arc<dyn super::outcomes::Forward>>,
+    /// The questions held before this daemon started (`take_up`), whose
+    /// approvals went with the one that asked them.
+    earlier: std::sync::Mutex<std::collections::HashSet<Key>>,
 }
+
+/// Which question: its session, request and own id.
+type Key = (String, String, String);
 
 impl Hold {
     /// The hold in `dir`, naming each question's project from `sessions`.
@@ -238,7 +260,7 @@ impl Hold {
 
     /// `new`, on `clock`: a test's.
     pub fn with_clock(dir: PathBuf, sessions: Arc<dyn HeldSessions>, clock: Box<dyn Fn() -> Timestamp + Send + Sync>) -> Hold {
-        Hold { dir, sessions, clock, forward: None }
+        Hold { dir, sessions, clock, forward: None, earlier: Default::default() }
     }
 
     /// This hold, saying its questions to a caller on another machine
@@ -262,7 +284,7 @@ impl Hold {
             rings::ring(&self.dir, Class::Stalled, 1, Item::Session { session: q.session.clone() }, &format!("question:{}:{}", q.session, q.request), now)?;
             (None, Vec::new())
         } else {
-            let (id, picks) = open(&self.dir, &q, &project, now)?;
+            let (id, picks) = open(&self.dir, &q, &project, now, gruntas_store::new_id)?;
             ring(&self.dir, &id, "decision", now)?;
             (Some(id), picks)
         };
@@ -271,6 +293,79 @@ impl Hold {
             s.held.retain(|h| !(h.session == held.session && h.request == held.request && h.question.id == held.question.id));
             s.held.push(held);
         })
+    }
+
+    fn earlier(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<Key>> {
+        self.earlier.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The questions an earlier daemon left, as this one starts: held on,
+    /// to be answered to their sessions as these are taken up again. One
+    /// whose decision a reboot took with the lists is opened again, under
+    /// the same id, so what was said of it in the chat still answers it. A
+    /// secret is let go.
+    pub fn take_up(&self, now: Timestamp) -> std::io::Result<()> {
+        let held = with(&self.dir, |s| {
+            s.held.retain(|h| h.decision.is_some());
+            s.held.clone()
+        })?;
+        let store = Store::read(&self.dir, now)?;
+        for h in &held {
+            if let Some(id) = h.decision.as_ref().filter(|id| store.decision(id).is_none()) {
+                let q = HeldQuestion { session: h.session.clone(), title: h.title.clone(), request: h.request.clone(), question: h.question.clone() };
+                open(&self.dir, &q, &h.project, now, || id.clone())?;
+            }
+        }
+        *self.earlier() = held.iter().map(key).collect();
+        Ok(())
+    }
+
+    /// The answers to what an earlier daemon's sessions asked, handed to
+    /// them. Each session's together, once none of its questions is open: a
+    /// turn that ended is taken up once. One that no longer waits (the
+    /// person sent it something meanwhile) gets them as a message. One whose
+    /// questions were all withdrawn waits for nothing, and goes on.
+    fn tick_earlier(&self, held: &[Held], store: &Store, answerer: &dyn Answerer, now: Timestamp) -> std::io::Result<Vec<Key>> {
+        let earlier = self.earlier().clone();
+        let mut done = Vec::new();
+        let mut sessions: Vec<&str> = held.iter().filter(|h| earlier.contains(&key(h))).map(|h| h.session.as_str()).collect();
+        sessions.dedup();
+        for session in sessions {
+            let its: Vec<(&Held, Option<&lists::Decision>)> = held.iter().filter(|h| h.session == session && earlier.contains(&key(h))).map(|h| (h, h.decision.as_deref().and_then(|id| store.decision(id)))).collect();
+            if its.iter().any(|(_, d)| d.is_some_and(|d| d.state == DecisionState::Open)) {
+                continue;
+            }
+            let answers: Vec<String> = its.iter().filter_map(|(h, d)| Some((h, d.filter(|d| d.state == DecisionState::Answered)?.answer.as_ref()?))).map(|(h, a)| in_words(h, &a.choice)).collect();
+            let waits = self.sessions.get(session).is_some_and(|s| s.state == SessionState::Waiting);
+            let given_before = its.iter().any(|(h, _)| h.given);
+            for (h, _) in &its {
+                given(&self.dir, h, true)?;
+            }
+            let text = if answers.is_empty() { GO_ON.to_string() } else { format!("{}\n\n{GO_ON}", answers.join("\n\n")) };
+            // Its record stops waiting as it takes the answer, so one found
+            // not waiting whose answer was given had it.
+            let taken = match (waits, answers.is_empty() || given_before) {
+                (true, _) | (false, false) => answerer.resume(session, &text),
+                (false, true) => true,
+            };
+            if !taken {
+                if !waits {
+                    for (h, _) in &its {
+                        given(&self.dir, h, false)?;
+                    }
+                }
+                continue;
+            }
+            for (h, d) in &its {
+                if let Some(id) = h.decision.as_deref().filter(|_| d.is_some())
+                    && let Err(e) = Store::update(&self.dir, now, |s| applied(s, id, now)).and_then(|r| r.map_err(|r| std::io::Error::other(r.to_string())))
+                {
+                    eprintln!("gruntas: question {id} was answered but did not close: {e}");
+                }
+                done.push(key(h));
+            }
+        }
+        Ok(done)
     }
 
     /// One look at `now`: each answered question handed to its session
@@ -287,7 +382,8 @@ impl Hold {
         }
         let store = Store::read(&self.dir, now)?;
         let held = read(&self.dir)?.held;
-        let (mut done, mut reminded) = (Vec::new(), Vec::new());
+        let mut reminded = Vec::new();
+        let mut done = self.tick_earlier(&held, &store, answerer, now)?;
         for h in &held {
             let Some(id) = &h.decision else {
                 if h.rings < 2 && h.since(now) >= REMIND_AFTER {
@@ -303,6 +399,7 @@ impl Hold {
                         reminded.push(key(h));
                     }
                 }
+                _ if self.earlier().contains(&key(h)) => {}
                 Some(d) if d.state == DecisionState::Answered => {
                     let Some(a) = &d.answer else { continue };
                     // Marked given before it is given: the approval may
@@ -398,15 +495,33 @@ impl QuestionHold for Hold {
             eprintln!("gruntas: session {session}'s answered question was not put away: {e}");
         }
     }
+
+    fn open(&self, session: &str) -> Option<String> {
+        let held = read(&self.dir).ok()?.held;
+        held.into_iter().find(|h| h.session == session && h.decision.is_some()).map(|h| asked(&h.question).to_string())
+    }
 }
 
-fn key(h: &Held) -> (String, String, String) {
+/// `q`'s words: its question, or, with none, its header.
+fn asked(q: &Question) -> &str {
+    if q.question.trim().is_empty() { &q.header } else { &q.question }
+}
+
+/// `h` with the answer `choice` gives it, as its session's next turn says.
+fn in_words(h: &Held, choice: &Choice) -> String {
+    let a = answer_of(&h.question, &h.picks, choice);
+    let answer = if a.picked.is_empty() { a.text.unwrap_or_default() } else { a.picked.join(", ") };
+    format!("You asked: {}\nThe answer: {answer}", asked(&h.question))
+}
+
+fn key(h: &Held) -> Key {
     (h.session.clone(), h.request.clone(), h.question.id.clone())
 }
 
 /// `q`'s decision opened on its session's own list, outside any project:
-/// its id, and the question's option each of its options is (`Held::picks`).
-fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io::Result<(String, Vec<usize>)> {
+/// its id (from `mint`), and the question's option each of its options is
+/// (`Held::picks`).
+fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp, mint: impl FnOnce() -> String) -> std::io::Result<(String, Vec<usize>)> {
     let cut = |s: &str, most: usize| -> String {
         let s = lists::clean(s);
         if s.chars().count() > most { format!("{}…", s.chars().take(most - 1).collect::<String>()) } else { s }
@@ -415,7 +530,7 @@ fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io:
     if options.len() < lists::MIN_OPTIONS {
         (picks, options) = (Vec::new(), YES_NO.map(String::from).to_vec());
     }
-    let question = cut(if q.question.question.trim().is_empty() { &q.question.header } else { &q.question.question }, lists::MAX_QUESTION);
+    let question = cut(asked(&q.question), lists::MAX_QUESTION);
     let context = [cut(&q.title, 40), project.rsplit('/').next().unwrap_or_default().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     let home = gruntas_client::project::NOT_A_REPO;
     let list = format!("{LIST_PREFIX}{}", q.session);
@@ -424,7 +539,7 @@ fn open(dir: &Path, q: &HeldQuestion, project: &str, now: Timestamp) -> std::io:
         if s.list(home, &list).is_none_or(|l| l.state.is_finished()) {
             s.put(home, &list, Claim { title: "Questions".into(), reference: None, tasks: Vec::new(), holder: q.session.clone(), started_by: None }, now)?;
         }
-        s.ask(home, &list, new, &q.session, now, gruntas_store::new_id).map(|d| d.id.clone())
+        s.ask(home, &list, new, &q.session, now, mint).map(|d| d.id.clone())
     })?;
     opened.map_err(|r| std::io::Error::other(r.to_string())).map(|id| (id, picks))
 }
@@ -490,7 +605,7 @@ pub fn waiting(dir: &Path, now: Timestamp) -> Vec<Waiting> {
         .map(|s| s.held)
         .unwrap_or_default()
         .into_iter()
-        .map(|h| Waiting { age: h.since(now), session: h.session, title: h.title, project: h.project, question: if h.question.question.trim().is_empty() { h.question.header } else { h.question.question } })
+        .map(|h| Waiting { age: h.since(now), session: h.session, title: h.title, project: h.project, question: asked(&h.question).to_string() })
         .collect();
     v.sort_by_key(|w| std::cmp::Reverse(w.age));
     v
@@ -523,6 +638,7 @@ mod tests {
     use std::sync::Mutex;
     use gruntas_client::chat::{ChatInput, ChatItem, ChatUpdate, Press};
     use gruntas_client::direction::fake::{self, FakeHeld, SESSION};
+    use gruntas_client::direction::HeldSession;
     use gruntas_client::host_command::DecideRequest;
     use gruntas_client::protocol::{Origin, OriginKind, QuestionOption};
 
@@ -939,5 +1055,116 @@ mod tests {
         hold.hold(question(&[]));
         decline_offer(&dir).unwrap();
         assert!(!offer(&dir, 3, false, later), "never once declined");
+    }
+
+    /// The answers handed to sessions taken up again (`Answerer::resume`);
+    /// `approve` fails, as it does for a request that went with its daemon.
+    #[derive(Default)]
+    struct Resumes(Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
+
+    impl Answerer for Resumes {
+        fn answer(&self, _: &str, _: &str, _: ApprovalDecision, _: Vec<QuestionAnswer>) -> bool {
+            panic!("no approval is left to answer")
+        }
+        fn resume(&self, session: &str, text: &str) -> bool {
+            assert_eq!(session, SESSION);
+            let taken = !self.1.load(std::sync::atomic::Ordering::SeqCst);
+            if taken {
+                self.0.lock().unwrap().push(text.into());
+            }
+            taken
+        }
+    }
+
+    /// The person's answer to the decision `id`, as `gruntas decide` or a
+    /// tap in the chat gives it.
+    fn decided(dir: &Path, id: &str, choice: Choice, now: Timestamp) {
+        let origin = Origin { role: None, kind: OriginKind::Person, session_id: None, device: None, attendance: None, via: None };
+        let request = DecideRequest { decision: id.into(), choice, origin, approval: None };
+        super::super::lists::answer(dir, &dir.with_file_name("sessions"), "user", "desk", &request, now).unwrap().unwrap();
+    }
+
+    /// OC04: a question open when the daemon went is held by the next one,
+    /// answered by the same decision, a reboot that emptied the lists
+    /// included, and its answer handed to its session in words, once: again
+    /// until it is taken, and with its other questions' answers, once none
+    /// is open.
+    #[test]
+    fn oc04_a_question_open_at_a_restart_is_answered_to_its_session() {
+        for reboot in [false, true] {
+            let (dir, _) = dirs("earlier");
+            let waiting: Arc<dyn HeldSessions> = Arc::new(FakeHeld::with(vec![HeldSession { state: SessionState::Waiting, ..fake::held_session() }]));
+            let open_a_hold = || Hold::new(dir.clone(), waiting.clone());
+            let before = open_a_hold();
+            before.hold_at(question(&["Yes, squash", "No"]), t0()).unwrap();
+            let mut other = question(&[]);
+            (other.question.id, other.question.question) = ("q2".into(), "Which branch?".into());
+            before.hold_at(other, t0()).unwrap();
+            let ids: Vec<String> = read(&dir).unwrap().held.into_iter().filter_map(|h| h.decision).collect();
+            if reboot {
+                std::fs::remove_file(dir.join(crate::daemon::lists::FILE)).unwrap();
+            }
+            let now = t0() + SignedDuration::from_mins(1);
+            let hold = open_a_hold();
+            hold.take_up(now).unwrap();
+            assert_eq!(QuestionHold::open(&hold, SESSION).as_deref(), Some("Merge it?"));
+            let answer = |id: &str, choice: Choice| decided(&dir, id, choice, now);
+            let to = Resumes::default();
+            answer(&ids[0], Choice::Option("a".into()));
+            hold.tick(&to, now).unwrap();
+            assert!(to.0.lock().unwrap().is_empty(), "its other question is open");
+            answer(&ids[1], Choice::Text("main".into()));
+            to.1.store(true, std::sync::atomic::Ordering::SeqCst);
+            hold.tick(&to, now).unwrap();
+            assert_eq!(waiting_count(&dir, now), 2, "not taken: kept");
+            to.1.store(false, std::sync::atomic::Ordering::SeqCst);
+            hold.tick(&to, now).unwrap();
+            hold.tick(&to, now).unwrap();
+            assert_eq!(*to.0.lock().unwrap(), ["You asked: Merge it?\nThe answer: Yes, squash\n\nYou asked: Which branch?\nThe answer: main\n\ncontinue"]);
+            assert_eq!(waiting_count(&dir, now), 0);
+            let store = Store::read(&dir, now).unwrap();
+            assert!(ids.iter().all(|id| store.decision(id).is_some_and(|d| d.state == DecisionState::Applied)), "reboot: {reboot}");
+        }
+    }
+
+    fn waiting_count(dir: &Path, now: Timestamp) -> usize {
+        waiting(dir, now).len()
+    }
+
+    /// OC04: a session at work again as its answer comes, the person having
+    /// sent it something, gets it as a message; one whose answer was already
+    /// handed over before a crash gets it no second time; one whose question
+    /// was withdrawn goes on without; and a secret is asked again by the
+    /// session itself.
+    #[test]
+    fn oc04_an_answer_is_handed_over_once_whatever_its_session_does_now() {
+        let now = t0() + SignedDuration::from_mins(1);
+        let run = |state: SessionState, given_before: bool, answered: bool, secret: bool| {
+            let (dir, _) = dirs("once");
+            let sessions: Arc<dyn HeldSessions> = Arc::new(FakeHeld::with(vec![HeldSession { state, ..fake::held_session() }]));
+            let mut q = question(&["Yes", "No"]);
+            q.question.secret = secret;
+            Hold::new(dir.clone(), sessions.clone()).hold_at(q, t0()).unwrap();
+            if let Some(id) = read(&dir).unwrap().held[0].decision.clone() {
+                if answered {
+                    decided(&dir, &id, Choice::Option("a".into()), now);
+                } else {
+                    Store::update(&dir, now, |s| s.resolve(&id, Resolution::Withdrawn, None, now).map(drop)).unwrap().unwrap();
+                }
+            }
+            with(&dir, |s| s.held.iter_mut().for_each(|h| h.given = given_before)).unwrap();
+            let hold = Hold::new(dir.clone(), sessions);
+            hold.take_up(now).unwrap();
+            let to = Resumes::default();
+            hold.tick(&to, now).unwrap();
+            assert_eq!(waiting_count(&dir, now), 0);
+            to.0.into_inner().unwrap()
+        };
+        let answer = "You asked: Merge it?\nThe answer: Yes\n\ncontinue".to_string();
+        assert_eq!(run(SessionState::Running, false, true, false), std::slice::from_ref(&answer));
+        assert_eq!(run(SessionState::Running, true, true, false), Vec::<String>::new());
+        assert_eq!(run(SessionState::Waiting, true, true, false), [answer], "still waiting: it never had it");
+        assert_eq!(run(SessionState::Waiting, false, false, false), ["continue"]);
+        assert_eq!(run(SessionState::Running, false, false, true), Vec::<String>::new());
     }
 }

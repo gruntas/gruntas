@@ -59,6 +59,7 @@ pub mod records;
 pub mod remote;
 pub mod outcomes;
 pub mod questions;
+mod quiet;
 pub mod renames;
 pub mod rings;
 pub mod rules;

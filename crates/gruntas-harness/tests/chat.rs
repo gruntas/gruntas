@@ -2422,6 +2422,74 @@ mod u06 {
         }
     }
 
+    /// OC04: a session taken up again after a restart is one new message in
+    /// the chat, which says why and shows it at work: its Stop stops the
+    /// session, and its end leaves no button on it or on the line that began
+    /// it.
+    #[test]
+    fn oc04_a_session_taken_up_again_is_said_once_and_stays_at_work() {
+        use gruntas_client::direction::hooks::Outcomes;
+        let begun = |name: &str, answers: Vec<Decision>| {
+            let (bot, m, d) = (Bot::default(), Machine::new(true, [vec![fake::started()], answers].concat()), dir(&format!("oc04-{name}")));
+            bot.text(1, 10, "fix the login test in gruntas");
+            desk(&d).pass(&bot, &m, now());
+            let line = shown(one(&bot.drain())).0;
+            let mut o = ending(1, End::Resumed);
+            o.ended.reason = Some("gruntas restarted, so it goes on where it was".into());
+            reporter(&d, vec![chat_held()]).report(&o);
+            desk(&d).pass(&bot, &m, now());
+            let sent = bot.drain();
+            let (again, text, _) = shown(one(&sent));
+            assert_eq!((text.as_str(), labels(one(&sent))), ("↻ Restarted · Fix the login test · gruntas\ngruntas restarted, so it goes on where it was", vec!["Stop".to_string()]));
+            assert_ne!(again, line, "a message of its own, which rings; the first stays as it was");
+            (bot, m, d, line, again)
+        };
+        let (bot, m, d, line, again) = begun("done", vec![]);
+        reporter(&d, vec![chat_held()]).report(&ending(2, End::Done));
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edits) = split(&sent);
+        assert_eq!((new.len(), edits.iter().map(|e| (shown(e).0, labels(e))).collect::<Vec<_>>()), (1, vec![(line, vec![]), (again, vec![])]));
+
+        let (bot, m, d, _, again) = begun("stop", vec![fake::stopped()]);
+        bot.press(2, &again, "dir:stop");
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        assert_eq!((shown(one(&sent)).0, shown(one(&sent)).1), (again, "Stopped \"Fix the login test\". Its work is kept".to_string()));
+        assert_eq!((m.requests()[1].intent.clone(), m.requests()[1].reply_to.clone()), (Some(Intent::Stop), Some(ReplyTo::Session { session: SESSION.into() })));
+    }
+
+    /// OC04: work given up on is one new message, with why and Try again:
+    /// pressed, it tells the same session to go on, on a message of its own,
+    /// once.
+    #[test]
+    fn oc04_a_second_failure_is_one_message_with_a_way_to_try_again() {
+        use gruntas_client::direction::hooks::Outcomes;
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::sent()]), dir("oc04-gave-up"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        let mut o = ending(1, End::GaveUp);
+        o.ended.reason = Some("It went quiet for too long again".into());
+        for _ in 0..2 {
+            reporter(&d, vec![chat_held()]).report(&o);
+        }
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edit) = new_and_edit(&sent, &line);
+        let said = shown(new).0;
+        assert_eq!((shown(new).1, labels(new)), ("✗ Failed · Fix the login test · gruntas\nIt went quiet for too long again".to_string(), vec!["Try again".to_string()]));
+        assert_eq!(labels(edit), Vec::<String>::new());
+        bot.press(2, &said, "dir:again");
+        bot.press(3, &said, "dir:again");
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edit) = new_and_edit(&sent, &said);
+        assert_eq!((shown(new).1.as_str(), labels(edit)), ("Sent to \"Fix the login test\"", vec![]));
+        let r = m.requests();
+        assert_eq!((r.len(), r[1].sentence.as_str(), r[1].reply_to.clone()), (2, "continue", Some(ReplyTo::Session { session: SESSION.into() })));
+    }
+
     /// Every line that still showed the session at work says its end: the
     /// start's Stop goes with the message's Not that one; and a start that
     /// waited for its turn is found though its session has its own id since.

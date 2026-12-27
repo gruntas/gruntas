@@ -11,6 +11,9 @@
 //!   on its own line; or with the PR failed, its line and its fix.
 //! - **Failed**: why, in one line, and the one fix: pick it up again.
 //! - **Crashed**: the catalog's line (`failure::crashed`), its work kept.
+//! - **Resumed**: its turn was cut short (a restart, a crash, a hang) and
+//!   it goes on, or waits for an answer to; no end, so its questions stay.
+//!   Given up on after that: as failed.
 //! - **Stopped**: nothing. The person (or their undo) stopped it, and the
 //!   entrance that did it said so.
 //!
@@ -76,7 +79,8 @@ pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
             let r = failure::crashed(&held.title);
             format!("✗ {}. {}:\n  {}", r.line, r.fix.label, r.fix.command)
         }
-        End::Failed | End::Unknown => {
+        End::Resumed => format!("↻ {title}: {}", outcome.ended.reason.as_deref().map(gruntas_client::lists::clean).unwrap_or_else(|| "it goes on where it was".into())),
+        End::Failed | End::GaveUp | End::Unknown => {
             let why = outcome.ended.reason.as_deref().map(gruntas_client::lists::clean).filter(|r| !r.is_empty()).unwrap_or_else(|| "its harness gave no reason".into());
             format!("✗ {title} failed: {why}. Pick it up again:\n  {}", attach())
         }
@@ -126,6 +130,7 @@ impl Reporter {
 impl Outcomes for Reporter {
     fn report(&self, outcome: &Outcome) {
         if let Some(dir) = &self.questions
+            && outcome.ended.end != End::Resumed
             && let Err(e) = super::questions::withdraw(dir, &outcome.ended.session, jiff::Timestamp::now())
         {
             eprintln!("gruntas: session {}'s questions were not withdrawn as it ended: {e}", outcome.ended.session);
@@ -390,6 +395,10 @@ mod tests {
         assert_eq!(say(End::Failed, Pr::NotDone), "✗ \"Fix the login test\" failed: the tests would not build. Pick it up again:\n  gruntas sessions attach 'Fix the login test'");
         assert!(say(End::Crashed, Pr::NotDone).contains("Its work is kept"));
         assert_eq!(said(&h, &Outcome { ended: ended(End::Stopped, true), pr: Pr::NotDone }), None, "a stop is the person's own: nothing said");
+        // OC04: taken up again, and given up on.
+        let why = |end, why: &str| said(&h, &Outcome { ended: SessionEnded { reason: Some(why.into()), ..ended(end, false) }, pr: Pr::NotDone }).unwrap();
+        assert_eq!(why(End::Resumed, "gruntas restarted, so it goes on where it was"), format!("↻ \"{}\": gruntas restarted, so it goes on where it was", h.title));
+        assert!(why(End::GaveUp, "It went quiet for too long again").starts_with(&format!("✗ \"{}\" failed: It went quiet for too long again. Pick it up again:", h.title)));
         for text in [no_sign_in, failed_pr] {
             assert!(!text.contains(SESSION) && !text.contains(&h.worktree), "D19: no ids or paths: {text}");
         }

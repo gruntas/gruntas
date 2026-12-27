@@ -8,7 +8,8 @@ use crate::sync::auto::Config;
 use crate::sync::outcomes::{Ask, Forward, Holder, Reporter, Tell};
 use crate::sync::questions::{Answerer, Hold};
 use crate::sync::placement::{Candidate, Fleet};
-use crate::sync::start_engine::{DaemonEngine, Machine};
+use crate::sync::start::StartPath;
+use crate::sync::start_engine::{DaemonEngine, Machine, QUIET};
 use crate::sync::start_place::DaemonPlace;
 use gruntas_client::direction::failure;
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
@@ -105,9 +106,12 @@ fn others_held(c: &Config) -> Vec<HeldSession> {
 /// How the question hold's answer reaches a session: the daemon's
 /// `approve` for its request, with the hold's decision, over the daemon's
 /// socket, as an attached client answers it.
+/// The answer to a question a daemon before this one was asked goes to the
+/// start path, which takes the session up again with it.
 struct Approve {
     socket: PathBuf,
     version: String,
+    path: StartPath,
 }
 
 impl Answerer for Approve {
@@ -125,6 +129,10 @@ impl Answerer for Approve {
                 Err(_) => false,
             }
         })
+    }
+
+    fn resume(&self, session: &str, text: &str) -> bool {
+        self.path.answered(session, text)
     }
 }
 
@@ -173,6 +181,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
             None => Ok(crate::protocol::PermissionMode::Default),
         }),
         pi: Box::new(|| crate::pi::PiBinary { pi: "pi".into() }.resolved()),
+        quiet: QUIET,
         pin_for: Box::new(move |path| c6.announce.as_ref().map_or(Ok(Default::default()), |o| (o.pin_for)(path))),
     };
     let engine = Arc::new(DaemonEngine::new(machine, here.clone()));
@@ -194,22 +203,13 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     let tell = Arc::new(Tell { dir: dir.clone(), forward: Some(forward) });
     let outcomes = Arc::new(Reporter::new(here.clone(), tell).withdrawing(dir.clone()).routing_chats(dir.clone()));
     let ticking = hold.clone();
-    let approve = Approve { socket: c.socket.clone(), version: c.version.clone() };
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(QUESTIONS_EVERY);
-            if let Err(e) = ticking.tick(&approve, jiff::Timestamp::now()) {
-                eprintln!("gruntas: the held questions were not looked at: {e}");
-            }
-        }
-    });
     let c6 = c.clone();
     let everywhere: Arc<dyn HeldSessions> = Arc::new(Everywhere { here: here.clone(), others: Box::new(move || others_held(&c6)) });
     install_held(everywhere);
     let policy = Arc::new(crate::start_settings::policy(&home, here.clone(), clone_here));
     let dial_home = home.clone();
     let c7 = c.clone();
-    let (action, _path) = build(Parts {
+    let (action, path) = build(Parts {
         here,
         others: Box::new(move || others_held(&c7)),
         projects: Box::new(projects),
@@ -219,6 +219,24 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         place,
         ask_first: Box::new(move || crate::start_settings::dial(&dial_home) == crate::start_settings::Dial::Ask),
         on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), outcomes, worktree_changed),
+    });
+    let approve = Approve { socket: c.socket.clone(), version: c.version.clone(), path: path.clone() };
+    std::thread::spawn(move || {
+        super::serves();
+        // What the daemon before this one left: its questions first, which
+        // say what waits on the person; then its sessions, before a look at
+        // the questions could take one for a session's that is idle.
+        if let Err(e) = ticking.take_up(jiff::Timestamp::now()) {
+            eprintln!("gruntas: the questions held before this start were not read: {e}");
+        }
+        path.take_up();
+        std::thread::spawn(move || path.go_on());
+        loop {
+            std::thread::sleep(QUESTIONS_EVERY);
+            if let Err(e) = ticking.tick(&approve, jiff::Timestamp::now()) {
+                eprintln!("gruntas: the held questions were not looked at: {e}");
+            }
+        }
     });
     action
 }

@@ -563,7 +563,10 @@ pub async fn serve(mut opts: Options, factory: Factory) -> Result<(Option<Handov
     // The sessions this machine started from a sentence, open from the
     // start: every turn in one's worktree is held to its profile, whether
     // or not the action is ever installed (Direction D4, D13).
+    // What the daemon before this one left of their work is this one's to
+    // take up, now that the socket is.
     crate::sync::direction::open_here(socket.parent().unwrap_or(Path::new("/")));
+    crate::sync::direction::serving();
     let now = super::tasks::now();
     // A session registered before this daemon kept status (or whose status
     // could not be read) has a Task from its registration; one whose

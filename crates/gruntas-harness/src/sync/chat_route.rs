@@ -25,6 +25,12 @@
 //! words, without buttons. A stop is only the edit. A turn may end before
 //! the line that began it is kept: that line is said with its end (`say`).
 //!
+//! **Taken up again** (`End::Resumed`). A session a restart, a crash or a
+//! hang cut short is said once more too, on a line of its own that shows it
+//! at work (`Line::resumed`), with `[Stop]`; its end edits that line as any
+//! other. One given up on (`End::GaveUp`) ends as a failure does, with
+//! `[Try again]`: the session told to go on, on a new line.
+//!
 //! **Undo (D12).** `[Wrong place]` and `[Not that one]` send the sentence
 //! again with `Request::not` naming what to undo, and none of the answers
 //! the undone request carried (`direction::Not`), so the action stops or
@@ -50,7 +56,7 @@
 
 use crate::daemon::lasting;
 use gruntas_client::chat::{Button, ChatInput, ChatItem, ChatSend, ChatUpdate, VIA};
-use gruntas_client::direction::hooks::{End, HeldSession, Outcome};
+use gruntas_client::direction::hooks::{End, HeldSession, Outcome, GO_ON};
 use gruntas_client::direction::telegram::{self, Counts, Said, Tap};
 use gruntas_client::direction::{Act, Answer, AskKind, Decision, Entrance, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use jiff::Timestamp;
@@ -112,13 +118,17 @@ pub struct Line {
     /// this line shows none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_below: bool,
+    /// It said the session was taken up again: what it shows until the
+    /// session ends or is stopped, in place of its decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<Outcome>,
     /// When it was said first, RFC 3339.
     pub at: String,
 }
 
 impl Line {
     fn new(message: i64, sentence: &str, now: Timestamp) -> Line {
-        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, told_below: false, at: now.to_string() }
+        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, told_below: false, resumed: None, at: now.to_string() }
     }
 
     /// The request this line sends the action: its sentence, from the chat,
@@ -138,6 +148,7 @@ impl Line {
             (self.session, self.title, self.project) = (Some(s.session.clone()), Some(s.title.clone()), Some(s.project.clone()));
         }
         self.decision = Some(d);
+        self.resumed = None;
     }
 
     /// `held`'s end `o` shown from now on.
@@ -157,7 +168,7 @@ impl Line {
     }
 
     fn said(&self) -> Said {
-        if let Some(o) = &self.outcome {
+        if let Some(o) = self.outcome.as_ref().or(self.resumed.as_ref()) {
             let s = telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
             return if self.told_below { Said { buttons: Vec::new(), ..s } } else { s };
         }
@@ -458,6 +469,16 @@ fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, since: &[Str
                 Some(url) => plain(dir, &url, now),
                 None => Ok(()),
             },
+            // Its session told to go on, once: this message gives up its
+            // button, and a new one says what came of it.
+            Tap::TryAgain => {
+                line.told_below = true;
+                say(dir, &mut line, false, since, now)?;
+                let mut again = Line::new(line.message, GO_ON, now);
+                again.reply_to = line.session.clone();
+                again.shows(asked!(dir, direct, now, again.request()));
+                say(dir, &mut again, true, since, now)
+            }
             Tap::FollowUp => {
                 let mut prompt = Line::new(line.message, "", now);
                 (prompt.reply_to, prompt.session, prompt.title, prompt.project) = (line.session.clone(), line.session.clone(), line.title.clone(), line.project.clone());
@@ -534,6 +555,8 @@ fn replied(dir: &Path, mut line: Line, (message, text): (i64, &str), direct: Dir
 ///   outcome's buttons, which the edited lines then leave to it: an edit
 ///   makes no phone ring. Once per end (`Lines::told`).
 /// - A stop is the person's own: the lines are edited, and nothing new said.
+/// - One taken up again is no end: a line of its own says so, at work, and
+///   those that show it at work stay as they are.
 pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> std::io::Result<()> {
     let Some(Origin::Chat { chat, message }) = &held.origin else { return Ok(()) };
     if chat != VIA {
@@ -547,6 +570,15 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
         return Ok(());
     }
     let before = Lines { lines: all.lines.clone() };
+    if o.ended.end == End::Resumed {
+        let mut line = Line::new(*message, "", now);
+        line.shows(Decision::Started(super::start::session_ref(held)));
+        line.resumed = Some(o.clone());
+        let send = line.first();
+        all.lines.push(line);
+        all.save(dir)?;
+        return super::follow::say(dir, send, now).inspect_err(|_| drop(before.save(dir)));
+    }
     let rings = o.ended.end != End::Stopped;
     let mut sends = Vec::new();
     for i in all.to_edit(held, *message, rings) {
