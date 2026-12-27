@@ -343,6 +343,10 @@ pub(super) struct State {
     unwatched: Vec<(String, Option<String>)>,
     /// A look at them is under way.
     quiet_running: bool,
+    /// When the commands prompts asked for were last looked for among the
+    /// running ones (`allowed`), and whether a look is under way.
+    allowed_checked: Option<Instant>,
+    allowed_running: bool,
     tasks_seq: u64,
     tasks_written: std::sync::Arc<std::sync::Mutex<u64>>,
     /// When each registered session's git context is to be read again.
@@ -375,6 +379,9 @@ pub(super) struct State {
 /// How often the daemon looks for harnesses gone, git context due and
 /// status to write.
 const SWEEP: Duration = Duration::from_secs(1);
+/// How often the running commands are read while a permission prompt asks
+/// for one (`allowed`).
+const ALLOWED_EVERY: Duration = Duration::from_secs(3);
 
 /// A session's git context is read at most this often (D3).
 const GIT_EVERY: Duration = Duration::from_secs(5);
@@ -597,6 +604,8 @@ pub async fn serve(mut opts: Options, factory: Factory) -> Result<(Option<Handov
         quiet_checked: None,
         unwatched: Vec::new(),
         quiet_running: false,
+        allowed_checked: None,
+        allowed_running: false,
         tasks_seq: 0,
         tasks_written: std::sync::Arc::default(),
         git,
@@ -875,6 +884,7 @@ async fn sweep(state: Shared) {
                 }
             });
         }
+        allowed(&state);
         for (id, cwd) in reads {
             let state = state.clone();
             let registration = state.borrow().registry.get(&id).cloned();
@@ -918,6 +928,46 @@ async fn sweep(state: Shared) {
             });
         }
     }
+}
+
+/// Once every `ALLOWED_EVERY` while a session's permission prompt asks for a
+/// command: whether that command runs, read on the blocking pool, one look
+/// at a time. One that does was allowed, and its session waits on no one
+/// (`Tasks::running`).
+fn allowed(state: &Shared) {
+    let asking: Vec<(String, u32, Vec<super::tasks::Asked>)> = {
+        let mut s = state.borrow_mut();
+        if s.allowed_running || s.allowed_checked.is_some_and(|at| at.elapsed() < ALLOWED_EVERY) {
+            return;
+        }
+        let asking: Vec<_> = s.tasks.asking().into_iter().filter_map(|(id, asked)| Some((s.registry.get(&id)?.harness_pid?, id, asked))).map(|(pid, id, asked)| (id, pid, asked)).collect();
+        if asking.is_empty() {
+            return;
+        }
+        (s.allowed_running, s.allowed_checked) = (true, Some(Instant::now()));
+        asking
+    };
+    let state = state.clone();
+    tokio::task::spawn_local(async move {
+        let look = move || -> Vec<(String, Vec<super::tasks::Asked>)> {
+            use crate::board::Processes;
+            let processes = crate::discovery::System.list();
+            asking.into_iter().map(|(id, pid, asked)| (id, super::tasks::running_of(&processes, pid, &asked))).collect()
+        };
+        let ran = tokio::task::spawn_blocking(look).await;
+        let mut s = state.borrow_mut();
+        s.allowed_running = false;
+        let Ok(ran) = ran else { return };
+        if s.stopping {
+            return;
+        }
+        let now = super::tasks::now();
+        for (id, ran) in ran {
+            if s.tasks.running(&id, &ran, &now) {
+                s.tasks_changed = true;
+            }
+        }
+    });
 }
 
 fn stopping_error() -> EngineError {
