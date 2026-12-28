@@ -845,8 +845,7 @@ impl Desk {
         }
         let held = host.sessions_now().unwrap_or_default();
         for a in late {
-            let of_it = |h: &&HeldSession| matches!(&h.origin, Some(Origin::Chat { chat, message }) if chat == chat::VIA && *message == a.message) && h.state != SessionState::Ended;
-            let what = held.iter().find(of_it).map_or_else(|| format!("Still working on \"{}\"", super::chat_asks::quote(&a.text)), |h| format!("Still starting \"{}\" in {}", lists::clean(&h.title), lists::clean(&h.project)));
+            let what = held.iter().find(|h| begun_by(h, a.message) && h.state != SessionState::Ended).map_or_else(|| format!("Still working on \"{}\"", super::chat_asks::quote(&a.text)), |h| format!("Still starting \"{}\" in {}", lists::clean(&h.title), lists::clean(&h.project)));
             let text = format!("{what}: it is taking longer than usual. You'll hear here once it is done, or if it can't be");
             let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: None, text, buttons: Vec::new(), item: None, ring: None }, now);
         }
@@ -858,7 +857,13 @@ impl Desk {
     /// (`quoted`) is about what that one says: the assistant's.
     fn progress(&self, host: &dyn Host, text: &str, quoted: Option<&str>, now: Timestamp) -> Option<String> {
         let asked = chat_progress::asks(text).filter(|a| quoted.is_none() || !a.general())?;
-        let all = host.sessions_now()?.into_iter().map(|h| {
+        // Those with no session here yet: sent to another machine, which
+        // has not said it holds it. Read first: one done in between is held.
+        let mut placed = self.asks.in_hand();
+        let now_held = host.sessions_now()?;
+        placed.retain(|a| asked.general() && !now_held.iter().any(|h| begun_by(h, a.message)));
+        let placed: Vec<String> = placed.iter().map(|a| super::chat_asks::quote(&a.text)).collect();
+        let all = now_held.into_iter().map(|h| {
             let line = super::chat_route::asked_at(&self.dir, &h, now);
             chat_progress::Told::of(h, line)
         });
@@ -872,7 +877,7 @@ impl Desk {
             }
             w.pr = pr.or(w.pr.take());
         }
-        let said = chat_progress::said(&held, &work, elsewhere, now);
+        let said = chat_progress::said(&held, &work, &placed, elsewhere, now);
         let ctx = Context::open(&self.dir);
         ctx.record(now, Who::Person, text);
         ctx.record(now, Who::Gruntas, &said);
@@ -952,6 +957,11 @@ impl Desk {
             let _ = serde_json::to_vec(&on).map(|b| crate::daemon::registry::write_private(&self.dir, FLAG, &b));
         }
     }
+}
+
+/// Whether `held` was started by the person's chat message `message`.
+fn begun_by(held: &HeldSession, message: i64) -> bool {
+    matches!(&held.origin, Some(Origin::Chat { chat, message: m }) if chat == chat::VIA && *m == message)
 }
 
 /// A `Link` as the outbox sends through it.

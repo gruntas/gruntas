@@ -3639,6 +3639,19 @@ mod oc03 {
         r.says("Started in shop");
     }
 
+    /// "How is it going?" while a start is still being sent to another
+    /// machine, which has no record here, says it is worked on.
+    #[test]
+    fn oc03_how_it_is_going_tells_of_a_start_still_being_sent() {
+        let mut r = Real::sent_away("away-going", fake::started());
+        *r.m.sessions.lock().unwrap() = Some(r.held.list());
+        r.types("how is it going?");
+        let said = r.bot.said();
+        assert!(said.last().unwrap().ends_with("\n\nStill working on \"make the hero calmer in shop\""), "{said:?}");
+        r.place.gate.go.store(true, Ordering::SeqCst);
+        r.says("Started in");
+    }
+
     /// The other machine refuses it: "stop it" typed meanwhile asks which,
     /// and never stops the session before it.
     #[test]

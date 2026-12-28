@@ -290,9 +290,10 @@ fn pr_link(url: &str) -> Option<&str> {
     plain.then_some(url)
 }
 
-/// The answer: `held`, each with its `work`, at `now`, and `elsewhere`, how
-/// many others are at work.
-pub fn said(held: &[HeldSession], work: &[Work], elsewhere: usize, now: Timestamp) -> String {
+/// The answer: `held`, each with its `work`, at `now`; the messages still
+/// being `placed`, by their words; and `elsewhere`, how many others are at
+/// work.
+pub fn said(held: &[HeldSession], work: &[Work], placed: &[String], elsewhere: usize, now: Timestamp) -> String {
     let mut out: Vec<String> = held
         .iter()
         .enumerate()
@@ -308,6 +309,7 @@ pub fn said(held: &[HeldSession], work: &[Work], elsewhere: usize, now: Timestam
             pr.map_or(head.clone(), |url| format!("{head}\n{url}"))
         })
         .collect();
+    out.extend(placed.iter().map(|words| format!("Still working on \"{words}\"")));
     if out.is_empty() {
         out.push("Nothing you asked for here is in progress".into());
     }
@@ -431,14 +433,14 @@ mod tests {
         let h = fake::held_session();
         let idle = HeldSession { title: "Calmer **hero**".into(), state: SessionState::Idle, ..h.clone() };
         let work = [Work { changed: Some(false), pr: None }, Work { changed: None, pr: Some("https://github.com/gruntas/gruntas/pull/42".into()) }];
-        let text = said(&[h.clone(), idle], &work, 1, now());
+        let text = said(&[h.clone(), idle], &work, &[], 1, now());
         assert_eq!(
             text,
             "Fix the login test · gruntas\nRunning · 12 min · no files changed\n\nCalmer hero · gruntas\nReady · 12 min · files changed\nhttps://github.com/gruntas/gruntas/pull/42\n\n+ 1 more at work, not from this chat"
         );
         assert!(!text.contains(&h.session) && !text.contains(&h.worktree) && !text.contains(&h.machine));
-        assert!(said(std::slice::from_ref(&h), &[Work::default()], 0, now()).ends_with("file changes not known here"), "never guessed");
-        assert!(!said(&[h], &[Work { changed: None, pr: Some("javascript:x/pull/1".into()) }], 0, now()).contains("javascript"));
-        assert_eq!(said(&[], &[], 0, now()), "Nothing you asked for here is in progress");
+        assert!(said(std::slice::from_ref(&h), &[Work::default()], &[], 0, now()).ends_with("file changes not known here"), "never guessed");
+        assert!(!said(&[h], &[Work { changed: None, pr: Some("javascript:x/pull/1".into()) }], &[], 0, now()).contains("javascript"));
+        assert_eq!(said(&[], &[], &[], 0, now()), "Nothing you asked for here is in progress");
     }
 }

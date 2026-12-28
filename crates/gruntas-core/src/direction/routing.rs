@@ -1031,8 +1031,9 @@ impl Router for Routing {
                 m.close(request);
                 m.claim(request, Some(session), now);
             }
-            // New work, asked about: where, or whether it is new.
-            Routed::Ask(a) if a.kind != AskKind::Session => {
+            // New work, asked about: where, or whether it is new. Or what
+            // was undone, asked again: not about the session ruled out.
+            Routed::Ask(a) if a.kind != AskKind::Session || request.not.is_some() => {
                 m.close(request);
                 m.claim(request, None, now);
             }

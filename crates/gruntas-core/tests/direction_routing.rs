@@ -1991,6 +1991,26 @@ fn oc03_new_work_asked_about_leaves_stop_it_asking() {
     assert_eq!(asks(&stop), Some(AskKind::Session));
 }
 
+/// After [Not that one], "stop it" is not about the session ruled out: it
+/// asks, as the undone message did.
+#[test]
+fn oc03_a_session_ruled_out_is_not_what_stop_it_means() {
+    let (r, _) = router();
+    focus(&r, 4, Entrance::Chat, telegram());
+    let mut undo = req("tell the checkout one to use cents", Entrance::Chat);
+    undo.origin = telegram();
+    undo.not = Some(Not {
+        session: id(4),
+        undo: Undo::Message {
+            message: fake::MESSAGE.into(),
+        },
+    });
+    undo.turn = r.arrived(&undo);
+    assert_eq!(asks(&r.route(&undo)), Some(AskKind::Session));
+    let stop = r.route(&comes_in(&r, "stop it"));
+    assert_eq!(asks(&stop), Some(AskKind::Session), "{stop:?}");
+}
+
 /// "stop it" is about what came in before it: never the session before a
 /// start that was refused, though another was refused since; and never work
 /// typed after it.

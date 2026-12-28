@@ -184,6 +184,11 @@ impl Asks {
         self.held.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|a| a.placing()).map(|a| a.update.clone()).collect()
     }
 
+    /// The messages this daemon's desk is placing now, oldest first.
+    pub(crate) fn in_hand(&self) -> Vec<Ask> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|a| a.placing()).cloned().collect()
+    }
+
     /// The messages this daemon's desk has been placing for `after`, each
     /// told of once.
     pub(crate) fn late(&self, after: Duration) -> Vec<Ask> {
