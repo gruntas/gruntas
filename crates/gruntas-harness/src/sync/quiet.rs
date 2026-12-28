@@ -80,8 +80,21 @@ struct Process {
     written: u64,
 }
 
+/// How much earlier than it was a process's start may read, at most. macOS
+/// gives it in whole seconds; on Linux it is the sum of two times, each
+/// in whole seconds ([`linux_start`]).
+const EARLY: Duration = if cfg!(target_os = "linux") { LINUX_EARLY } else { Duration::from_secs(1) };
+const LINUX_EARLY: Duration = Duration::from_secs(2);
+
+/// A process's start on Linux: `boot`, the second the machine started in,
+/// and `ticks` after it, `per_sec` a second.
+#[cfg(any(target_os = "linux", test))]
+fn linux_start(boot: u64, ticks: u64, per_sec: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(boot + ticks / per_sec)
+}
+
 /// The processes started since `since` that run in `worktree`, or under
-/// one that does. Starts are given in whole seconds.
+/// one that does.
 fn commands(worktree: &Path, since: SystemTime) -> Commands {
     let all = processes();
     let inside = |pid: u32| cwd(pid).is_some_and(|d| d.starts_with(worktree));
@@ -89,7 +102,7 @@ fn commands(worktree: &Path, since: SystemTime) -> Commands {
         let up = std::iter::successors(Some(*pid), |p| all.get(p).map(|x| x.parent).filter(|x| *x > 1));
         up.take(64).any(inside)
     };
-    all.iter().filter(|(pid, p)| p.started + Duration::from_secs(1) >= since && its(pid)).map(|(pid, p)| (*pid, (p.cpu, p.written))).collect()
+    all.iter().filter(|(pid, p)| p.started + EARLY >= since && its(pid)).map(|(pid, p)| (*pid, (p.cpu, p.written))).collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -106,7 +119,7 @@ fn processes() -> BTreeMap<u32, Process> {
         // start.
         let f: Vec<u64> = stat.get(stat.rfind(')')? + 2..)?.split_whitespace().map(|x| x.parse().unwrap_or_default()).collect();
         let written = std::fs::read_to_string(e.path().join("io")).ok().and_then(|io| io.lines().find_map(|l| l.strip_prefix("wchar: ")?.trim().parse().ok())).unwrap_or_default();
-        let started = SystemTime::UNIX_EPOCH + Duration::from_secs(boot + f.get(19)? / ticks);
+        let started = linux_start(boot, *f.get(19)?, ticks);
         Some((pid, Process { parent: u32::try_from(*f.get(1)?).ok()?, started, cpu: f.get(11..15)?.iter().sum(), written }))
     };
     entries.flatten().filter_map(read).collect()
@@ -219,6 +232,20 @@ mod tests {
         STEP.store(0, Ordering::SeqCst);
         assert!(!looks(&mut w, 14).await);
         assert!(looks(&mut w, 2).await, "it stopped");
+    }
+
+    /// OC04: a command that starts as the turn's first call is made is never
+    /// read as from before it, wherever in their seconds Linux's boot and
+    /// the call fall.
+    #[test]
+    fn oc04_a_command_started_with_the_call_is_its_on_linux() {
+        for boot_ms in (1_000_000..1_001_000_u64).step_by(50) {
+            for up_ms in (5_000..6_000_u64).step_by(50) {
+                let call = SystemTime::UNIX_EPOCH + Duration::from_millis(boot_ms + up_ms);
+                let read = linux_start(boot_ms / 1000, up_ms / 10, 100);
+                assert!(read <= call && read + LINUX_EARLY >= call, "booted at {boot_ms} ms, called {up_ms} ms on");
+            }
+        }
     }
 
     /// OC04: a real command is found by its directory, or by the directory
