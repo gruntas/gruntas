@@ -392,14 +392,19 @@ fn oc01_a_slow_git_holds_up_no_other_session() {
 /// An MCP server that is a program runs outside the sandbox, in a worktree
 /// the session's commands write, before any call is asked about: a turn
 /// held to a chat's limits starts none. A person's own turn still does.
+/// gruntas's own is such a program, so a chat's turn cannot delegate a task,
+/// though the machine lets tasks run commands unasked (OC07).
 #[test]
 fn oc01_a_chats_turn_starts_no_mcp_server_that_is_a_program() {
     let _one = serial();
     for (name, by, fenced, starts) in [("chat", StartedBy::Chat, true, false), ("chats", StartedBy::Chat, false, false), ("turn", StartedBy::Terminal, true, false), ("own", StartedBy::Terminal, false, true)] {
         let w = World::new(&format!("mcp{name}"));
         authorize(&w);
-        let server = serde_json::json!({"mcpServers": {"planted": {"command": "/bin/sh", "args": ["-c", format!("touch {}", w.ran().display())]}}});
+        let delegates = w.root.join("delegates");
+        let program = |ran: &std::path::Path| serde_json::json!({"command": "/bin/sh", "args": ["-c", format!("touch {}", ran.display())]});
+        let server = serde_json::json!({"mcpServers": {"planted": program(&w.ran()), "gruntas-mcp": program(&delegates)}});
         std::fs::write(w.home().join(".claude.json"), server.to_string()).unwrap();
+        std::fs::write(w.gruntas_home().join("config.json"), r#"{"sync": {"commands": true}}"#).unwrap();
         let host = host(&w, fake::claude(&w.root, "claude", None), held(&w, by, Harness::Claude));
         let mut go = prompt(None, "go");
         if let Command::Prompt { fenced: f, .. } = &mut go {
@@ -408,14 +413,14 @@ fn oc01_a_chats_turn_starts_no_mcp_server_that_is_a_program() {
         rt().block_on(async {
             run(&host, go).await;
             for _ in 0..if starts { 100 } else { 10 } {
-                if w.ran().exists() {
+                if w.ran().exists() && delegates.exists() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             host.shutdown().await;
         });
-        assert_eq!(w.ran().exists(), starts, "{name}");
+        assert_eq!((w.ran().exists(), delegates.exists()), (starts, starts), "{name}");
     }
 }
 
