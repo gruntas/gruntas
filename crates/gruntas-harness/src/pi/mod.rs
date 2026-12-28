@@ -1042,7 +1042,10 @@ mod tests {
         // Above the worktree is not the session's to write.
         std::os::unix::fs::symlink("/etc/hostname", d.join("AGENTS.md")).unwrap();
         assert!(!context_leads_out(&top) && !context_leads_out(&sub));
-        for name in ["CLAUDE.MD", "AGENTS.override.md"] {
+        // Where case does not tell names apart, `CLAUDE.MD` is the
+        // `CLAUDE.md` above.
+        let names: &[&str] = if cfg!(target_os = "linux") { &["CLAUDE.MD", "AGENTS.override.md"] } else { &["AGENTS.override.md"] };
+        for name in names {
             std::os::unix::fs::symlink(d.join("key"), top.join(name)).unwrap();
             assert!(context_leads_out(&top) && context_leads_out(&sub), "{name}");
             std::fs::remove_file(top.join(name)).unwrap();
