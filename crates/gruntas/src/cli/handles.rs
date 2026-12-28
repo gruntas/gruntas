@@ -52,7 +52,7 @@ fn clean(s: &str) -> String {
 /// it is then only this process's.
 pub(crate) fn start(placer: &Arc<Placer>, kind: Kind, spec: TaskSpec, asked_by: Option<String>) -> placement::Handle {
     let id = gruntas_store::new_id();
-    let kept = || -> Result<(PathBuf, std::fs::File), String> {
+    let kept = || -> Result<(PathBuf, detached::Lock), String> {
         let home = gruntas_api::home::get().map_err(|e| e.fix())?;
         let dir = handles::create(&home, &handles::Handle::new(&id, kind, &spec.description, asked_by), Some(&spec))?;
         let mine = handles::drive(&dir)?;
@@ -69,7 +69,7 @@ pub(crate) fn start(placer: &Arc<Placer>, kind: Kind, spec: TaskSpec, asked_by: 
 
 /// The task `h` followed to its end, kept in `dir`, whose lock `_mine` is,
 /// and said to the session that asked for it.
-fn drive(placer: &Placer, h: &placement::Handle, dir: &Path, _mine: std::fs::File) {
+fn drive(placer: &Placer, h: &placement::Handle, dir: &Path, _mine: detached::Lock) {
     let mut at = String::new();
     let came = loop {
         match placer.wait(h, LOOK_EVERY) {

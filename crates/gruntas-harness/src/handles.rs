@@ -27,7 +27,7 @@
 //! drove the task, then by the server for as long as the record is kept, so
 //! a session away as its task ended hears of it when it is back.
 
-use crate::detached::{hold, held, load, write, Starter};
+use crate::detached::{hold, held, load, write, Lock, Starter};
 use crate::sync::god::{inbox, run, Target};
 use crate::sync::handoff::Bundle;
 use crate::sync::placement::{JobAt, TaskSpec};
@@ -184,7 +184,7 @@ pub fn all(home: &Path) -> Vec<(PathBuf, Handle)> {
 
 /// This process drives the handle in `dir` for as long as this lives;
 /// refused when another does.
-pub fn drive(dir: &Path) -> Result<std::fs::File, String> {
+pub fn drive(dir: &Path) -> Result<Lock, String> {
     hold(dir)
 }
 
@@ -337,11 +337,13 @@ pub fn told(h: &Handle, e: &End) -> String {
 /// The session that delegated the ended handle in `dir` woken with its end,
 /// unless it has heard: whether it has now.
 pub fn tell(p: &Post, dir: &Path) -> bool {
+    // Heard already: whoever has the lock now, there is nothing to wait for.
+    if read(dir).is_some_and(|h| h.heard_ms.is_some()) {
+        return true;
+    }
     // One tells at a time, whichever process it is in.
     let Ok(one) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tell.lock")) else { return false };
-    if one.try_lock().is_err() {
-        return false;
-    }
+    let Ok(_one) = Lock::of(one) else { return false };
     let Some(h) = read(dir) else { return true };
     let (Some(e), None) = (&h.ended, h.heard_ms) else { return h.heard_ms.is_some() };
     let Some(session) = &h.asked_by else {
@@ -533,6 +535,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// OC08: a handle already heard is answered so while another holds its
+    /// lock; one not heard yet waits for whoever has it.
+    #[test]
+    fn oc08_an_end_already_heard_waits_for_no_lock() {
+        let home = home("heard");
+        let dir = ended(&home);
+        let other = std::fs::File::create(dir.join("tell.lock")).unwrap();
+        other.try_lock().unwrap();
+        assert!(!tell(&post(&home), &dir), "another tells it now");
+        heard(&dir);
+        assert!(tell(&post(&home), &dir), "nothing more to say");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// OC08: a session that is away hears when it is back, by the same
     /// message, so one it took and never said so is not taken twice; one
     /// its reader refused is sent as a new one.
@@ -549,8 +565,9 @@ mod tests {
         assert!(!tell(&quick, &dir));
         let second = read(&dir).unwrap().message;
         assert_ne!(first, second, "refused, so never read again under that id");
-        let took = reader(home.clone(), "delivered");
+        // Before its reader looks, which would take the old messages for it.
         let _ = std::fs::remove_file(inbox::path(&home.join("daemon"), SESSION));
+        let took = reader(home.clone(), "delivered");
         assert!(tell(&post(&home), &dir));
         assert_eq!(took.join().unwrap().last().unwrap().0, second);
         let _ = std::fs::remove_dir_all(&home);

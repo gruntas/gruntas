@@ -339,7 +339,7 @@ pub fn all(home: &Path) -> Vec<(PathBuf, Record)> {
 /// A task's record held by the process that runs it, for as long as this
 /// lives: the kernel lets the lock go with the process, however it ends.
 pub struct Live {
-    _lock: std::fs::File,
+    _lock: Lock,
     dir: PathBuf,
 }
 
@@ -383,22 +383,49 @@ pub fn claim(dir: &Path) -> Result<Live, String> {
     Ok(Live { _lock: file, dir: dir.to_path_buf() })
 }
 
+/// A file's lock, let go as this is dropped, or with the process. Unlocked,
+/// not only closed: a child another thread is forking has a copy of the
+/// descriptor until it execs, and would keep the lock that long.
+pub struct Lock(std::fs::File);
+
+impl Lock {
+    /// The lock of `file`, at once or not at all.
+    pub(crate) fn of(file: std::fs::File) -> Result<Lock, (std::fs::File, std::fs::TryLockError)> {
+        match file.try_lock() {
+            Ok(()) => Ok(Lock(file)),
+            Err(e) => Err((file, e)),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The lock that says a process lives for what `dir` keeps, held for as
-/// long as the file is; refused when another holds it.
-pub(crate) fn hold(dir: &Path) -> Result<std::fs::File, String> {
+/// long as this is; refused when another holds it.
+pub(crate) fn hold(dir: &Path) -> Result<Lock, String> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let path = dir.join(LIVE);
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Tried for a moment: `alive` holds the lock for an instant as it looks.
     let mut tries = 0;
-    while let Err(e) = file.try_lock() {
+    loop {
+        let e = match Lock::of(file) {
+            Ok(lock) => return Ok(lock),
+            Err((f, e)) => {
+                file = f;
+                e
+            }
+        };
         tries += 1;
         if tries > 20 {
             return Err(format!("another process runs the task in {}: {e}", dir.display()));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    Ok(file)
 }
 
 /// The request in `dir`, read once: it names the key its job is sealed
@@ -423,7 +450,7 @@ pub fn alive(dir: &Path) -> bool {
 /// Whether a process holds the lock of `dir` (`hold`).
 pub(crate) fn held(dir: &Path) -> bool {
     match std::fs::OpenOptions::new().write(true).open(dir.join(LIVE)) {
-        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Ok(f) => matches!(Lock::of(f), Err((_, std::fs::TryLockError::WouldBlock))),
         Err(_) => false,
     }
 }
@@ -889,7 +916,7 @@ pub fn tend(s: &Starter, dir: &Path, now_ms: i64) -> Option<Tended> {
     falls()?;
     // One looks at a time, and one starts it.
     let one = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tend.lock")).ok()?;
-    one.try_lock().ok()?;
+    let _one = Lock::of(one).ok()?;
     let rec = falls()?;
     let tidy = |unit: &str| {
         end_unit(dir, unit, &[]);
@@ -1021,6 +1048,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// OC08: a lock let go is free at once, even while a child being forked
+    /// has a copy of its descriptor.
+    #[test]
+    fn oc08_a_lock_let_go_is_free_whoever_has_a_copy() {
+        let home = home("copy");
+        let lock = hold(&home).unwrap();
+        // What a fork makes of it: another descriptor of the same open file.
+        let copy = lock.0.try_clone().unwrap();
+        assert!(held(&home));
+        drop(lock);
+        assert!(!held(&home));
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The process that held `live` gone, its lock with it. Another test's
