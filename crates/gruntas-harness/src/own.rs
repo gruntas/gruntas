@@ -18,6 +18,11 @@
 //! short of a file is seen at once, where another session's half-made change
 //! is not.
 //!
+//! **A submodule** at another commit than HEAD's is a change no edit tool
+//! names, so it goes by that rule, dated by when it was moved there
+//! (`moved_ms`). A session at work in the submodule may have moved it, so it
+//! is one of this checkout's (`others`).
+//!
 //! **A file two sessions changed** cannot be told apart by its content, so
 //! the task is refused, naming it. The other may be long over: a session
 //! that ended before the asker started (`Session::before`) and left its edit
@@ -36,6 +41,7 @@
 //! A person at a terminal is no session: their checkout is theirs, and goes
 //! whole.
 
+use crate::worktree::frozen::{Change, Frozen};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, Read as _};
@@ -233,16 +239,6 @@ fn resolved(p: PathBuf) -> PathBuf {
     }
 }
 
-/// The files changed and not committed in the repository whose top is
-/// `top`, from it: modified, new and deleted.
-fn changed(top: &Path) -> Result<Vec<String>, String> {
-    let out = gruntas_api::git::query(top).and_then(|mut c| c.args(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"]).output()).map_err(|e| format!("git status: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("git status: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(out.stdout.split(|b| *b == 0).filter(|e| e.len() > 3).map(|e| String::from_utf8_lossy(&e[3..]).into_owned()).collect())
-}
-
 /// When a file was last committed, in milliseconds since the Unix epoch.
 struct Committed {
     /// By when the commit was authored: an amend makes one anew, and need not
@@ -271,18 +267,17 @@ fn committed(top: &Path, rel: &str) -> Option<Committed> {
     times.reduce(|a, b| Committed { authored: a.authored.max(b.authored), made: a.made.max(b.made) })
 }
 
-/// `asker`'s own part of the uncommitted changes in the checkout `cwd` is
-/// in, which `others` have worked in too (see the module's docs). `Err`
-/// names a file both changed.
-pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, String> {
+/// `asker`'s own part of the uncommitted changes `frozen` holds of the
+/// checkout `cwd` is in, which `others` have worked in too (see the module's
+/// docs). They are read from what a task would carry, not from the checkout
+/// again: one undone there since is still in it. `Err` names a file both
+/// changed.
+pub fn state(cwd: &Path, asker: &Asker, others: &[Session], frozen: &Frozen) -> Result<Own, String> {
     if *asker == Asker::Person {
         return Ok(Own::default());
     }
     let top = crate::trust::root(cwd);
-    if top.join(".git").symlink_metadata().is_err() {
-        return Ok(Own::default());
-    }
-    let changed = changed(&top)?;
+    let changed = frozen.changes(cwd).map_err(|e| format!("the checkout's changes could not be read: {e}"))?;
     // Nothing to tell apart: no session's log is read.
     if changed.is_empty() {
         return Ok(Own::default());
@@ -299,7 +294,8 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
         _ => None,
     };
     let (mut only, mut left) = (Vec::new(), Vec::new());
-    for rel in changed {
+    for change in changed {
+        let rel = change.name().into_owned();
         let path = resolved(top.join(&rel));
         let my = mine.as_ref().and_then(|m| m.files.get(&path));
         let committed = std::cell::LazyCell::new(|| committed(&top, &rel));
@@ -316,7 +312,7 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
                 || match &mine {
                     // Nobody else's: no other session has been here since
                     // this one started, and it changed since then.
-                    Some(m) => alone && since(&path, m.started_ms),
+                    Some(m) => alone && since(&path, &change, m.started_ms),
                     // An agent whose log is not known started no one knows
                     // when, so any session that worked here may have.
                     None => others.is_empty(),
@@ -326,10 +322,25 @@ pub fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, Strin
     Ok(Own { only: (!left.is_empty()).then_some(only), left })
 }
 
-/// Whether the file at `path` is there and changed at `started_ms` or
-/// later. One deleted says nothing of when: another session may have, before.
-fn since(path: &Path, started_ms: Option<i64>) -> bool {
-    started_ms.zip(written_ms(path)).is_some_and(|(started, at)| at >= started)
+/// Whether what is at `path`, changed as `change` says, is there and changed
+/// at `started_ms` or later. One deleted says nothing of when: another
+/// session may have, before.
+fn since(path: &Path, change: &Change, started_ms: Option<i64>) -> bool {
+    let at = if change.is_submodule() { moved_ms(path, &change.object) } else { written_ms(path) };
+    started_ms.zip(at).is_some_and(|(started, at)| at >= started)
+}
+
+/// When the submodule at `path` last came to be at `commit`, in milliseconds
+/// since the Unix epoch, by its HEAD's reflog: its directory's own time says
+/// nothing of a file changed deeper in it. None when nothing says.
+fn moved_ms(path: &Path, commit: &str) -> Option<i64> {
+    // One not checked out has no repository: git would read the outer one's.
+    path.join(".git").symlink_metadata().ok()?;
+    let out = gruntas_api::git::query(path).ok()?.args(["log", "-g", "--date=unix", "--format=%H %gd", "HEAD"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Newest first; a checkout of the commit it is at already moves nothing.
+    let there = text.lines().filter_map(|l| l.split_once(' ')).skip_while(|(at, _)| *at != commit).take_while(|(at, _)| *at == commit).last()?;
+    there.1.split_once("@{")?.1.strip_suffix('}')?.parse::<i64>().ok().map(|s| s * 1000)
 }
 
 /// When the file at `path` was last written, in milliseconds since the Unix
@@ -340,15 +351,19 @@ fn written_ms(path: &Path) -> Option<i64> {
 }
 
 /// The sessions other than `me` (every id the asking session goes by) that
-/// have worked in the checkout `cwd` is in, `Session::before` those last
-/// active before `since_ms`: those registered with the daemon whose
-/// directory is `daemon` now, those its status remembers, and those in
-/// gruntas's own logs under `sessions`. One the asker continues, from
-/// another account or harness, is no other.
+/// have worked in the checkout `cwd` is in, or in a submodule of it,
+/// `Session::before` those last active before `since_ms`: those registered
+/// with the daemon whose directory is `daemon` now, those its status
+/// remembers, and those in gruntas's own logs under `sessions`. One the asker
+/// continues, from another account or harness, is no other.
 #[cfg(unix)]
 pub fn others(daemon: Option<&Path>, sessions: Option<&Path>, cwd: &Path, me: &[String], since_ms: Option<i64>) -> Vec<Session> {
     let top = crate::trust::root(cwd);
-    let here = |dir: &str| crate::trust::root(Path::new(dir)) == top;
+    let submodules = std::cell::LazyCell::new(|| crate::worktree::submodules_of(&top));
+    let here = |dir: &str| {
+        let root = crate::trust::root(Path::new(dir));
+        root == top || root.strip_prefix(&top).is_ok_and(|r| submodules.iter().any(|s| r.starts_with(s)))
+    };
     let before = |at_ms: Option<i64>| at_ms.zip(since_ms).is_some_and(|(at, since)| at < since);
     let tasks = daemon.map(crate::daemon::tasks::Tasks::read).unwrap_or_default();
     let mut me = me.to_vec();
@@ -413,6 +428,11 @@ pub fn vendors(log: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// `super::state` of the checkout as it is now.
+    fn state(cwd: &Path, asker: &Asker, others: &[Session]) -> Result<Own, String> {
+        super::state(cwd, asker, others, &crate::worktree::frozen::freeze(cwd).unwrap().unwrap())
+    }
+
     fn repo(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("gruntas-own-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -461,10 +481,10 @@ mod tests {
             std::fs::write(top.join(f), "changed\n").unwrap();
         }
         let own = state(&top.join("src"), &Asker::Session(mine.clone()), std::slice::from_ref(&theirs)).unwrap();
-        assert_eq!(own.only, Some(vec!["src/a.rs".to_string(), "new.rs".into()]));
-        assert_eq!(own.left, ["src/b.rs", "by-a-command.txt", "their-new.rs"]);
+        assert_eq!(own.only, Some(vec!["new.rs".to_string(), "src/a.rs".into()]));
+        assert_eq!(own.left, ["by-a-command.txt", "src/b.rs", "their-new.rs"]);
         let note = own.note().unwrap();
-        assert!(note.contains("src/b.rs, by-a-command.txt, their-new.rs"), "{note}");
+        assert!(note.contains("by-a-command.txt, src/b.rs, their-new.rs"), "{note}");
         // The other's snapshot, the other way round.
         let own = state(&top, &Asker::Session(theirs.clone()), std::slice::from_ref(&mine)).unwrap();
         assert_eq!(own.only, Some(vec!["src/b.rs".to_string(), "their-new.rs".into()]));
@@ -754,6 +774,93 @@ mod tests {
         // Nothing left out: the whole state, as before.
         git(&top, &["checkout", "--quiet", "old.txt", "src/c.rs"]);
         assert_eq!(state(&top, &Asker::Session(claude(&top, "mine", &start, &[])), &[]).unwrap(), Own::default());
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// `repo` with the submodule `lib`, whose source has a later commit in
+    /// which only a file deep in it differs.
+    fn with_submodule(name: &str) -> (PathBuf, String) {
+        let top = repo(name);
+        let from = top.parent().unwrap().join("lib-from");
+        std::fs::create_dir_all(from.join("deep")).unwrap();
+        git(&from, &["init", "--quiet"]);
+        for text in ["one\n", "two\n"] {
+            std::fs::write(from.join("deep/l.txt"), text).unwrap();
+            git(&from, &["add", "."]);
+            git(&from, &["commit", "--quiet", "-m", text.trim()]);
+        }
+        git(&top, &["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", from.to_str().unwrap(), "lib"]);
+        let head = std::process::Command::new("git").current_dir(&from).args(["rev-parse", "HEAD"]).output().unwrap();
+        git(&top.join("lib"), &["checkout", "--quiet", "HEAD~1"]);
+        git(&top, &["add", "."]);
+        git(&top, &["commit", "--quiet", "-m", "lib"]);
+        (top, String::from_utf8(head.stdout).unwrap().trim().to_string())
+    }
+
+    /// OC07: a submodule another session's command moved is left out, and
+    /// said, though nothing else is; alone in the checkout, one moved since
+    /// the session started is its own, whatever its directory's time says,
+    /// and one moved before is not. A new file inside one moves nothing.
+    #[test]
+    fn oc07_a_submodule_another_session_moved_is_left_out() {
+        let (top, newer) = with_submodule("submodule");
+        std::fs::write(top.join("src/a.rs"), "mine\n").unwrap();
+        std::fs::write(top.join("lib/new.txt"), "x\n").unwrap();
+        let theirs = claude(&top, "theirs", LONG_AGO, &[]);
+        let start = |ago: i64| jiff::Timestamp::now().checked_sub(jiff::SignedDuration::from_secs(ago)).unwrap().to_string();
+        let mine = |start: &str| Asker::Session(claude(&top, "mine", start, &["src/a.rs"]));
+        assert_eq!(state(&top, &mine(LONG_AGO), std::slice::from_ref(&theirs)).unwrap(), Own::default(), "nobody moved it");
+        git(&top.join("lib"), &["checkout", "--quiet", &newer]);
+        let own = state(&top, &mine(LONG_AGO), std::slice::from_ref(&theirs)).unwrap();
+        assert_eq!((&own.only, &own.left), (&Some(vec!["src/a.rs".to_string()]), &vec!["lib".to_string()]));
+        assert!(own.note().unwrap().contains(": lib."));
+        // Its directory last changed before the session started, as when only
+        // a file deeper in it did.
+        std::fs::File::open(top.join("lib")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        assert_eq!(state(&top, &mine(&start(600)), &[]).unwrap(), Own::default(), "alone, its own command's");
+        // Moved an hour ago, by whoever; checked out again since, it is no
+        // more moved than it was.
+        git(&top.join("lib"), &["reflog", "expire", "--expire=all", "--all"]);
+        for (commit, ago) in [("HEAD~1", 7200), (newer.as_str(), 3600), (newer.as_str(), 0)] {
+            assert!(std::process::Command::new("git").current_dir(top.join("lib")).args(["-c", "user.name=t", "-c", "user.email=t@t", "checkout", "--quiet", commit]).env("GIT_COMMITTER_DATE", start(ago)).status().unwrap().success());
+        }
+        std::fs::File::open(top.join("lib")).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        assert_eq!(state(&top, &mine(&start(600)), &[]).unwrap().left, ["lib"], "moved before it started");
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: a session at work inside a submodule may have moved it, so it
+    /// works in the checkout too; one in a worktree kept under the checkout
+    /// does not.
+    #[cfg(unix)]
+    #[test]
+    fn oc07_a_session_in_a_submodule_works_in_the_checkout() {
+        let (top, _) = with_submodule("in-submodule");
+        let sessions = top.parent().unwrap().join("sessions");
+        git(&top, &["worktree", "add", "--quiet", "-b", "elsewhere", ".claude/worktrees/w"]);
+        for (id, cwd) in [("in-lib", "lib/deep"), ("in-worktree", ".claude/worktrees/w/src")] {
+            std::fs::create_dir_all(sessions.join(id)).unwrap();
+            std::fs::write(sessions.join(id).join(crate::log::EVENTS_FILE), format!("{}\n", serde_json::json!({"type": "session.started", "cwd": top.join(cwd), "timeMs": 1}))).unwrap();
+        }
+        let there = others(None, Some(&sessions), &top, &["mine".into()], Some(1));
+        assert_eq!(there.iter().map(|s| (s.id.as_str(), s.before)).collect::<Vec<_>>(), [("in-lib", false)]);
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: another session's change undone in the checkout once it was
+    /// taken is in what was taken still: left out, and said.
+    #[test]
+    fn oc07_a_change_undone_while_the_snapshot_is_made_is_left_out() {
+        let top = repo("undone");
+        for f in ["src/a.rs", "src/b.rs"] {
+            std::fs::write(top.join(f), "changed\n").unwrap();
+        }
+        let mut frozen = crate::worktree::frozen::freeze(&top).unwrap().unwrap();
+        git(&top, &["checkout", "--quiet", "src/b.rs"]);
+        let own = super::state(&top, &Asker::Session(claude(&top, "mine", LONG_AGO, &["src/a.rs"])), &[claude(&top, "theirs", LONG_AGO, &["src/b.rs"])], &frozen).unwrap();
+        assert_eq!((own.only.as_deref(), own.left), (Some(&["src/a.rs".to_string()][..]), vec!["src/b.rs".to_string()]));
+        frozen.keep(&top, &own.only.unwrap()).unwrap();
+        assert_eq!(frozen.changes(&top).unwrap().iter().map(|c| c.name().into_owned()).collect::<Vec<_>>(), ["src/a.rs"]);
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 

@@ -2468,6 +2468,70 @@ fn oc07_a_delegated_task_carries_only_its_sessions_changes() {
     assert_eq!(std::fs::read_to_string(b.repo.join("theirs.rs")).unwrap(), "changed\n", "left as it was");
 }
 
+/// OC07: a submodule another session's command moved is not in a task that
+/// runs on this machine, though no other file is left out, and the answer
+/// says so.
+#[test]
+fn oc07_a_task_here_starts_without_a_submodule_another_session_moved() {
+    let w = World::new("oc07-submodule");
+    let (_a, b, _serve) = allocating(&w);
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]).args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let (from, lib) = (w.root.join("lib-from"), b.repo.join("lib"));
+    std::fs::create_dir_all(&from).unwrap();
+    git(&from, &["init", "-q"]);
+    for text in ["one", "two"] {
+        std::fs::write(from.join("l.txt"), text).unwrap();
+        git(&from, &["add", "."]);
+        git(&from, &["commit", "-q", "-m", text]);
+    }
+    git(&b.repo, &["submodule", "add", "-q", from.to_str().unwrap(), "lib"]);
+    git(&lib, &["checkout", "-q", "HEAD~1"]);
+    git(&b.repo, &["add", "."]);
+    git(&b.repo, &["commit", "-q", "-m", "lib"]);
+    let recorded = git(&b.repo, &["rev-parse", "HEAD:lib"]);
+    // Two sessions of B's in the one checkout: one edited a file, a command
+    // of the other's moved the submodule.
+    let (mine, theirs) = ("0190f3c2-0000-7000-8000-00000000000a", "0190f3c2-0000-7000-8000-00000000000b");
+    for id in [mine, theirs] {
+        let dir = b.home.join(".gruntas/sessions").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let event = |of: &str, body: serde_json::Value| {
+            let mut e = serde_json::json!({"id": format!("{id}-{of}"), "parentId": null, "sessionId": id, "timeMs": 1_600_000_000_000i64});
+            e.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+            format!("{e}\n")
+        };
+        let mut log = event("start", serde_json::json!({"type": "session.started", "cwd": b.repo, "gruntasVersion": "dev", "protocolVersion": 1}));
+        if id == mine {
+            log += &event("edit", serde_json::json!({"type": "item.completed", "turnId": "t", "itemId": "i", "item": {"kind": "toolCall", "callId": "c", "name": "Edit", "input": {"file_path": b.repo.join("mine.rs")}}}));
+        }
+        std::fs::write(dir.join("events.jsonl"), log).unwrap();
+    }
+    std::fs::write(b.repo.join("mine.rs"), "mine\n").unwrap();
+    git(&lib, &["checkout", "-q", "-"]);
+    assert_ne!(git(&lib, &["rev-parse", "HEAD"]), recorded);
+    let mut mcp = Mcp::start_in(&b, &[("GRUNTAS_SESSION", mine)]);
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": SLOW_TASK, "host": "b", "commands": false}));
+    assert!(!err && started["left_out"] == serde_json::json!(["lib"]) && said.contains("this session's own: lib."), "{said}");
+    // Its worktree, while it works there.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let at = loop {
+        let listed = git(&b.repo, &["worktree", "list", "--porcelain"]);
+        if let Some(at) = listed.lines().filter_map(|l| l.strip_prefix("worktree ")).nth(1) {
+            break std::path::PathBuf::from(at);
+        }
+        assert!(Instant::now() < deadline, "it never started: {said}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!((git(&at, &["rev-parse", "HEAD:lib"]), git(&at, &["show", "HEAD:mine.rs"])), (recorded, "mine".into()));
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+    assert!(!err && done["status"] == "done" && b.repo.join("survived.txt").exists(), "{said}");
+    assert_eq!(std::fs::read_to_string(lib.join("l.txt")).unwrap(), "two", "left as it was");
+}
+
 /// OC07: a task that waits for room starts from the checkout as it was when
 /// it was asked for, here and on another machine: what another session
 /// changes there meanwhile, in the asker's own file too, or commits, is not

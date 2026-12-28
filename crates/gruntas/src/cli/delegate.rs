@@ -524,8 +524,9 @@ pub(crate) fn own_changes(cwd: &std::path::Path, person: bool) -> Result<(Own, O
     };
     let daemon = gruntas_harness::daemon::dir(&env).ok();
     let others = own::others(daemon.as_deref(), gruntas_harness::log::sessions_dir(&env).ok().as_deref(), cwd, &me, since);
-    let own = own::state(cwd, &asker, &others)?;
+    let mut own = Own::default();
     if let Some(state) = &mut state {
+        own = own::state(cwd, &asker, &others, state)?;
         // What was committed in between was not told apart.
         if !state.at_head(cwd) {
             return Err("something was committed in this checkout while the task's snapshot was made: send the task again".into());

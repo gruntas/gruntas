@@ -31,7 +31,7 @@ pub(crate) struct Change {
     pub path: Vec<u8>,
     /// The mode and object it has in the state: zeros for one deleted.
     pub mode: String,
-    object: String,
+    pub object: String,
     /// HEAD has no such path.
     pub added: bool,
     /// A submodule, before or after.
@@ -43,6 +43,11 @@ impl Change {
     /// (`crate::own`).
     pub fn name(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.path)
+    }
+
+    /// Whether it is a submodule in the state.
+    pub fn is_submodule(&self) -> bool {
+        self.mode == "160000"
     }
 
     /// As `git update-index -z --index-info` takes it.

@@ -836,6 +836,12 @@ fn gitlinks(listing: &str) -> std::collections::HashSet<String> {
     listing.split('\0').filter_map(|e| e.split_once('\t')).filter(|(meta, _)| meta.starts_with("160000 ")).map(|(_, p)| p.to_string()).collect()
 }
 
+/// The submodules in the index of the checkout whose top is `top`, by path
+/// from it; none when it cannot be read.
+pub(crate) fn submodules_of(top: &Path) -> std::collections::HashSet<String> {
+    query(top).and_then(|mut c| read(c.args(["ls-files", "--stage", "-z"]), "ls-files")).map(|l| gitlinks(&l)).unwrap_or_default()
+}
+
 /// The commit of the working state `tree` on top of `head`, for the
 /// worktree `hex`. The person's identity when git has one, gruntas's when it
 /// has none: it is gruntas's commit, and a person without `user.email` set
