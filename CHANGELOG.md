@@ -23,6 +23,57 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.34] - 2026-12-29
+
+### Changed
+
+- **Telegram takes every message at once, and "how is it going?" is
+  answered in seconds.** A stop, a change or new work you type no longer
+  waits for an answer Gruntas is still writing, nor for other work that is
+  slow to start. What you type while work you asked for by message is
+  starting is about that work: "stop it" stops it, and never the session
+  before it. If that work did not start, or another machine did not answer
+  in time, "stop it" asks which session you mean, as it does after
+  [Not that one]. Work the assistant starts
+  for you is not what "stop it" means: name it to stop it. Work that takes over
+  10 seconds to start is said to be still starting. Ask how it is going and
+  you get each session you asked for there: its title, project, state, age,
+  whether it changed files, and its pull request's link. That answer uses no
+  model, so it comes even when no account can run the assistant. Other
+  questions are answered in the background, in the order you asked them, each
+  within 90 seconds of starting or with a line saying it ran out of time. A
+  restart no longer loses a message: a question that waited is answered, and
+  one that was cut short says so.
+
+- **Each thing that needs you reaches the Telegram chat once, from one
+  machine, and says what it is.** A decision, a finished or failed list and
+  a stopped agent are sent by the machine running the list's session, not by
+  every machine that holds a copy; if that machine is offline the message is
+  late, for up to 7 days, and survives a restart, as does what happened on
+  its lists while it was off. "Holder gone" is now "Agent stopped", sent
+  only when the session is alive on no machine, with the work's title and
+  how many tasks are left. A session waiting on you is sent once per report
+  with its project and what it needs, and never as a bare "Waiting for
+  input."; a command that was allowed and still runs no longer counts as
+  waiting. The daily brief in the chat is at most 600 characters: what needs
+  you, then what finished, without what an earlier one listed. Send "brief
+  me" there, or run `gruntas brief`, for the whole of it. A machine on an
+  older version keeps sending its copies' messages until it is updated; and
+  when an updated machine finishes a list whose session runs on an older
+  one, the message waits until the older one is updated or reads that
+  project again.
+
+### Fixed
+
+- **[Stop] under a session's message in Telegram stops that session.** It
+  stopped the session you last started or messaged there, when that was
+  another one.
+
+- **Your machines ask the registry for each other's presence far less.**
+  Everything in one gruntas process that wanted to know which of your
+  machines are online asked on its own; one answer now serves them all
+  for five seconds, and a machine's own announcement reads it again.
+
 ## [2026.12.33] - 2026-12-28
 
 ### Fixed
