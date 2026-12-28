@@ -396,6 +396,12 @@ impl Lock {
             Err(e) => Err((file, e)),
         }
     }
+
+    /// The lock of `file` shared with others that have it so: none while one
+    /// has it alone.
+    pub(crate) fn shared(file: std::fs::File) -> Option<Lock> {
+        file.try_lock_shared().ok().map(|()| Lock(file))
+    }
 }
 
 impl Drop for Lock {

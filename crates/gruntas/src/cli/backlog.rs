@@ -474,6 +474,10 @@ fn run_claimed(ctx: &mut Ctx, id: &str, instance: Option<String>) -> Result<(), 
             Err(_) => std::thread::sleep(LOOK_EVERY),
         }
     }
+    // Its end is said: nothing takes up what it had placed any more.
+    if let Ok(home) = gruntas_api::home::get() {
+        gruntas_harness::handles::unplaced(&home, &e.task.task);
+    }
     let _ = writeln!(ctx.io.stdout, "Backlog task {}: {}", e.task.task, end.word());
     Ok(())
 }

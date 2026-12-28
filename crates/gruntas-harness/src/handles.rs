@@ -22,7 +22,8 @@
 //! collect answers it, and the session that delegated it is woken with it
 //! (`tell`): a message in the inbox its harness reads, or a prompt to a
 //! session gruntas runs. A collect that answers the end is that session
-//! hearing it (`heard`), and nothing more is sent. A message nobody took is
+//! hearing it (`heard`), and nothing more is sent; while one waits
+//! (`collecting`), nobody else says it, in any process. A message nobody took is
 //! sent again under the same id, which the reader acts on once: by whoever
 //! drove the task, then by the server for as long as the record is kept, so
 //! a session away as its task ended hears of it when it is back.
@@ -44,6 +45,8 @@ const HANDLE: &str = "handle.json";
 const SPEC: &str = "spec.json";
 const PLACED: &str = "placed.json";
 const JOB: &str = "job";
+/// Held alone by who tells the end, and shared by the collects that wait.
+const TELL: &str = "tell.lock";
 
 /// How long a handle just made, or given a driver, has to be taken up.
 const TAKE_UP: Duration = Duration::from_secs(30);
@@ -296,6 +299,17 @@ pub fn heard(dir: &Path) {
     });
 }
 
+/// A collect waits for the end of the handle in `dir` for as long as this
+/// lives: its session hears the end from that, and `tell` leaves it alone,
+/// in every process. None when the end is being told already.
+pub fn collecting(dir: &Path) -> Option<Lock> {
+    Lock::shared(tell_lock(dir).ok()?)
+}
+
+fn tell_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(TELL))
+}
+
 /// How sessions here are reached.
 #[derive(Debug, Clone)]
 pub struct Post {
@@ -335,14 +349,15 @@ pub fn told(h: &Handle, e: &End) -> String {
 }
 
 /// The session that delegated the ended handle in `dir` woken with its end,
-/// unless it has heard: whether it has now.
+/// unless it has heard, or a collect of it waits: whether it has now.
 pub fn tell(p: &Post, dir: &Path) -> bool {
     // Heard already: whoever has the lock now, there is nothing to wait for.
     if read(dir).is_some_and(|h| h.heard_ms.is_some()) {
         return true;
     }
-    // One tells at a time, whichever process it is in.
-    let Ok(one) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tell.lock")) else { return false };
+    // One tells at a time, whichever process it is in, and none while a
+    // collect waits.
+    let Ok(one) = tell_lock(dir) else { return false };
     let Ok(_one) = Lock::of(one) else { return false };
     let Some(h) = read(dir) else { return true };
     let (Some(e), None) = (&h.ended, h.heard_ms) else { return h.heard_ms.is_some() };
@@ -436,6 +451,19 @@ fn look(s: &Starter, p: &Post, backlog: &BacklogEnds, asked: &mut Option<Instant
     let over = ended.len().saturating_sub(MOST_KEPT);
     for (n, (dir, h)) in ended.iter().enumerate() {
         if n < over || h.ended.as_ref().is_some_and(|e| now_ms().saturating_sub(e.at_ms) > KEPT_MS) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    prune(&s.home);
+}
+
+/// What `placed` kept of a task nobody's handle is of, whose process went
+/// before it let it go, removed once it is as old as a handle gets.
+fn prune(home: &Path) {
+    let Ok(entries) = std::fs::read_dir(home.join(DIR)) else { return };
+    for dir in entries.flatten().map(|e| e.path()).filter(|d| !d.join(HANDLE).exists()) {
+        let old = std::fs::metadata(&dir).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|e| e.as_millis() as i64 > KEPT_MS));
+        if old {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -546,6 +574,51 @@ mod tests {
         assert!(!tell(&post(&home), &dir), "another tells it now");
         heard(&dir);
         assert!(tell(&post(&home), &dir), "nothing more to say");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC08: while a collect waits, whichever process it is in, its session
+    /// is not told the end as well; once none does, it is.
+    #[test]
+    fn oc08_an_end_a_collect_waits_for_is_not_told_too() {
+        let home = home("collecting");
+        registered(&home);
+        let dir = ended(&home);
+        let (one, other) = (collecting(&dir).unwrap(), collecting(&dir).unwrap());
+        assert!(!tell(&post(&home), &dir));
+        drop(one);
+        assert!(!tell(&post(&home), &dir), "another still waits");
+        assert!(!inbox::path(&home.join("daemon"), SESSION).exists(), "nothing was sent");
+        drop(other);
+        let took = reader(home.clone(), "delivered");
+        assert!(tell(&post(&home), &dir));
+        assert_eq!(took.join().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC08: what was kept of a task with no handle goes once it is old, and
+    /// not before; a handle's own directory is not taken for one.
+    #[test]
+    fn oc08_a_placed_job_nobody_let_go_is_pruned() {
+        let home = home("prune");
+        let at = JobAt { machine: "a".into(), chain_name: None, device: "d".into(), child: "c".into(), why: "w".into(), account: "claude".into(), owner: None, job_session: "s".into() };
+        let job = Bundle { v: 1, session: "s".into(), base: "abc".into(), subdir: String::new(), diff: Vec::new(), untracked: Vec::new(), transcript: None, commits: Vec::new(), prompt: "p".into(), trust: None };
+        let place = || {
+            let id = gruntas_store::new_id();
+            placed(&home, &id, &at, &job);
+            home.join(DIR).join(id)
+        };
+        let (old, new) = (place(), place());
+        let open = create(&home, &Handle::new(&gruntas_store::new_id(), Kind::Backlog, "d", None), None).unwrap();
+        assert!(old.join(JOB).exists() && new.join(JOB).exists());
+        let long_ago = std::time::SystemTime::now() - Duration::from_millis(KEPT_MS as u64 + 60_000);
+        for d in [&old, &open] {
+            std::fs::File::open(d).unwrap().set_modified(long_ago).unwrap();
+        }
+        let s = Starter { exe: "/nonexistent".into(), home: home.clone(), scope: false };
+        let backlog: BacklogEnds = Box::new(|_| Vec::new());
+        look(&s, &post(&home), &backlog, &mut None, &mut Tries::default());
+        assert_eq!((old.exists(), new.exists(), open.exists()), (false, true, true));
         let _ = std::fs::remove_dir_all(&home);
     }
 

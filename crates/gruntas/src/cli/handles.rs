@@ -13,34 +13,16 @@ use gruntas_harness::handles::{self, End, Kind, Post};
 use gruntas_harness::sync::placement::{self, Failure, Here, Outcome, Placer, Progress, TaskSpec};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How often a driver looks for a request to stop.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// The task a `gruntas_collect` of this process waits for now: its session
-/// hears the end from that, and is not woken with it too.
-static COLLECTING: Mutex<Option<String>> = Mutex::new(None);
-
-/// `COLLECTING` for as long as it lives.
-pub(crate) struct Collecting;
-
-impl Collecting {
-    pub(crate) fn of(id: &str) -> Collecting {
-        *COLLECTING.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.into());
-        Collecting
-    }
-}
-
-impl Drop for Collecting {
-    fn drop(&mut self) {
-        COLLECTING.lock().unwrap_or_else(|e| e.into_inner()).take();
-    }
-}
-
-fn collecting(id: &str) -> bool {
-    COLLECTING.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(id)
+/// A `gruntas_collect` of the task `id` waits for as long as this lives: its
+/// session hears the end from that, and no process wakes it with it too.
+pub(crate) fn collecting(id: &str) -> Option<detached::Lock> {
+    handles::collecting(&kept(id)?.0)
 }
 
 fn clean(s: &str) -> String {
@@ -92,12 +74,9 @@ fn drive(placer: &Placer, h: &placement::Handle, dir: &Path, _mine: detached::Lo
     };
     let Some(kept) = handles::read(dir) else { return };
     handles::end(dir, ended(placer, h, &kept, came));
-    // Its session may be reading it now.
-    while collecting(&h.id) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
     if let Some(p) = post() {
-        // Tried for a little: the server goes on trying.
+        // Tried for a little, as its session may be collecting it now: the
+        // server goes on trying.
         for _ in 0..3 {
             if handles::tell(&p, dir) {
                 break;
@@ -111,6 +90,12 @@ fn drive(placer: &Placer, h: &placement::Handle, dir: &Path, _mine: detached::Lo
 fn post() -> Option<Post> {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     Some(Post::new(gruntas_api::home::get().ok()?, gruntas_harness::daemon::dir(&env).ok()?, gruntas_harness::log::sessions_dir(&env).ok()?, super::running_version()))
+}
+
+/// Whether `session` can be sent a message when a task it delegates ends
+/// (`handles::tell`): never one of Codex, nor one with nobody to read it.
+pub(crate) fn hears(session: &str) -> bool {
+    post().is_some_and(|p| gruntas_harness::sync::god::run::target_in(&p.daemon, &p.sessions, session).is_ok())
 }
 
 /// Where a task that goes on is, in words.
