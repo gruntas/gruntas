@@ -370,8 +370,14 @@ impl Mine {
                 // takes over with a live Task.
                 let stored = Stored { id, kind: Kind::Session, version: r.version, sealed: r.sealed.clone() };
                 match open_session(&stored, None, &self.ids, &reader) {
-                    Ok((_, o)) if o.signer == self.device => {
-                        self.written.entry(id).or_insert((None, None));
+                    Ok((record, o)) if o.signer == self.device => {
+                        // The Task the store holds is the one last written,
+                        // so a daemon that starts again writes only the
+                        // sessions that changed, not every one it ever
+                        // hosted. One sealed under an older generation
+                        // is written again: a reader refuses it.
+                        let w = self.written.entry(id).or_insert((None, None));
+                        w.0 = (o.generation == self.generation).then_some(record.task);
                     }
                     Ok((record, _)) => {
                         self.written.remove(&id);
@@ -429,7 +435,9 @@ impl Mine {
             let record = SessionRecord { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), task: t.clone() };
             // Finished once, as this daemon sees it finish: a rewrite of a
             // finished session (a reseal, a restart) pushes nothing (D10).
-            let finished = t.status.state == TaskState::Completed && t.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing) && last.as_ref().is_some_and(|l| l.status.state != TaskState::Completed);
+            // `at` says this daemon wrote `last` itself, not read it from
+            // the store when it started.
+            let finished = t.status.state == TaskState::Completed && t.metadata.gruntas.health.as_ref().is_none_or(|h| h.value != Health::NotServing) && at.is_some() && last.as_ref().is_some_and(|l| l.status.state != TaskState::Completed);
             let hint = if finished { wire::Hint::Finished } else { wire::Hint::None };
             let ids = &self.ids;
             match put(&mut self.stored, a, wire::Kind::Session, id, hint, |version, previous| seal_session(&record, version, previous, ids, &writer).map(|(_, s)| s)) {
