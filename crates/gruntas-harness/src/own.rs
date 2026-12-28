@@ -256,14 +256,17 @@ struct Committed {
 /// committed by a commit made in this checkout, on any branch (its HEAD's
 /// reflog, which no other worktree writes): none when it never was. What else
 /// moved HEAD, a checkout or a pull, committed nothing that was uncommitted
-/// here: a pull puts it back (`--autostash`).
+/// here: a pull puts it back (`--autostash`). A conflict resolved and
+/// committed by `git rebase --continue` is one made here, as an amend is:
+/// what it was authored says nothing of what was uncommitted.
 fn committed(top: &Path, rel: &str) -> Option<Committed> {
     let out = gruntas_api::git::query(top).ok()?.args(["--literal-pathspecs", "log", "-g", "--format=%at %ct %gs", "HEAD", "--", rel]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let times = text.lines().filter_map(|l| {
         let mut l = l.splitn(3, ' ');
         let (authored, made, how) = (l.next()?.parse::<i64>().ok()?, l.next()?.parse::<i64>().ok()?, l.next()?);
-        how.starts_with("commit").then_some(Committed { authored: authored * 1000, made: made * 1000 })
+        let continued = how.starts_with("rebase") && how.contains("(continue)");
+        (continued || how.starts_with("commit")).then_some(Committed { authored: if continued { i64::MIN } else { authored * 1000 }, made: made * 1000 })
     });
     times.reduce(|a, b| Committed { authored: a.authored.max(b.authored), made: a.made.max(b.made) })
 }
@@ -636,6 +639,39 @@ mod tests {
             assert!(own.note().unwrap().contains("src/a.rs"));
             assert_eq!(state(&top, &mine, &[]).unwrap(), Own::default(), "alone: {commit:?}");
         }
+        let _ = std::fs::remove_dir_all(top.parent().unwrap());
+    }
+
+    /// OC07: a conflict the asker resolved and committed with `git rebase
+    /// --continue` is its own no more: what a command of another session at
+    /// work here changes in that file since is left out, and said. An edit of
+    /// another's to that file is not known to be in that commit: refused.
+    #[test]
+    fn oc07_a_resolved_conflict_committed_by_a_rebase_is_committed() {
+        let top = repo("rebased");
+        let run = |args: &[&str]| std::process::Command::new("git").current_dir(&top).env("GIT_EDITOR", "true").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success();
+        git(&top, &["checkout", "--quiet", "-b", "mine"]);
+        for text in ["one\n", "two\n"] {
+            std::fs::write(top.join("src/a.rs"), text).unwrap();
+            git(&top, &["commit", "--quiet", "-am", text.trim()]);
+            git(&top, &["checkout", "--quiet", "-"]);
+        }
+        git(&top, &["branch", "onto", "@{-1}"]);
+        // Only what the rebase does is in the reflog.
+        git(&top, &["reflog", "expire", "--expire=all", "--all"]);
+        assert!(!run(&["rebase", "onto"]), "it conflicts");
+        std::fs::write(top.join("src/a.rs"), "one and two\n").unwrap();
+        let mine = claude(&top, "mine", LONG_AGO, &["src/a.rs"]);
+        an_hour_old(mine.log.as_ref().unwrap());
+        let mine = Asker::Session(mine);
+        git(&top, &["add", "src/a.rs"]);
+        assert!(run(&["rebase", "--continue"]));
+        std::fs::write(top.join("src/a.rs"), "a command of theirs\n").unwrap();
+        let own = state(&top, &mine, &[claude(&top, "theirs", LONG_AGO, &[])]).unwrap();
+        assert_eq!((own.only, own.left), (Some(Vec::new()), vec!["src/a.rs".to_string()]));
+        let theirs = claude(&top, "theirs", LONG_AGO, &["src/a.rs"]);
+        an_hour_old(theirs.log.as_ref().unwrap());
+        assert!(state(&top, &mine, &[theirs]).unwrap_err().contains("may have some of another"));
         let _ = std::fs::remove_dir_all(top.parent().unwrap());
     }
 
