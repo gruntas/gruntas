@@ -337,7 +337,7 @@ fn oc03_files_changed_is_told_from_the_commit_the_worktree_was_made_at() {
     let dir = repo.join(hex);
     std::fs::create_dir_all(&dir).unwrap();
     let git = |args: &[&str]| {
-        let o = std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        let o = gruntas_api::git::command(&dir).unwrap().args(["-c", "user.name=t", "-c", "user.email=t@localhost"]).args(args).output().unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
