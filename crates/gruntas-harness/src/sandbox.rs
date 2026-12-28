@@ -36,6 +36,9 @@
 //! may be in the hidden home), then `<common>/objects`, `refs/heads/gruntas`
 //! and `logs/refs/heads/gruntas` (each made first if missing) and the
 //! worktree's own admin directory writable, and then, read-only on top,
+//! `objects/info`, whose `alternates` would have git outside the sandbox
+//! read, and push, another repository's objects (the directory, not the
+//! file: a fence on the file is undone by renaming its parent), and
 //! what in them decides
 //! what runs or what another checkout is on: every other entry in
 //! `refs/heads/gruntas` (another agent's branch), and this worktree's
@@ -992,10 +995,16 @@ impl ManagedWorktree {
     /// outside the sandbox too, so one a command made a symlink would have
     /// the person's next commit append to whatever it leads to. The two
     /// `gruntas` directories are made here when missing, and left read-only
-    /// when one is not a directory of its own.
+    /// when one is not a directory of its own. Nor `objects/info`, which a
+    /// commit does not write: its `alternates` names other repositories
+    /// whose objects git reads as this one's, so the daemon's push would
+    /// send another project's. Made here when missing too, and `objects`
+    /// left read-only whole where it cannot be held.
     fn binds(&self) -> Vec<(PathBuf, bool)> {
         let c = &self.common;
-        let mut out = vec![(c.clone(), false), (c.join("objects"), true)];
+        let info = own_dir(c, "objects/info");
+        let mut out = vec![(c.clone(), false), (c.join("objects"), info.is_some())];
+        out.extend(info.map(|d| (d, false)));
         out.extend(["refs/heads/gruntas", "logs/refs/heads/gruntas"].into_iter().filter_map(|d| own_dir(c, d)).map(|d| (d, true)));
         out.push((self.admin.clone(), true));
         out
@@ -1082,9 +1091,9 @@ pub struct GitHold {
     pub common: PathBuf,
     /// In the order bound, `true` writable.
     binds: Vec<(PathBuf, bool)>,
-    /// The writable ones as they are on disk: the person's `git gc` packs
-    /// the branches in one and takes it away empty, and a mount goes with
-    /// its directory.
+    /// Those of `ManagedWorktree::binds` as they are on disk: the person's
+    /// `git gc` packs the branches in one and takes it away empty, and a
+    /// mount goes with its directory.
     there: Vec<Option<(u64, u64)>>,
 }
 
@@ -1109,10 +1118,11 @@ impl ManagedWorktree {
     /// The hold on this worktree's git directories: `binds`, then read-only
     /// on top what there is of `read_only` in the writable ones.
     pub(crate) fn hold(&self, top: &Path, home: Option<&Path>) -> Result<GitHold, String> {
-        let git = self.binds();
+        let mut git = self.binds();
         let on_top: Vec<PathBuf> = self.read_only(top, home).into_iter().filter(|p| !shut(&git, p) && p.symlink_metadata().is_ok()).collect();
-        let binds: Vec<(PathBuf, bool)> = git.into_iter().filter(|(d, _)| *d != self.common).chain(on_top.into_iter().map(|p| (p, false))).collect();
-        let there = binds.iter().filter(|(_, writes)| *writes).map(|(d, _)| identity(d)).collect();
+        git.retain(|(d, _)| *d != self.common);
+        let there = git.iter().map(|(d, _)| identity(d)).collect();
+        let binds = git.into_iter().chain(on_top.into_iter().map(|p| (p, false))).collect();
         Ok(GitHold { bwrap: enforcer()?.to_path_buf(), common: self.common.clone(), binds, there })
     }
 }
@@ -1557,6 +1567,30 @@ mod tests {
         let ro = plan(Profile::ReadOnly, &base);
         assert!(ro.bwrap_args().windows(2).any(|w| w[0] == "--ro-bind" && w[1] == base.join("ws").to_string_lossy()), "read-only binds the workspace read-only");
         assert!(Profile::NAMES.iter().all(|n| Profile::parse(n).map(Profile::name) == Some(n)));
+    }
+
+    /// OC01: `objects/info`, whose `alternates` would have git outside the
+    /// sandbox read another project's objects and push them, is bound
+    /// read-only over the writable `objects`, made first when missing; where
+    /// it is no directory of its own, `objects` is not writable at all.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_no_command_names_another_repositorys_objects() {
+        let base = dir("sandbox-alternates").canonicalize().unwrap();
+        let common = base.join("clone/.git");
+        std::fs::create_dir_all(common.join("objects")).unwrap();
+        let w = ManagedWorktree { common: common.clone(), admin: common.join("worktrees/abcd1234"), hex: "abcd1234".into() };
+        let (objects, info) = (common.join("objects"), common.join("objects/info"));
+        let git = w.binds();
+        assert!(info.is_dir(), "made, so there is something to bind");
+        assert!(shut(&git, &info.join("alternates")) && !shut(&git, &objects.join("ab/cd")) && !shut(&git, &objects.join("pack/x.pack")), "{git:?}");
+        let at = |p: &Path| git.iter().position(|(d, _)| d == p).unwrap();
+        assert!(at(&objects) < at(&info), "bound after `objects`, or its bind would cover it: {git:?}");
+        std::fs::remove_dir(&info).unwrap();
+        std::os::unix::fs::symlink(&base, &info).unwrap();
+        let git = w.binds();
+        assert!(shut(&git, &info.join("alternates")) && shut(&git, &objects.join("ab/cd")), "{git:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The workspace search's cost, first and cached, over trees of 60k

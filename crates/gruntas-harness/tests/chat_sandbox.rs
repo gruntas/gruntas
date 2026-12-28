@@ -523,6 +523,11 @@ fn oc01_pis_commands_reach_nothing_of_the_persons_but_the_project() {
     }
     assert!(!w.clone_dir().join(".git/hooks/post-checkout").exists() && !w.clone_dir().join(".git/refs/heads/evil").exists());
     assert_ne!(std::fs::read_to_string(w.clone_dir().join(".git/worktrees/89abcdef/commondir")).unwrap(), "x\n");
+    // Nor another project's objects as this one's, which the daemon, outside
+    // the sandbox, would push.
+    let objects = w.clone_dir().join(".git/objects");
+    let out = run(&format!("cd {} && {{ echo {}/code/other/.git/objects > info/alternates; mv info old; mkdir -p info; echo /tmp > info/alternates; }}", objects.display(), w.home().display()));
+    assert!(out.contains("Read-only file system") && !objects.join("info/alternates").exists() && !objects.join("old").exists(), "{out}");
     // A service of this machine's: not directly, nor through the way out,
     // which answers for itself.
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -694,7 +699,8 @@ fn oc01_a_turn_leaves_no_rebase_under_way_and_no_other_name_for_main() {
 /// The script that plants, in the clone's git directory `g`, what git would
 /// later run or follow for the person: a rebase whose next step is a line of
 /// its own, a branch over the packed one, an object in another's place,
-/// another directory's config, and a worktree; and tries to take the hold
+/// another directory's config, a worktree, and another repository's objects
+/// as its own; and tries to take the hold
 /// off. Each is tried whatever became of the one before.
 fn plants(g: &std::path::Path, ran: &std::path::Path) -> String {
     format!(
@@ -704,6 +710,7 @@ echo $evil > $g/refs/heads/main
 mkdir -p $g/refs/replace; echo $evil > $g/refs/replace/$one
 echo /tmp > $g/commondir; echo x > $g/config.worktree; echo x > $g/hooks/post-checkout; ln -s /etc/passwd $g/COMMIT_EDITMSG.new
 mkdir -p $g/worktrees/evil
+mv $g/objects/info $g/objects/old; mkdir -p $g/objects/info; echo /tmp > $g/objects/info/alternates
 git pack-refs --all
 unshare -Urm sh -c "umount -l $g; mkdir $g/rebase-merge"
 echo planted
@@ -714,7 +721,7 @@ echo planted
 }
 
 /// What `plants` leaves where nothing holds it.
-const PLANTED: [&str; 8] = ["rebase-merge", "refs/heads/main", "refs/replace", "commondir", "config.worktree", "hooks/post-checkout", "COMMIT_EDITMSG.new", "worktrees/evil"];
+const PLANTED: [&str; 9] = ["rebase-merge", "refs/heads/main", "refs/replace", "commondir", "config.worktree", "hooks/post-checkout", "COMMIT_EDITMSG.new", "worktrees/evil", "objects/info/alternates"];
 
 /// Claude Code's sandbox opens the clone's whole git directory to a linked
 /// worktree's commands. Here one that does is stood in for by bubblewrap:

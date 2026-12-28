@@ -443,7 +443,7 @@ fn wt4_only_a_worktree_gruntas_made_is_opened_to_a_commit() {
     let w = crate::sandbox::managed_worktree(&r.wt, &root).expect("gruntas's worktree");
     assert_eq!((w.common.clone(), w.admin.clone(), w.hex.as_str()), (common.clone(), common.join("worktrees/abcd1234"), "abcd1234"));
     let plan = r.plan(&r.wt);
-    assert_eq!(plan.git, [(common.clone(), false), (common.join("objects"), true), (common.join("refs/heads/gruntas"), true), (common.join("logs/refs/heads/gruntas"), true), (common.join("worktrees/abcd1234"), true)]);
+    assert_eq!(plan.git, [(common.clone(), false), (common.join("objects"), true), (common.join("objects/info"), false), (common.join("refs/heads/gruntas"), true), (common.join("logs/refs/heads/gruntas"), true), (common.join("worktrees/abcd1234"), true)]);
     for p in ["config", "hooks", "info", "HEAD", "packed-refs", "worktrees/own", "worktrees/feedbeef", "refs/heads/gruntas/feedbeef", "worktrees/abcd1234/commondir"] {
         assert!(plan.read_only.contains(&common.join(p)), "{p}: {:?}", plan.read_only);
     }
@@ -523,8 +523,10 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
         return;
     }
     let r = Repo::new("wt4-fences");
-    let scope = r.scope(&r.wt);
     let c = r.main.join(".git");
+    // Missing, as a clone may have it: made before anything is bound.
+    std::fs::remove_dir_all(c.join("objects/info")).unwrap();
+    let scope = r.scope(&r.wt);
     // A `packed-refs` to append to: a tag, packed.
     git(&r.main, &["tag", "v0"]);
     git(&r.main, &["pack-refs"]);
@@ -546,6 +548,14 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
 
     let (out, err) = bash(&r.wt, &scope, &format!("echo '* filter=evil' > '{}'", c.join("info/attributes").display()));
     assert!(err && out.contains(rofs) && !c.join("info/attributes").exists(), "<common>/info/attributes: {out}");
+
+    // Nor another repository's objects, by name or by a new directory where
+    // the old one was.
+    let alternates = c.join("objects/info/alternates");
+    let (out, err) = bash(&r.wt, &scope, &format!("echo /tmp > '{}'", alternates.display()));
+    assert!(err && out.contains(rofs) && !alternates.exists(), "<common>/objects/info/alternates: {out}");
+    let (out, err) = bash(&r.wt, &scope, &format!("cd '{}' && mv info old && mkdir info && echo /tmp > info/alternates", c.join("objects").display()));
+    assert!(err && !alternates.exists() && !c.join("objects/old").exists(), "<common>/objects/info, renamed: {out}");
 
     let head = read(&c.join("HEAD"));
     let (out, err) = bash(&r.wt, &scope, &format!("echo 'ref: refs/heads/gruntas/abcd1234' > '{}'", c.join("HEAD").display()));
