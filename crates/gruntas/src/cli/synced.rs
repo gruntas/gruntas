@@ -293,7 +293,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
     };
     let no_model = gruntas_client::protocol::ModelRef { instance: String::new(), model: String::new() };
     let (origin, url) = here.clone().unwrap_or_default();
-    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, exact: false, host: None, needs: &[], task_memory: None };
+    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, exact: false, host: None, needs: &[], task_memory: None, commands: false };
     let teammates: Vec<(&gruntas_harness::sync::placement::Candidate, Option<String>)> = shared.iter().map(|c| (c, gruntas_harness::sync::placement::teammate_ruled_out(c, &ask, &team, false))).collect();
     // This machine's learned sizes, for inspection (FL16): its own, never
     // another's.
@@ -401,6 +401,8 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         let now_ms = now.as_millisecond();
         for (row, h) in json_rows.iter_mut().zip(&hosts) {
             row["silent"] = json!(h.silent());
+            // Whether tasks may run commands there unasked (OC07).
+            row["runsCommands"] = json!(h.announced.as_ref().and_then(|a| a.announcement.commands));
             let a = h.announced.as_ref();
             let why = gruntas_harness::sync::hosts::unready(a.map(|a| &a.announcement), a.is_some_and(|a| a.online), now_ms);
             row["ready"] = json!(why.is_none());
@@ -910,7 +912,8 @@ fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::syn
     }
     fleet = fleet.with_builds(registry.builds.clone());
     if local {
-        fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone()));
+        let commands_flags = f.clone();
+        fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone())).with_runs_commands(Box::new(move || super::host::own_ctx(&commands_flags, super::delegate::runs_commands)));
     }
     Some(Placer::with(Box::new(fleet), Timing::from_env()))
 }

@@ -68,6 +68,7 @@
 
 pub mod apply;
 pub mod disk;
+pub mod frozen;
 pub mod include;
 pub mod manage;
 pub mod seed;
@@ -326,6 +327,13 @@ pub struct Readying<'a> {
 /// agent's first prompt (`first_prompt`). Blocking: off the async runtime.
 pub fn open(cwd: &Path, root: &Path, owner: &str, r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
     let (w, held, made) = create_fastest(cwd, root, owner, r.config)?;
+    ready(w, held, made, false, r)
+}
+
+/// `open` at `state`, the checkout's as it was taken before (OC07), rather
+/// than as it is now: a delegated task's, which may have waited since.
+pub fn open_frozen(cwd: &Path, root: &Path, owner: &str, state: &frozen::Frozen, r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
+    let (w, held, made) = create_as(cwd, root, owner, Some(r.config), None, Some(state))?;
     ready(w, held, made, false, r)
 }
 
@@ -644,14 +652,14 @@ pub fn create(cwd: &Path, root: &Path, owner: &str) -> Result<Worktree, Error> {
 /// unheld in between; recorded (`manage::Record`) for listing it later.
 /// Always a checkout: `create_fastest` may make a snapshot.
 pub fn create_held(cwd: &Path, root: &Path, owner: &str) -> Result<(Worktree, manage::Held), Error> {
-    create_as(cwd, root, owner, None, None).map(|(wt, held, _)| (wt, held))
+    create_as(cwd, root, owner, None, None, None).map(|(wt, held, _)| (wt, held))
 }
 
 /// `create_held` at `commit`, which the repository must have, rather than
 /// at its working state: where a session handed over from another machine
 /// goes on (R-HAND-1), its uncommitted work then applied on top.
 pub fn create_at(cwd: &Path, root: &Path, owner: &str, commit: &str) -> Result<(Worktree, manage::Held), Error> {
-    create_as(cwd, root, owner, None, Some(commit)).map(|(wt, held, _)| (wt, held))
+    create_as(cwd, root, owner, None, Some(commit), None).map(|(wt, held, _)| (wt, held))
 }
 
 /// How a worktree was made (WT11).
@@ -670,17 +678,18 @@ pub enum Made {
 /// (`template::snapshot`), noted in `seed.log`, and this creation is a
 /// checkout. Blocking: off the async runtime.
 pub fn create_fastest(cwd: &Path, root: &Path, owner: &str, config: &WorktreesConfig) -> Result<(Worktree, manage::Held, Made), Error> {
-    create_as(cwd, root, owner, Some(config), None)
+    create_as(cwd, root, owner, Some(config), None, None)
 }
 
 /// `create_fastest`, or with no `config` `create_held`; at `commit`, as a
-/// checkout, when one is given.
-fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConfig>, commit: Option<&str>) -> Result<(Worktree, manage::Held, Made), Error> {
+/// checkout, when one is given; at `state` when that is, whatever the
+/// checkout holds now.
+fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConfig>, commit: Option<&str>, state: Option<&frozen::Frozen>) -> Result<(Worktree, manage::Held, Made), Error> {
     let common = match read(query(cwd)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse") {
         Ok(c) if !c.is_empty() => PathBuf::from(c).canonicalize().map_err(|e| Error::Failed(format!("the repository's git directory: {e}")))?,
         _ => return Err(Error::NotARepository),
     };
-    let head = match commit {
+    let head = match commit.or(state.map(|s| s.head.as_str())) {
         Some(c) => read(query(cwd)?.args(["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{c}^{{commit}}")]), "rev-parse")
             .ok()
             .filter(|b| !b.is_empty())
@@ -699,7 +708,11 @@ fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConf
     manage::note_common(&dir, &common);
     // Hashing the files is the slow part: done before the lock, so
     // creations at once in one repository do not queue behind it.
-    let tree = if commit.is_some() { None } else { working_state(cwd, &head, &dir)? };
+    let tree = match state {
+        _ if commit.is_some() => None,
+        Some(s) => s.tree.clone(),
+        None => working_state(cwd, &head, &dir)?,
+    };
     let repo_lock = lock(&common)?;
     let (hex, path) = std::iter::repeat_with(random_hex).map(|h| (h.clone(), dir.join(h))).take(16).find(|(_, p)| !p.exists()).ok_or_else(|| Error::Failed(format!("no free name for a worktree in {}", dir.display())))?;
     let base = match tree {
@@ -1412,6 +1425,50 @@ mod tests {
 
     pub(super) fn has_git() -> bool {
         gruntas_api::git::query(Path::new(".")).is_ok_and(|mut c| c.arg("--version").output().is_ok_and(|o| o.status.success()))
+    }
+
+    /// OC07: a delegated task's worktree here holds the changes named as its
+    /// asker's own, new and deleted files too, as they were when it was asked
+    /// for, and nothing another session changed or staged, or changed or
+    /// committed since; the checkout itself is not touched.
+    #[test]
+    fn oc07_a_tasks_worktree_holds_only_its_askers_changes() {
+        if !has_git() {
+            eprintln!("git is not installed: skipping");
+            return;
+        }
+        let (base, main, root) = repo("own");
+        std::fs::write(main.join("b.txt"), "b\n").unwrap();
+        git_ok(&main, &["add", "b.txt"]);
+        git_ok(&main, &["commit", "-q", "-m", "two"]);
+        std::fs::write(main.join("a.txt"), "theirs\n").unwrap();
+        git_ok(&main, &["add", "a.txt"]);
+        std::fs::remove_file(main.join("b.txt")).unwrap();
+        std::fs::write(main.join("[odd] name*.txt"), "mine\n").unwrap();
+        std::fs::write(main.join("their-new.txt"), "x\n").unwrap();
+        let before = git_ok(&main, &["status", "--porcelain"]);
+        let only = ["b.txt".to_string(), "[odd] name*.txt".into()];
+        let kept = |only: &[String]| {
+            let mut state = frozen::freeze(&main).unwrap().unwrap();
+            state.keep(&main, only).unwrap();
+            state
+        };
+        let (own, none) = (kept(&only), kept(&[]));
+        assert_eq!(git_ok(&main, &["status", "--porcelain"]), before);
+        let head = git_ok(&main, &["rev-parse", "HEAD"]);
+        // It waits, and the other session goes on, in the asker's own file
+        // too, and commits.
+        std::fs::write(main.join("[odd] name*.txt"), "theirs\n").unwrap();
+        std::fs::write(main.join("later.txt"), "theirs\n").unwrap();
+        git_ok(&main, &["add", "--all"]);
+        git_ok(&main, &["commit", "-q", "-m", "theirs"]);
+        std::fs::write(main.join("a.txt"), "theirs again\n").unwrap();
+        let (wt, _held, _) = create_as(&main, &root, "s", None, None, Some(&own)).unwrap();
+        let read = |f: &str| std::fs::read_to_string(wt.path.join(f)).ok();
+        assert_eq!((read("a.txt").as_deref(), read("b.txt"), read("[odd] name*.txt").as_deref(), read("their-new.txt"), read("later.txt")), (Some("a\n"), None, Some("mine\n"), None, None));
+        let (clean, _held, _) = create_as(&main, &root, "s", None, None, Some(&none)).unwrap();
+        assert_eq!(clean.base, head, "with none of its own, HEAD as it was");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Eight at once, as a response of eight subagents starts them: each its

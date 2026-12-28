@@ -252,6 +252,17 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// `bundle`, whole: the commits of a job (`handoff::pack_own_job`).
+pub(super) fn bundled(repo: &Path, base: &str, haves: &[&String]) -> Result<Vec<u8>, String> {
+    let (mut out, pack) = bundle(repo, base, haves)?;
+    let pack = pack.wait_with_output().map_err(|e| format!("git pack-objects: {e}"))?;
+    if !pack.status.success() {
+        return Err(format!("git pack-objects: {}", String::from_utf8_lossy(&pack.stderr).trim()));
+    }
+    out.extend(pack.stdout);
+    Ok(out)
+}
+
 /// A git bundle of `base`'s history less what `haves` reach, as git's own
 /// bundle format (v2, v3 for SHA-256): its header
 /// written here, its pack by `git pack-objects` on the child's stdout. The

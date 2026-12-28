@@ -183,7 +183,7 @@ impl Releaser {
             Err(why) => return self.say(Some(format!("the backlog could not be read for spare tokens: {why}"))),
         };
         let said = match release(&b, &m, now_ms) {
-            Ok(Some((e, instance))) => start(&e.task.task, &instance).err().map(|why| {
+            Ok(Some((e, instance))) => start(home, &e.task, &instance).err().map(|why| {
                 // Let go, for this machine or another to start later.
                 let _ = b.change(&e, |t| t.state = TaskState::Waiting);
                 format!("backlog task {} was claimed here but did not start: {why}", e.task.task)
@@ -208,21 +208,13 @@ impl Releaser {
     }
 }
 
-/// `gruntas backlog run <task> <instance>`, detached from the daemon, which
-/// it outlives.
-fn start(task: &str, instance: &str) -> Result<(), String> {
-    use std::os::unix::process::CommandExt as _;
+/// `gruntas backlog run <task> <instance>` in a process of the task's own,
+/// which outlives the daemon (OC07, `crate::detached`). The session that
+/// queued it is told of its loss when it is this machine's.
+fn start(home: &std::path::Path, t: &BacklogTask, instance: &str) -> Result<(), String> {
     let exe = crate::daemon::own_exe().map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["backlog", "run", task, instance]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    // SAFETY: setsid is async-signal-safe and touches nothing of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    let s = crate::detached::Starter::new(exe, home.to_path_buf());
+    crate::detached::start_runner(&s, &t.task, &t.description, t.asked_by.clone(), Some(instance), std::path::Path::new("/"))
 }
 
 #[cfg(test)]

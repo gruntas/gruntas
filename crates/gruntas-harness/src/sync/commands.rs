@@ -62,22 +62,31 @@
 //! `not_accepting`), on mains power (else `on_battery`, R-SRV-8; a task
 //! already running when the machine goes on battery runs to its end), a
 //! trusted directory whose origin is the task's (else
-//! `no_clone`), the model's instance ready here (else `no_model`), then an
+//! `no_clone`), the model's instance ready here (else `no_model`), commands
+//! let run here with nobody asked when the task says it will run them (else
+//! `no_commands`, OC07), then an
 //! agent slot claimed (else `no_slot`), held until the child's turn
-//! completes. Then the job is read (never spent: a fallback machine may
+//! completes, and the memory for the task's learned size booked (else
+//! `no_room`, OC07, `sizes::admit`). Then the job is read (never spent: a fallback machine may
 //! read it too) and applied into a fresh worktree (`handoff::apply_job`;
 //! else `bad_job`, the slot let go), and the child, a full session, runs
 //! the one turn, the job's prompt. Its mode is the host's own for that
 //! directory, made `default` when it asks nobody, as for a start, or the
 //! `run`'s, when that is stricter or lets the child edit its worktree
-//! (`host_command::child_mode`, A17). Its lease refused over the machine limit is
+//! (`host_command::child_mode`, A17); or, for a task that will run commands
+//! where the person let them (`sync.commands`), `bypassPermissions`
+//! (`host_command::task_mode`). Its lease refused over the machine limit is
 //! `machine_limit`. `started` carries the child's session id, and is not
 //! sent past `notAfterMs`: the child is stopped and its worktree removed
 //! instead, as the supervisor has moved on. When the turn completes, the
 //! child's bridge stores its result and logs `task.result` (slice 06),
 //! reading the child's `task.json` (`TaskRun`) for what to pack it against.
-//! The child's turn runs in the daemon; this host follows it, holding the
-//! slot, and denies each approval it asks, keeping them in `task.json`.
+//! All of it is done in a process of the task's own (`crate::detached`,
+//! OC07), with a daemon of its own for the child's one session: this
+//! daemon only starts it and passes its answer on (`Options::tasks`), so
+//! the task outlives it. There, this host follows the child, holding the
+//! slot, and denies each approval it asks, keeping them in `task.json`. An
+//! `exec` is run the same way.
 
 use super::announce::{Announcer, Options, FRESH_EVERY};
 use super::auto::Config;
@@ -263,7 +272,7 @@ impl Commands {
                 }
                 Ok((from, Ok(HostCommand::Ping { session }))) => {
                     // Answered here and now: nothing to run (D5).
-                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) };
+                    let answer = HostAnswer::Pong { session: session.map(|s| ping_session(c.gruntas_home.as_deref(), &c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) };
                     let sealed = {
                         let mut s = me.lock();
                         s.keep(&id, Kept::Answer { from, answer });
@@ -593,6 +602,11 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
         return tell(RunRefusal::NoClone.answer(format!("{host} has no clone of {}. Its owner can clone it there and run gruntas trust in it", run.origin)));
     };
     let directory = std::path::PathBuf::from(&repository.directory);
+    // Held to the machine's memory as the owner's own tasks are (OC07).
+    let _booked = match c.gruntas_home.as_deref().map(|h| crate::sizes::admit(h, crate::sizes::size(h, &crate::sizes::task_kind(&run.origin)).unwrap_or(crate::sizes::UNKNOWN), &*o.memory)).transpose() {
+        Ok(b) => b,
+        Err(why) => return tell(RunRefusal::NoRoom.answer(format!("{host} has no room for it now: {why}"))),
+    };
     let a = match (o.keys)(false) {
         Ok(a) => a,
         Err(super::announce::Refusal { code, message, .. }) => return tell(HostAnswer::refused(&code, message)),
@@ -645,7 +659,7 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
         return tell(HostAnswer::refused("host_failed", format!("{host} could not make the session: {e}")));
     }
     let model = crate::protocol::ModelRef { instance: admitted.instance.clone(), model: run.model.clone() };
-    let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms, clone_url: None, history: None };
+    let task = RunTask { origin: run.origin.clone(), model: model.clone(), job: run.job.clone(), budget: run.budget, requested_by: signer.to_string(), sending_session: None, permission_mode: None, not_after_ms: run.not_after_ms, clone_url: None, history: None, commands: false };
     let child = Child { cwd, worktree: fresh.0.as_ref().map(|w| w.path.display().to_string()).unwrap_or_default(), snapshot, model, mode, prompt: bundle.prompt, session: Some(session) };
     let kept = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt.block_on(follow(c, &a, &task, &child, &ran, None, tell)),
@@ -664,13 +678,17 @@ fn teammate_run(c: &Config, host: &str, admitted: &gruntas_client::teammate::Adm
 
 /// What this host's daemon, whose socket is `socket`, knows of `session`
 /// (D5): its board Task's health and last activity, or `UNKNOWN` when it
-/// is not registered here; with the time now, by this machine's clock.
-fn ping_session(socket: &Path, session: &str) -> SessionPing {
+/// is not registered here; with the time now, by this machine's clock. A
+/// task's session (OC07) is what its own process is: `SERVING` while that
+/// runs, `NOT_SERVING` once it is gone, which is how the machine that sent
+/// the task learns it is lost.
+fn ping_session(home: Option<&Path>, socket: &Path, session: &str) -> SessionPing {
     let dir = socket.parent().unwrap_or(Path::new("/"));
     let task = crate::daemon::registry::Registry::load(dir).board_tasks().into_iter().find(|t| t.id == session);
     let g = task.as_ref().map(|t| &t.metadata.gruntas);
+    let own = crate::detached::serving(home, session).map(|alive| if alive { Health::Serving } else { Health::NotServing });
     SessionPing {
-        health: g.and_then(|g| g.health.as_ref()).map_or(Health::Unknown, |h| h.value),
+        health: own.or(g.and_then(|g| g.health.as_ref()).map(|h| h.value)).unwrap_or(Health::Unknown),
         last_activity: g.and_then(|g| g.last_activity.as_ref()).map(|l| l.value.clone()),
         at: jiff::Timestamp::now().to_string(),
     }
@@ -798,9 +816,20 @@ fn run(me: &Arc<Commands>, c: &Config, host: &str, id: &str, from: &DeviceId, se
         return tell(super::acts::answer(c, host, id, from, command));
     }
     let cwd = match command {
-        HostCommand::Run(task) => return run_task(c, o, host, task, tell),
-        HostCommand::Exec(task) => return exec_task(c, o, host, task, tell),
-        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(&c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
+        // In a process of the task's own, which outlives this one (OC07).
+        HostCommand::Run(task) => {
+            return match &o.tasks {
+                Some(s) => crate::detached::hand_over(s, id, &crate::detached::Work::Run { host: host.into(), task }, tell),
+                None => run_task(c, o, host, c.socket.parent().unwrap_or(Path::new("/")), task, tell),
+            };
+        }
+        HostCommand::Exec(task) => {
+            return match &o.tasks {
+                Some(s) => crate::detached::hand_over(s, id, &crate::detached::Work::Exec { host: host.into(), task }, tell),
+                None => exec_task(c, o, host, task, tell),
+            };
+        }
+        HostCommand::Ping { session } => return tell(HostAnswer::Pong { session: session.map(|s| ping_session(c.gruntas_home.as_deref(), &c.socket, &s)), remote: Some(super::remote::level(&c.sessions).name().into()) }),
         HostCommand::Read { .. } | HostCommand::Changes { .. } | HostCommand::Message { .. } | HostCommand::Interrupt { .. } => return tell(super::god::answer(c, id, command)),
         HostCommand::Lists(query) => return tell(super::lists::lists(c, &query)),
         HostCommand::Decide(request) => return tell(super::lists::decide(c, host, from, request)),
@@ -1013,6 +1042,9 @@ pub struct Admission<'a> {
     pub agents: &'a crate::slots::Pool,
     /// It clones a repository it has no trusted clone of (FL21).
     pub clones: bool,
+    /// Its person let tasks from their own machines run commands here
+    /// unattended (`sync.commands`, OC07).
+    pub commands: bool,
 }
 
 /// A `run` admitted: the trusted directory it runs in (none: a clone
@@ -1046,6 +1078,9 @@ pub fn admit(task: &RunTask, here: &Admission<'_>) -> Result<Admitted, (RunRefus
         Some(i) if i.ready => {}
         Some(i) => return Err((RunRefusal::NoModel, i.fix.clone().unwrap_or_else(|| format!("the {} account is not ready on this machine ({})", i.name, i.state)))),
         None => return Err((RunRefusal::NoModel, format!("this machine has no {} account", task.model.instance))),
+    }
+    if task.commands && !here.commands {
+        return Err((RunRefusal::NoCommands, "this machine does not let tasks run commands. At a terminal there, run: gruntas server commands on".into()));
     }
     match here.agents.try_take_for_session() {
         Ok(Some(slot)) => Ok(Admitted { directory: repository.map(|r| std::path::PathBuf::from(&r.directory)), model: task.model.clone(), slot }),
@@ -1113,6 +1148,17 @@ fn read_job(api: &gruntas_api::Client, job: &host_command::JobRef) -> Result<han
     handoff::Bundle::decode(&plain, &job.session)
 }
 
+/// A task another machine sent, run to its end in this process, one of its
+/// own (`crate::detached`): `dir` is the server's directory, and `c`'s
+/// socket that of the daemon this process runs for the child.
+pub fn run_detached(c: &Config, o: &Options, dir: &Path, work: crate::detached::Work, tell: &dyn Fn(HostAnswer)) {
+    match work {
+        crate::detached::Work::Run { host, task } => run_task(c, o, &host, dir, task, tell),
+        crate::detached::Work::Exec { host, task } => exec_task(c, o, &host, task, tell),
+        crate::detached::Work::Local(_) => tell(HostAnswer::refused("bad_command", "a task of this machine's own is not run as another's")),
+    }
+}
+
 /// A `run`, answered (R-ALLOC-3, R-ALLOC-5): admitted, the job read and
 /// applied in a fresh worktree of the trusted clone, then the child — a
 /// full session in that worktree, the one turn the job's prompt — started
@@ -1130,27 +1176,32 @@ fn slot_session(body: &LogBody) -> Option<&str> {
 /// `started` is told once the child's bridge holds its lease, so one
 /// refused over the machine limit is `machine_limit` instead, and never
 /// past `notAfterMs`: the child is then stopped and its worktree removed.
-fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(HostAnswer)) {
+/// `dir` is the server's directory, where the person's questions are kept.
+fn run_task(c: &Config, o: &Options, host: &str, dir: &Path, task: RunTask, tell: &dyn Fn(HostAnswer)) {
     // Read now, never from the announcement, which is trimmed to fit.
-    let (accepting, repositories) = match (c.policy)() {
-        Ok(p) => (p.on && p.accepting, repositories(&offered(c, o, &p))),
+    let (accepting, commands, repositories) = match (c.policy)() {
+        Ok(p) => (p.on && p.accepting, p.commands, repositories(&offered(c, o, &p))),
         Err(e) => return tell(RunRefusal::NotAccepting.answer(format!("{host} cannot read its sync settings: {e}"))),
     };
     let (registry, reports) = (o.instances)();
     let Some(agents) = registry.agents.as_ref() else { return tell(RunRefusal::NoSlot.answer(format!("{host} has no agent slots to run a task in"))) };
     let instances = super::announce::instances(&registry, &reports, None);
-    let here = Admission { now_ms: now_ms(), accepting, on_battery: (o.on_battery)(), repositories: &repositories, instances: &instances, agents, clones: accepting };
+    let here = Admission { now_ms: now_ms(), accepting, on_battery: (o.on_battery)(), repositories: &repositories, instances: &instances, agents, clones: accepting, commands };
     let Admitted { directory, model, slot } = match admit(&task, &here) {
         Ok(a) => a,
         Err((refusal, message)) => return tell(refusal.answer(message)),
+    };
+    // What a task of this repository needs here, learned (FL16), booked
+    // against the machine's memory while it runs (FL17), once there is room
+    // for it (OC07).
+    let booked = match c.gruntas_home.as_deref().map(|h| crate::sizes::admit(h, crate::sizes::size(h, &crate::sizes::task_kind(&task.origin)).unwrap_or(crate::sizes::UNKNOWN), &*o.memory)).transpose() {
+        Ok(b) => b,
+        Err(why) => return tell(RunRefusal::NoRoom.answer(format!("this machine has no room for it now: {why}"))),
     };
     // The slot is the child session's (W1 D8), as its harness names it once
     // it starts (`Following::line`).
     // Kept awake while the child runs (FL10): let go with the slot.
     let awake = o.awake.then(|| crate::awake::Awake::system().hold());
-    // What a task of this repository needs here, learned (FL16), booked
-    // against the machine's memory while it runs (FL17).
-    let booked = c.gruntas_home.as_deref().map(|h| crate::sizes::Running::book(h, crate::sizes::size(h, &crate::sizes::task_kind(&task.origin)).unwrap_or(crate::sizes::UNKNOWN)));
     let bad = |message: String| tell(RunRefusal::BadJob.answer(message));
     let a = match (o.keys)(false) {
         Ok(a) => a,
@@ -1162,7 +1213,6 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
         Err(e) => return bad(e),
     };
     let Some(worktrees) = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env) else { return tell(HostAnswer::refused("host_failed", format!("{host} found no home directory to make worktrees under"))) };
-    let dir = c.socket.parent().unwrap_or(Path::new("/"));
     let (directory, applied) = match directory {
         Some(d) => (d, None),
         // No trusted clone here: one of gruntas's own, the supervisor's
@@ -1187,7 +1237,7 @@ fn run_task(c: &Config, o: &Options, host: &str, task: RunTask, tell: &dyn Fn(Ho
             return tell(HostAnswer::refused(&code, message));
         }
     };
-    let mode = host_command::child_mode(host_mode, task.permission_mode);
+    let mode = host_command::task_mode(host_mode, task.permission_mode, task.commands, commands);
     let applied = match applied {
         Some(j) => j,
         None => match handoff::apply_job_with(&bundle, &directory, &worktrees, task.history.as_ref(), false) {
@@ -1902,6 +1952,8 @@ mod tests {
             awake: false,
             wire: None,
             questions: None,
+            tasks: None,
+            memory: Box::new(crate::builds::Memory::default),
         };
         Config {
             socket: dir.join("daemon.sock"),
@@ -2065,7 +2117,7 @@ mod tests {
         let agents = crate::slots::Pool::new(runtime.clone(), crate::children::AGENT_SLOTS, 1);
         let repositories = [AnnouncedRepository { directory: "/home/ann/app".into(), origin: "github.com/acme/app".into() }];
         let instances = [AnnouncedInstance { name: "anthropic".into(), kind: "anthropic".into(), ready: true, state: "ready".into(), fix: None, models: vec!["claude-opus-5-5".into()], limit: None, login: None, windows: Vec::new() }];
-        let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents, clones: false };
+        let here = Admission { now_ms: 1_000, accepting: true, on_battery: false, repositories: &repositories, instances: &instances, agents: &agents, clones: false, commands: false };
         let task = RunTask {
             origin: "github.com/acme/app".into(),
             model: crate::protocol::ModelRef { instance: "anthropic".into(), model: "claude-opus-5-5".into() },
@@ -2074,7 +2126,7 @@ mod tests {
             requested_by: "00".repeat(16),
             permission_mode: None,
             not_after_ms: 31_000, sending_session: None,
-            clone_url: None, history: None,
+            clone_url: None, history: None, commands: false,
         };
         let refused = |t: &RunTask, h: &Admission<'_>| admit(t, h).map(|_| ()).unwrap_err().0;
         assert_eq!(refused(&task, &Admission { now_ms: 31_001, ..here }), RunRefusal::BadJob, "past its deadline: the supervisor has moved on");
@@ -2091,6 +2143,13 @@ mod tests {
         let (refusal, fix) = admit(&task, &Admission { on_battery: true, ..here }).unwrap_err();
         assert_eq!((refusal, refusal.code()), (RunRefusal::OnBattery, "on_battery"));
         assert!(fix.contains("mains power") && !fix.contains("accept on"), "{fix}");
+        // OC07: a task that will run commands is refused before it starts,
+        // with the one fix, until the person let them run here.
+        let runs = RunTask { commands: true, ..task.clone() };
+        let (refusal, fix) = admit(&runs, &here).unwrap_err();
+        assert_eq!((refusal, refusal.code()), (RunRefusal::NoCommands, "no_commands"));
+        assert!(fix.contains("terminal") && fix.ends_with("gruntas server commands on"), "{fix}");
+        drop(admit(&runs, &Admission { commands: true, ..here }).unwrap());
         let admitted = admit(&task, &here).unwrap();
         assert_eq!(admitted.directory, Some(std::path::PathBuf::from("/home/ann/app")), "a trusted clone first, cloning or not");
         assert_eq!(admitted.model.instance, "anthropic");
@@ -2125,6 +2184,47 @@ mod tests {
         assert_eq!(child_mode(Plan, Some(Default)), Plan);
         assert_eq!(child_mode(Unhinged, None), Default, "a host that asks nobody still has a remote child ask");
         assert_eq!(child_mode(BypassPermissions, Some(Plan)), Plan);
+    }
+
+    /// OC07: a task runs commands unasked only when it says it will and the
+    /// person let it here; then in the mode where deny rules hold, never
+    /// `unhinged`, and never past a machine or a task held to `plan`.
+    #[test]
+    fn oc07_a_task_runs_commands_only_where_the_person_let_it() {
+        use host_command::{child_mode, task_mode};
+        use PermissionMode::*;
+        for host in [Default, AcceptEdits, Plan, BypassPermissions, Unhinged] {
+            for asked in [None, Some(Default), Some(AcceptEdits), Some(Plan), Some(BypassPermissions), Some(Unhinged)] {
+                for (commands, let_run) in [(false, false), (true, false), (false, true)] {
+                    assert_eq!(task_mode(host, asked, commands, let_run), child_mode(host, asked), "{host:?} {asked:?}: as ever");
+                }
+                let mode = task_mode(host, asked, true, true);
+                let held = host == Plan || matches!(asked, Some(Plan | Default));
+                assert_eq!(mode, if held { child_mode(host, asked) } else { BypassPermissions }, "{host:?} {asked:?}");
+                assert_ne!(mode, Unhinged);
+            }
+        }
+    }
+
+    /// OC07: a task that stays on the machine is held as one sent there is:
+    /// in `plan`, the directory's or the asker's, whatever the person let.
+    /// Only a directory that asks nobody runs it in its own mode, let or not.
+    #[test]
+    fn oc07_a_task_here_is_held_to_the_modes_a_sent_one_is() {
+        use host_command::{local_mode, task_mode};
+        use PermissionMode::*;
+        for asked in [None, Some(Default), Some(AcceptEdits), Some(Plan), Some(BypassPermissions), Some(Unhinged)] {
+            for (commands, let_run) in [(false, false), (true, false), (false, true), (true, true)] {
+                for own in [Default, AcceptEdits, Plan] {
+                    assert_eq!(local_mode(own, asked, commands, let_run), task_mode(own, asked, commands, let_run), "{own:?} {asked:?}");
+                }
+                assert_eq!(local_mode(Plan, asked, commands, let_run), Plan);
+            }
+            assert_eq!(local_mode(BypassPermissions, asked, true, true), task_mode(BypassPermissions, asked, true, true));
+        }
+        assert_eq!(local_mode(Default, Some(Plan), true, true), Plan, "a session in plan");
+        assert_eq!(local_mode(Default, None, true, true), BypassPermissions);
+        assert_eq!((local_mode(BypassPermissions, None, true, false), local_mode(BypassPermissions, Some(AcceptEdits), true, false)), (BypassPermissions, AcceptEdits));
     }
 
     /// The record a child leaves for its bridge reads back as written, and a

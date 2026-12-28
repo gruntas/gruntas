@@ -678,6 +678,10 @@
               "type": "null"
             }
           ]
+        },
+        "commands": {
+          "description": "The task will run commands, with nobody there to ask (OC07): a host\nwhose person has not let tasks run them (`gruntas server commands\non`, at a terminal there) refuses it `no_commands` before it starts,\nrather than start a child whose every command is refused. False from\na supervisor older than it, and for a task that only reads and edits.",
+          "type": "boolean"
         }
       },
       "required": [

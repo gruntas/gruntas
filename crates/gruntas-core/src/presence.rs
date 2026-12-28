@@ -168,6 +168,12 @@ pub struct Announcement {
     /// and for a repository it has run none of.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub task_sizes: std::collections::BTreeMap<String, u64>,
+    /// Whether its person let tasks from their own machines run commands
+    /// there with nobody to ask (`gruntas server commands on`, OC07): a task
+    /// that will run them is not sent where they did not. None from a host
+    /// older than the setting, which refuses each command.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub commands: Option<bool>,
     /// It takes a task for a repository it has no clone of, by cloning it
     /// into gruntas's own store (FL21): placement no longer rules it out
     /// for "no clone", and ranks it after a machine with a warm clone.
@@ -543,6 +549,9 @@ impl Announcement {
             attended: self.attended,
             bookable_memory: self.bookable_memory,
             task_sizes: self.task_sizes.clone(),
+            // Let for the person's own tasks alone (OC07), so never said to
+            // a teammate, whose task runs in a sandbox instead.
+            commands: None,
             // A teammate never wakes the owner's machines: no addresses
             // leave the owner's own devices (FL23).
             wake: Vec::new(),

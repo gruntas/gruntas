@@ -117,6 +117,11 @@ struct Entry {
     /// Running, and holds no slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fresh: bool,
+    /// Its transcript and the directory it was started in, as it last
+    /// registered: its registration goes when it ends, and what it left
+    /// uncommitted is told from its transcript still (`crate::own`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log: Option<(String, String)>,
 }
 
 /// Where a session's turn stands, by its hooks.
@@ -199,6 +204,12 @@ impl Tasks {
         self.tasks.get(session_id).map(|e| &e.task)
     }
 
+    /// The transcript of session `id` and the directory it was started in,
+    /// where they are known.
+    pub fn log_of(&self, id: &str) -> Option<(&str, &str)> {
+        self.tasks.get(id)?.log.as_ref().map(|(log, cwd)| (log.as_str(), cwd.as_str()))
+    }
+
     /// Whether session `id` continued on the other harness: its summary
     /// says where, whatever it last reported.
     pub fn continued(&self, id: &str) -> bool {
@@ -251,9 +262,10 @@ impl Tasks {
             Activity::Register(r) if r.session_id.len() > MOST_NAME => false,
             Activity::Register(r) => {
                 self.make_room(&r.session_id);
-                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None, fresh: true });
+                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None, fresh: true, log: None });
                 let before = e.clone();
                 e.continued_on = None;
+                e.log = r.transcript_path.clone().zip(r.cwd.clone()).or(e.log.take());
                 if let Some(k) = self.continued.keys().find(|k| names(&r.session_id, k)).cloned() {
                     let from = self.continued.remove(&k).unwrap_or_default();
                     e.task.metadata.gruntas.continued_from = Some(Field::harness(from));
