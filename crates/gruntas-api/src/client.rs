@@ -29,6 +29,8 @@ use ureq::http::Uri;
 use ureq::unversioned::transport as net;
 
 const MAX_ATTEMPTS: u32 = 3;
+/// How many times a read refused as a replay is signed again.
+const MAX_REPLAYS: u32 = 10;
 
 const MAX_BODY: u64 = 1 << 20;
 
@@ -597,7 +599,8 @@ impl Client {
         let payload = body.map(|b| serde_json::to_vec(&b).expect("request body serializes"));
         let mut last = None;
         let started = std::time::Instant::now();
-        for attempt in 1..=attempts {
+        let (mut attempt, mut replays) = (1, 0);
+        while attempt <= attempts {
             match self.once(method, url, payload.as_deref(), idempotency.as_deref(), signer) {
                 Ok(success) => return Ok(success),
                 // A signature is deterministic, so a read of the same shape
@@ -605,13 +608,15 @@ impl Client {
                 // this machine, both reading a session — is the other's
                 // signature, which the registry refuses as a replay. A read
                 // changes nothing, so it is signed again a moment later; a
-                // write never is.
-                Err(e) if method == "GET" && signer.is_some() && e.code() == "signature_replayed" && attempt < attempts => {
+                // write never is. Two processes reading in a burst collide
+                // several times running, so these are counted apart from the
+                // attempts a registry in trouble gets.
+                Err(e) if method == "GET" && signer.is_some() && e.code() == "signature_replayed" && replays < MAX_REPLAYS => {
+                    replays += 1;
                     // A moment unlike the other's: two processes that
                     // collided, both signing again after the same pause,
                     // would collide again.
                     (self.sleep)(std::time::Duration::from_millis(2 + jitter_ms(20)));
-                    last = Some(e);
                 }
                 Err(e) if attempts == 1 && method != "GET" && e.body.contains_key("stalled") => return Err(sent_once(e)),
                 Err(e) => {
@@ -623,6 +628,7 @@ impl Client {
                     }
                     (self.sleep)(pause);
                     last = Some(e);
+                    attempt += 1;
                 }
             }
         }
@@ -2122,6 +2128,24 @@ mod boundary {
         let failed: Vec<Error> = reads.into_iter().flat_map(|t| t.join().unwrap()).filter_map(Result::err).collect();
         assert!(failed.is_empty(), "{} of 200 reads failed, the first: {}", failed.len(), failed[0]);
         assert_eq!(*refused.lock().unwrap(), 0, "no request was signed in a millisecond another had");
+    }
+
+    /// R-E2E-2: another process of this machine reading in a burst takes a
+    /// read's millisecond several times running: the read is signed again
+    /// past its three attempts, and one refused every time still ends.
+    #[test]
+    fn r_e2e_2_a_read_refused_as_a_replay_several_times_running_still_reads() {
+        let replayed = || respond("401 Unauthorized", "", r#"{"error":{"code":"signature_replayed","message":"already accepted once"}}"#);
+        let mut answers: Vec<String> = (0..5).map(|_| replayed()).collect();
+        answers.push(respond("200 OK", "", "{}"));
+        let (port, log) = server(answers);
+        let c = no_wait(Client::new(&format!("http://127.0.0.1:{port}/v1"), "krowk_sk_test")).signed_by(Arc::new(Signer));
+        c.get_as_device::<Value>("/sessions/s1").unwrap();
+        assert_eq!(log.lock().unwrap().len(), 6);
+        let (port, log) = server((0..20).map(|_| replayed()).collect());
+        let c = no_wait(Client::new(&format!("http://127.0.0.1:{port}/v1"), "krowk_sk_test")).signed_by(Arc::new(Signer));
+        assert_eq!(c.get_as_device::<Value>("/sessions/s1").unwrap_err().code(), "signature_replayed");
+        assert_eq!(log.lock().unwrap().len(), 1 + MAX_REPLAYS as usize);
     }
 
     /// R-E2E-2: a write refused as a replay may have been the registry's

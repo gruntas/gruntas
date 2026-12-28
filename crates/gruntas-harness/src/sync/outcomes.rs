@@ -110,10 +110,10 @@ impl Reporter {
         self
     }
 
-    /// This reporter, saying a chat-started session's outcome on its route
-    /// line in `dir` (`chat_route::outcome`: Done with `[Open PR #N]`, or
-    /// why not, and `[Follow up]`), the line edited in place. A stop is
-    /// said only on a line there is (D19, one message per sentence: a
+    /// This reporter, saying a chat-started session's outcome in the chat
+    /// (`chat_route::outcome`: Done with `[Open PR #N]`, or why not, and
+    /// `[Follow up]`): a new message, which rings, and its route line in
+    /// `dir` edited. A stop is said only on a line there is (D19: a
     /// `stop --all` sends no message per session; the entrance that
     /// stopped them said so).
     pub fn routing_chats(mut self, dir: PathBuf) -> Reporter {
@@ -343,7 +343,7 @@ mod tests {
     }
 
     fn ended(end: End, changed: bool) -> SessionEnded {
-        SessionEnded { session: SESSION.into(), branch: fake::held_session().branch, changed, end, reason: None }
+        SessionEnded { session: SESSION.into(), branch: fake::held_session().branch, changed, end, reason: None, id: None }
     }
 
     /// What was said, each with the origin it went back to.

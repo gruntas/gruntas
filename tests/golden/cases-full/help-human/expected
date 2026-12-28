@@ -112,6 +112,8 @@ Work
   server accept           Take work from your other machines, or not
   server chats            Route your chat while the assistant's machine
                          is away, or not
+  server commands         Let tasks from your machines run commands here
+                         unasked, or not
   server start            Keep it running now, with no idle exit, until
                          stopped
   server stop             Stop it now, once no turn runs in it
@@ -242,6 +244,7 @@ More
   host serve              The same as gruntas server run
   host trial              Watch a new version's first start
                          (auto-upgrade)
+  host task               Run one delegated task in a process of its own
   host enable             The same as gruntas server install
   host disable            The same as gruntas server uninstall
   hosts                   older name for gruntas machines
