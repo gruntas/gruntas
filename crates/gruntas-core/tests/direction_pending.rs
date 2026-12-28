@@ -43,6 +43,9 @@ fn real_action_acts(router: &dyn Router, request: Request) -> Decision {
     use gruntas_core::direction::fake::FakeStarter;
     struct By<'a>(&'a dyn Router);
     impl Router for By<'_> {
+        fn arrived(&self, r: &Request) -> Option<u64> {
+            self.0.arrived(r)
+        }
         fn route(&self, r: &Request) -> Routed {
             self.0.route(r)
         }
