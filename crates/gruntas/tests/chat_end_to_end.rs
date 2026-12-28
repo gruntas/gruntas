@@ -107,6 +107,7 @@ impl World {
             ("GRUNTAS_NO_UPDATE_CHECK".into(), "1".into()),
             ("GRUNTAS_HOST_IDLE".into(), "0".into()),
             ("GRUNTAS_TEST_POWER".into(), "ac".into()),
+            ("GRUNTAS_TEST_CHAT_RUN_SECS".into(), "15".into()),
             ("GRUNTAS_API_URL".into(), self.api.clone()),
             ("GRUNTAS_TOKEN".into(), device_list::key(TOKEN, NAMES[i])),
             ("GRUNTAS_RELAY_URL".into(), "ws://127.0.0.1:9".into()),
@@ -383,6 +384,20 @@ fn tc08_the_chat_end_to_end_on_the_registry() {
     assert_eq!(text, "Nothing is stuck: one decision waits on the laptop.");
     assert!(w.sent(DESK).iter().any(|s| matches!(s, ChatSend::Typing)), "typing… while it ran");
 
+    eprintln!("== 5b. a run that works on holds up nothing, and one out of time says so in one line (OC03)");
+    w.script("sleep 120\nsay Too late.");
+    w.person(DESK, 6, json!({ "kind": "text", "message": 507, "text": "why did the release slip?" }));
+    let log = w.root.join("fake.log");
+    w.until("its run works", DESK, || std::fs::read_to_string(&log).unwrap_or_default().contains("sleeper"));
+    w.person(DESK, 7, json!({ "kind": "text", "message": 508, "text": "how is it going?" }));
+    let words = |s: &ChatSend| if let ChatSend::Message { text, .. } = s { text.clone() } else { String::new() };
+    let late = w.message(DESK, "out of time", |s| words(s).contains("ran out of time"));
+    assert_eq!(words(&late), "Gruntas ran out of time on that and stopped after 15 seconds. Anything it already did stays done");
+    let sent: Vec<String> = w.sent(DESK).iter().map(words).collect();
+    let at = |t: &str| sent.iter().position(|s| s.contains(t)).unwrap_or_else(|| panic!("{t}: {sent:?}"));
+    assert!(at("Nothing you asked for here is in progress") < at("ran out of time"), "answered while the run worked: {sent:?}");
+    assert!(!sent.iter().any(|s| s.contains("Too late")));
+
     eprintln!("== 6. the registry down: nothing the person wrote is lost, and it arrives once it is back");
     let said = |m: &Mod, words: &str| m.steers.lock().unwrap().iter().filter(|s| s["text"].as_str().is_some_and(|t| t.contains(words))).count();
     w.stand_in("PUT", "/_chat/outage", r#"{"down":true}"#);
@@ -413,7 +428,7 @@ fn tc08_the_chat_end_to_end_on_the_registry() {
     eprintln!("== 9. nothing written in the chat is in a log");
     for i in [DESK, LAPTOP] {
         let logs = w.logs(i);
-        for written in ["use Stripe for the checkout", "what's stuck?", "Nothing is stuck", "Merge the checkout branch first?", "Stripe or Adyen"] {
+        for written in ["use Stripe for the checkout", "what's stuck?", "Nothing is stuck", "why did the release slip?", "how is it going?", "Merge the checkout branch first?", "Stripe or Adyen"] {
             assert!(!logs.contains(written), "{written:?} in {}'s logs:\n{logs}", NAMES[i]);
         }
     }

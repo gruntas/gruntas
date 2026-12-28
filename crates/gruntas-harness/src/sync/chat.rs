@@ -40,11 +40,21 @@
 //!   the daemon was down is still withdrawn;
 //! - each free text (a message that is no reply, or a reply to a message
 //!   with no item, D2) judged against this machine's `remote` as a request
-//!   to Gruntas (`ChatAct::admit`, `steer`), run at once with the last 24
-//!   hours of the chat as context (`assistant::chat::Context`), "typing…"
-//!   sent while it runs and "Working on it…" past `WORKING_AFTER`, then the
-//!   reply sent labelled as Gruntas, or the one line saying why there is
-//!   none (paused, capped, refused);
+//!   to Gruntas (`ChatAct::admit`, `steer`), then dealt with at once: a
+//!   question about how work is going answered from what the daemon knows,
+//!   with no model (`chat_progress`), work placed by the rules, and
+//!   anything else left for the assistant (`chat_asks::Asker`), which
+//!   answers on a thread of its own, one at a time, in order: a stop, a
+//!   message or new work typed while it runs waits for nothing. Nor does
+//!   it wait for work that is slow to start (`Placing`): the desk goes on
+//!   after `PLACING_WAIT`, and the start says its line when it has, or once,
+//!   past `WORKING_AFTER`, that it is still starting. What is typed after it
+//!   still means it (`direction::routing`, "Requests at once"). A run has
+//!   the last 24 hours of the chat as context
+//!   (`assistant::chat::Context`), "typing…" sent while it runs and
+//!   "Working on it…" past `WORKING_AFTER`, then the reply sent labelled as
+//!   Gruntas, or the one line saying why there is none (paused, capped,
+//!   refused, out of time);
 //! - any other update (a tap or a reply on a decision, a reply to a
 //!   session, a Stop) goes to the slice that owns its item, on every
 //!   machine: `handle` above, `follow::reply`, `interrupt` (`Live::item`).
@@ -69,19 +79,22 @@
 //! acknowledged once taken, whatever it came to, after it is remembered in
 //! `TAKEN`, so none is taken twice, across a restart too; one not taken
 //! (left for the designated machine, or a store that can't be read now)
-//! waits with the registry. Everything said goes through one outbox
-//! (`follow::say`, `follow::flush`), in order, kept through a registry
-//! that is down; only "typing…" is sent as it happens. Nothing here logs
+//! waits with the registry. Free text is kept until it is dealt with
+//! (`chat_asks`), so a restart loses none. Everything said goes through one
+//! outbox (`follow::say`, `follow::flush`), in order, kept through a
+//! registry that is down; only "typing…" is sent as it happens. Nothing here logs
 //! what the person or an agent wrote.
 
 use super::auto::Config;
+use super::chat_asks::{Asker, Asks, Step};
+use super::chat_progress::{self, Work};
 use super::rings::{self, Ringer, Unsent};
 use crate::assistant::chat::{Context, Who};
 use crate::daemon::lists::Store;
 use gruntas_client::chat::{self, Act, AssistantFlag, Button, ChatItem, ChatRefusal, ChatSend, ChatUpdate, Label};
 use gruntas_client::direction::hooks::HeldSession;
 use gruntas_client::direction::telegram::Counts;
-use gruntas_client::direction::RoutesChatsFlag;
+use gruntas_client::direction::{Origin, RoutesChatsFlag, SessionState};
 use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{DecideRequest, HostAnswer};
 use gruntas_client::lists::{self, Choice, Decision, DecisionState, Refusal};
@@ -90,8 +103,11 @@ use gruntas_client::remote::Remote;
 use gruntas_client::ring::Class;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A ring's content, before it has a machine's label: what the message
@@ -422,6 +438,9 @@ pub trait Link: Sync {
     }
 }
 
+/// The action, as a thread of its own calls it (`Host::action`).
+pub type Action = dyn Fn(gruntas_client::direction::Request) -> gruntas_client::direction::Decision + Send + Sync;
+
 /// This machine, as a pass judges and answers with it.
 pub trait Host: Sync {
     /// Whether this machine is Gruntas's now: designated, its lease running.
@@ -457,6 +476,13 @@ pub trait Host: Sync {
     fn direct(&self, _request: gruntas_client::direction::Request) -> gruntas_client::direction::Decision {
         gruntas_client::direction::Decision::Unplaced
     }
+    /// `direct`, to be called on a thread of its own: a start waits for its
+    /// clone, its turn or another machine, with no bound, and the desk waits
+    /// for none of them. None from a host whose `direct` answers at once,
+    /// which the desk calls itself.
+    fn action(&self) -> Option<Arc<Action>> {
+        None
+    }
     /// The assistant's machine, by its name, when it is known: what
     /// unplaced text off it waits for.
     fn assistant_machine(&self) -> Option<String> {
@@ -467,14 +493,25 @@ pub trait Host: Sync {
     fn sessions(&self) -> Option<Vec<HeldSession>> {
         None
     }
+    /// `sessions`, within seconds: this machine's alone when the others'
+    /// can't be read in that time.
+    fn sessions_now(&self) -> Option<Vec<HeldSession>> {
+        self.sessions()
+    }
+    /// What each of `held`'s work came to, as this machine can tell within
+    /// seconds.
+    fn work(&self, held: &[HeldSession]) -> Vec<Work> {
+        vec![Work::default(); held.len()]
+    }
 }
 
 /// Which updates a desk takes: the daemon runs one desk for the items and
-/// one for Gruntas, so a Gruntas run, minutes at most, never holds up a tap,
-/// a reply or a Stop.
+/// one for Gruntas, so placing a typed message never holds up a tap, a reply
+/// or a Stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Takes {
-    /// Every update (a test's desk).
+    /// Every update, the assistant's questions answered in the same pass (a
+    /// test's desk).
     All,
     /// Taps, replies and Stops on this machine's items.
     Items,
@@ -497,10 +534,84 @@ pub struct Desk {
     /// Unplaced free text left for the assistant on another machine, the
     /// chat told it waits (D16): not routed, nor said, again; kept on disk
     /// too (`chat_route::WAITING`), and here when that can't be written.
-    waiting: std::collections::HashSet<String>,
+    waiting: Arc<Mutex<HashSet<String>>>,
     /// When a registry last answered that it has no route for routing
     /// chats' flag: asked again no sooner than `ROUTES_AGAIN` after.
     routeless: Option<Instant>,
+    /// The typed messages not yet dealt with, shared with its `Asker`.
+    asks: Arc<Asks>,
+    /// Whether the messages a daemon before this one left did not read, and
+    /// the chat is still to be told.
+    lost: bool,
+    /// Whether a message was placed since the last pass said what waited to
+    /// be said: its line waits for nothing (`take_placed`).
+    placed: Arc<AtomicBool>,
+    /// Whether this pass left a typed message with the registry to try
+    /// again: what is acted on after it waits too, as "stop it" is about
+    /// what was typed before it.
+    put_off: bool,
+}
+
+/// How long one pass waits for the action to place what was typed, all of
+/// its messages together, before it goes on to the next: long enough that
+/// what is quick to place is placed in the order it was typed.
+const PLACING_WAIT: Duration = Duration::from_secs(1);
+/// The least it waits for each, once `PLACING_WAIT` is used.
+const PLACING_LEAST: Duration = Duration::from_millis(200);
+/// How long it waits, past either, for a message to reach the action at
+/// all: on a machine too busy to start its thread sooner, the next one must
+/// not get there first.
+const HANDED_WAIT: Duration = Duration::from_secs(5);
+
+/// One typed message on its way through the action, whichever thread that
+/// is on: kept as `Step::Placing` until it is dealt with.
+struct Placing {
+    dir: PathBuf,
+    asks: Arc<Asks>,
+    waiting: Arc<Mutex<HashSet<String>>>,
+    /// The update it came in, and its id among `asks`.
+    update: String,
+    ask: String,
+    text: String,
+    message: i64,
+    /// Whether the assistant is this machine's; else the machine it is on,
+    /// by name.
+    on: bool,
+    assistant: Option<String>,
+    placed: Arc<AtomicBool>,
+}
+
+impl Placing {
+    /// Handed to the action (`direct`), and what it leaves unplaced left
+    /// for the assistant. Whether the registry may drop it: not when it is
+    /// the assistant's on another machine.
+    fn run(self, direct: super::chat_route::Direct<'_>, now: Timestamp) -> bool {
+        // Rules first (D5). An error once the action was handed the text is
+        // not unplaced: it may have acted.
+        let unplaced = super::chat_route::take(&self.dir, &self.text, self.message, direct, now).unwrap_or(false);
+        if unplaced && self.on {
+            // Not kept, it is still asked by this daemon; one after it says
+            // it was cut short.
+            let _ = self.asks.step(&self.ask, Step::Waiting);
+        } else if unplaced {
+            // Off the assistant's machine, unplaced text stays with the
+            // registry, which hands it to the assistant's machine
+            // (`Link::ack`), and the chat is told once that it waits (D16).
+            // It is taken no longer only once it is known to wait, and is
+            // being placed until then: the desk, on its own thread, never
+            // finds it neither.
+            if self.waiting.lock().unwrap_or_else(|p| p.into_inner()).insert(self.update.clone()) {
+                let _ = super::chat_route::waiting(&self.dir, self.assistant.as_deref(), now);
+            }
+            let _ = super::chat_route::wait(&self.dir, &self.update, now);
+            Taken::load(&self.dir, now).remove(&self.dir, &self.update, now);
+            self.asks.done(&self.ask);
+        } else {
+            self.asks.done(&self.ask);
+        }
+        self.placed.store(true, Ordering::SeqCst);
+        !unplaced || self.on
+    }
 }
 
 impl Desk {
@@ -511,7 +622,9 @@ impl Desk {
 
     /// For the daemon whose directory is `dir`, taking only what `takes` says.
     pub fn taking(dir: PathBuf, takes: Takes) -> Desk {
-        Desk { dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default(), routeless: None }
+        // The items' desk takes no typed text, and leaves its record alone.
+        let (asks, lost) = if takes == Takes::Items { (Asks::none(&dir), false) } else { Asks::open(&dir) };
+        Desk { asks: Arc::new(asks), lost, placed: Arc::default(), dir, takes, tz: jiff::tz::TimeZone::system(), typing_every: TYPING_EVERY, working_after: WORKING_AFTER, last: None, failures: 0, said: None, waiting: Default::default(), routeless: None, put_off: false }
     }
 
     /// With other times than the spec's, and the day told in `tz`: for tests.
@@ -520,16 +633,21 @@ impl Desk {
         self
     }
 
+    /// What answers the questions this desk leaves the assistant.
+    pub fn asker(&self) -> Asker {
+        Asker { asks: self.asks.clone(), dir: self.dir.clone(), tz: self.tz.clone(), typing_every: self.typing_every, working_after: self.working_after }
+    }
+
     /// One pass at `now`: the flag, then each update held for this machine,
     /// in order, given to the part that owns it: free text to Gruntas when
     /// this machine is designated (left for the one that is when it is
     /// not), anything on an item to `Host::item`, each at the time it is
     /// taken. One taken is remembered (`TAKEN`) before it is acknowledged,
     /// so a second delivery, after a restart too, is only acknowledged; free
-    /// text is remembered before its run starts, so a restart never runs it
-    /// twice. Then what waits to be said is sent. A registry that can't be
-    /// read loses nothing: the updates wait there, and the next look comes
-    /// later (`wait`).
+    /// text is kept with how far it got (`chat_asks`), so a restart neither
+    /// loses it nor runs it twice. Then what waits to be said is sent. A
+    /// registry that can't be read loses nothing: the updates wait there,
+    /// and the next look comes later (`wait`).
     pub fn pass(&mut self, link: &dyn Link, host: &dyn Host, now: Timestamp) {
         let started = Instant::now();
         let at = |now: Timestamp| now + jiff::SignedDuration::try_from(started.elapsed()).unwrap_or_default();
@@ -540,6 +658,9 @@ impl Desk {
         if self.takes != Takes::Items {
             self.flag(link, host, on);
             self.routes_flag(link, host, routing);
+        }
+        if std::mem::take(&mut self.lost) {
+            let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: None, text: super::chat_asks::LOST.into(), buttons: Vec::new(), item: None, ring: None }, now);
         }
         let updates = match link.updates() {
             Ok(u) => u,
@@ -556,11 +677,24 @@ impl Desk {
         };
         (self.failures, self.said) = (0, None);
         let mut took = false;
+        self.put_off = false;
+        let placing_until = Instant::now() + PLACING_WAIT;
+        // Read before `TAKEN`: a message placed in between is taken there,
+        // or known to wait (`Placing::run`).
+        let being_placed = self.asks.being_placed();
         let mut taken = Taken::load(&self.dir, now);
         for u in updates {
             // The registry names an update by a UUID: one it doesn't is
             // never acted on, acknowledged or kept.
             if !gruntas_client::host_command::session_id_shaped(&u.id) {
+                continue;
+            }
+            // Typed text is Gruntas's desk's alone, to acknowledge too: the
+            // action may still have it, and leave it to another machine.
+            if self.takes == Takes::Items && matches!(u.act(), Ok(chat::ChatAct { act: Act::Ask { .. }, .. })) {
+                continue;
+            }
+            if being_placed.contains(&u.id) {
                 continue;
             }
             if taken.has(&u.id) {
@@ -588,9 +722,9 @@ impl Desk {
                 // nothing: never acted on, and dropped.
                 Err(_) => Handled::Done,
                 Ok(chat) => match &chat.act {
-                    Act::Ask { .. } if self.takes == Takes::Items || !(on || routing) || (!on && (self.waiting.contains(&u.id) || super::chat_route::waits(&self.dir, &u.id, now))) => Handled::Later,
+                    Act::Ask { .. } if !(on || routing) || (!on && (self.waiting.lock().unwrap_or_else(|p| p.into_inner()).contains(&u.id) || super::chat_route::waits(&self.dir, &u.id, now))) => Handled::Later,
                     Act::Ask { text, quoted } => {
-                        took |= self.free_text(link, host, &mut taken, &u.id, &chat, text, quoted.as_deref(), on, now);
+                        took |= self.free_text(link, host, &mut taken, &u.id, &chat, text, quoted.as_deref(), on, placing_until, now);
                         continue;
                     }
                     _ if self.takes == Takes::Gruntas => Handled::Later,
@@ -614,49 +748,140 @@ impl Desk {
         } else if self.takes != Takes::Items && !on {
             let _ = super::chat_route::unpin(&self.dir, now);
         }
+        self.still_placing(host, at(now));
+        // One placed from here on is said by the next pass, at once.
+        self.placed.store(false, Ordering::SeqCst);
         let _ = self.flush(link, now);
+        if self.takes == Takes::All {
+            self.asker().pass(link, host, at(now));
+        }
     }
 
     /// Free text `text` in the update `id`, at `now`: taken at most once,
-    /// handed to the action first, and only what it leaves unplaced the
-    /// assistant's (D5, D16). Whether it was taken.
+    /// and never waited for. How work is going is answered here; the rest is
+    /// handed to the action first, and only what it leaves unplaced is the
+    /// assistant's (D5, D16), left for the `Asker`. The action is waited for
+    /// until `until`, and no less than `PLACING_LEAST`; past that it goes on
+    /// by itself (`Placing`), and a later pass acknowledges the message.
+    /// Whether it was taken.
     #[allow(clippy::too_many_arguments)]
-    fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, id: &str, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, now: Timestamp) -> bool {
-        // At most once: a run a restart cut short is not
-        // started again; the person can ask again.
-        taken.add(&self.dir, id, now);
-        // Rules first (D5): only unplaced text is the
-        // assistant's. Off its machine, one refused says
-        // why here; on it, the assistant's path does.
-        let unplaced = match chat.admit(host.remote(), &host.name(), true) {
-            Err(refusal) if !on => {
-                let said = ChatSend::Message { id: uuid(), label: None, text: refusal.to_string(), buttons: Vec::new(), item: None, ring: None };
-                let _ = super::follow::say(&self.dir, said, now);
-                let _ = link.ack(id);
-                return true;
-            }
-            Err(_) => true,
-            // An error once the action was handed the
-            // text is not unplaced: it may have acted.
-            Ok(()) => super::chat_route::take(&self.dir, text, chat.message, &|r| host.direct(r), now).unwrap_or(false),
+    fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, id: &str, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, until: Instant, now: Timestamp) -> bool {
+        let known = match chat.admit(host.remote(), &host.name(), true) {
+            Err(refusal) => Some((refusal.to_string(), on.then(|| Label { machine: host.name(), project: None, session: None, kind: "Gruntas".into() }))),
+            Ok(()) => self.progress(host, text, quoted, now).map(|t| (t, None)),
         };
-        // Off the assistant's machine, unplaced text stays
-        // with the registry, which hands it to the assistant's
-        // machine (`Link::ack`), and the chat is told once
-        // that it waits (D16).
-        if unplaced && !on {
-            taken.remove(&self.dir, id, now);
-            let _ = super::chat_route::wait(&self.dir, id, now);
-            if self.waiting.insert(id.to_string()) {
-                let _ = super::chat_route::waiting(&self.dir, host.assistant_machine().as_deref(), now);
+        if let Some((words, label)) = known {
+            // Said before it is taken: cut short between the two, it is said
+            // again under the same ids, which the registry shows once, and
+            // nothing acted.
+            let nonce = gruntas_client::e2e::hex(&sha2::Sha256::digest(id.as_bytes())[..16]);
+            for (i, part) in chat::split(&words).into_iter().enumerate() {
+                let _ = super::follow::say(&self.dir, ChatSend::Message { id: message_id(&nonce, i), label: label.clone(), text: part, buttons: Vec::new(), item: None, ring: None }, now);
             }
+            taken.add(&self.dir, id, now);
+            let _ = self.flush(link, now);
+            let _ = link.ack(id);
+            return true;
+        }
+        // Kept, then taken, then acted on: at most once, and not lost if
+        // the daemon ends in between (`chat_asks`). One that can't be kept,
+        // or taken, is not acted on: it stays with the registry, and the
+        // next pass tries again.
+        if std::mem::replace(&mut self.put_off, true) {
             return false;
         }
-        let _ = link.ack(id);
-        if unplaced {
-            self.answer(link, host, now, text, quoted, chat);
+        let Ok(ask) = self.asks.placing(id, chat.message, text, quoted, now) else { return false };
+        if !taken.add(&self.dir, id, now) {
+            self.asks.done(&ask);
+            return false;
+        }
+        let assistant = if on { None } else { host.assistant_machine() };
+        let placing = Placing { dir: self.dir.clone(), asks: self.asks.clone(), waiting: self.waiting.clone(), update: id.into(), ask: ask.clone(), text: text.into(), message: chat.message, on, assistant, placed: self.placed.clone() };
+        let done = match host.action() {
+            Some(action) => {
+                let (hand, handed) = mpsc::channel();
+                let begun = by(move || {
+                    let direct = move |r| {
+                        let _ = hand.send(());
+                        action(r)
+                    };
+                    placing.run(&direct, now)
+                });
+                match begun {
+                    Ok(done) => {
+                        // Done without it, the sender is gone, and this too.
+                        let _ = handed.recv_timeout(HANDED_WAIT);
+                        done(until.max(Instant::now() + PLACING_LEAST))
+                    }
+                    // Nothing has it: left with the registry, as one that
+                    // could not be kept, and tried again by the next pass.
+                    Err(e) => {
+                        eprintln!("gruntas: a chat message waits, as this machine could not start a thread for it: {e}");
+                        taken.remove(&self.dir, id, now);
+                        self.asks.done(&ask);
+                        return false;
+                    }
+                }
+            }
+            None => Some(placing.run(&|r| host.direct(r), now)),
+        };
+        self.put_off = false;
+        match done {
+            Some(true) => drop(link.ack(id)),
+            Some(false) => return false,
+            // Still being placed: its line comes when it is.
+            None => drop(link.send(&ChatSend::Typing)),
         }
         true
+    }
+
+    /// Each message placed for longer than `working_after` said once to be
+    /// still on its way: as a start when its session is held already, which
+    /// is known by the message it was asked in.
+    fn still_placing(&self, host: &dyn Host, now: Timestamp) {
+        let late = self.asks.late(self.working_after);
+        if late.is_empty() {
+            return;
+        }
+        let held = host.sessions_now().unwrap_or_default();
+        for a in late {
+            let what = held.iter().find(|h| begun_by(h, a.message) && h.state != SessionState::Ended).map_or_else(|| format!("Still working on \"{}\"", super::chat_asks::quote(&a.text)), |h| format!("Still starting \"{}\" in {}", lists::clean(&h.title), lists::clean(&h.project)));
+            let text = format!("{what}: it is taking longer than usual. You'll hear here once it is done, or if it can't be");
+            let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: None, text, buttons: Vec::new(), item: None, ring: None }, now);
+        }
+    }
+
+    /// The answer to `text` when it asks how work is going and what the
+    /// daemon knows can say (`chat_progress`), kept as part of the chat for
+    /// the assistant's next answer. "Is it done?" in reply to a message
+    /// (`quoted`) is about what that one says: the assistant's.
+    fn progress(&self, host: &dyn Host, text: &str, quoted: Option<&str>, now: Timestamp) -> Option<String> {
+        let asked = chat_progress::asks(text).filter(|a| quoted.is_none() || !a.general())?;
+        // Those with no session here yet: sent to another machine, which
+        // has not said it holds it. Read first: one done in between is held.
+        let mut placed = self.asks.in_hand();
+        let now_held = host.sessions_now()?;
+        placed.retain(|a| asked.general() && !now_held.iter().any(|h| begun_by(h, a.message)));
+        let placed: Vec<String> = placed.iter().map(|a| super::chat_asks::quote(&a.text)).collect();
+        let all = now_held.into_iter().map(|h| {
+            let line = super::chat_route::asked_at(&self.dir, &h, now);
+            chat_progress::Told::of(h, line)
+        });
+        let (held, elsewhere) = chat_progress::relevant(&asked, all.collect(), now)?;
+        let mut work = host.work(&held);
+        work.resize(held.len(), Work::default());
+        for (h, w) in held.iter().zip(&mut work) {
+            let (changed, pr) = super::chat_route::ended_with(&self.dir, &h.session, now);
+            if changed {
+                w.changed = Some(true);
+            }
+            w.pr = pr.or(w.pr.take());
+        }
+        let said = chat_progress::said(&held, &work, &placed, elsewhere, now);
+        let ctx = Context::open(&self.dir);
+        ctx.record(now, Who::Person, text);
+        ctx.record(now, Who::Gruntas, &said);
+        Some(said)
     }
 
     /// A press or a reply on a route line, at `now`: held to this machine's
@@ -707,6 +932,13 @@ impl Desk {
         if self.last.is_some_and(|t| t.elapsed() < QUIET_AFTER) { TICK } else { IDLE }
     }
 
+    /// Whether a message was placed since the last pass, and its line waits
+    /// to be said: the next pass is due now, whatever `wait` said. True
+    /// once, so a pass that can't run then waits as any other.
+    pub fn take_placed(&self) -> bool {
+        self.placed.swap(false, Ordering::SeqCst)
+    }
+
     /// What waits to be said (`follow::say`), sent in order through `link`.
     fn flush(&self, link: &dyn Link, now: Timestamp) -> Result<(), String> {
         super::follow::flush(&self.dir, &Via(link), now)
@@ -725,79 +957,25 @@ impl Desk {
             let _ = serde_json::to_vec(&on).map(|b| crate::daemon::registry::write_private(&self.dir, FLAG, &b));
         }
     }
+}
 
-    fn answer(&self, link: &dyn Link, host: &dyn Host, now: Timestamp, text: &str, quoted: Option<&str>, chat: &gruntas_client::chat::ChatAct) {
-        let name = host.name();
-        // Kept and sent in order, through a registry that is down too.
-        let say = |text: &str| {
-            let parts = chat::split(text);
-            for part in if parts.is_empty() { vec!["(empty)".to_string()] } else { parts } {
-                let label = Label { machine: name.clone(), project: None, session: None, kind: "Gruntas".into() };
-                let _ = super::follow::say(&self.dir, ChatSend::Message { id: uuid(), label: Some(label), text: part, buttons: Vec::new(), item: None, ring: None }, now);
-            }
-            let _ = self.flush(link, now);
-        };
-        if let Err(refusal) = chat.admit(host.remote(), &name, true) {
-            say(&refusal.to_string());
-            return;
-        }
-        // The cap reached is said at once, with nothing started; counted
-        // only once the run is sure to start (`Host::ask`'s `take`).
-        if let Err(used) = crate::assistant::chat::left(&self.dir, now, &self.tz) {
-            say(&used.to_string());
-            return;
-        }
-        let ctx = Context::open(&self.dir);
-        let request = ctx.request(now, text, quoted);
-        let _ = link.send(&ChatSend::Typing);
-        let take = || crate::assistant::chat::take(&self.dir, now, &self.tz).map_err(|used| used.to_string());
-        let started = Instant::now();
-        let message = chat.message;
-        let reply = std::thread::scope(|s| {
-            let (tx, rx) = mpsc::channel();
-            s.spawn(move || {
-                // A run that panics is a refusal, not the end of the chat's
-                // thread, in a build that unwinds (tests, dev builds). A
-                // release build aborts on a panic (`panic = "abort"`): the
-                // daemon ends, and its supervisor starts it again.
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.ask(&request, message, &take)));
-                let _ = tx.send(r.unwrap_or_else(|_| HostAnswer::refused("host_failed", "Gruntas's run failed")));
-            });
-            let mut working = false;
-            loop {
-                // Wake for "Working on it…" on time, not at the next typing tick.
-                let wait = if working { self.typing_every } else { self.typing_every.min(self.working_after.saturating_sub(started.elapsed()).max(Duration::from_millis(1))) };
-                match rx.recv_timeout(wait) {
-                    Ok(r) => break r,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if !working && started.elapsed() >= self.working_after {
-                            working = true;
-                            say(WORKING);
-                        }
-                        let _ = link.send(&ChatSend::Typing);
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break HostAnswer::refused("host_failed", "Gruntas's run stopped without an answer"),
-                }
-            }
-        });
-        let said = match reply {
-            HostAnswer::Reply(r) => r.text,
-            HostAnswer::Refused { message, .. } => message,
-            _ => "Gruntas gave no answer.".into(),
-        };
-        ctx.record(now, Who::Person, text);
-        ctx.record(now, Who::Gruntas, &said);
-        say(&said);
-    }
+/// Whether `held` was started by the person's chat message `message`.
+fn begun_by(held: &HeldSession, message: i64) -> bool {
+    matches!(&held.origin, Some(Origin::Chat { chat, message: m }) if chat == chat::VIA && *m == message)
 }
 
 /// A `Link` as the outbox sends through it.
-struct Via<'a>(&'a dyn Link);
+pub(crate) struct Via<'a>(pub(crate) &'a dyn Link);
 
 impl super::follow::Chatter for Via<'_> {
     fn send(&self, m: &ChatSend) -> Result<(), Unsent> {
         self.0.send(m)
     }
+}
+
+/// Whether the update `id` was taken here, however long ago.
+pub(crate) fn taken(dir: &Path, id: &str) -> bool {
+    Taken::read(dir).has(id)
 }
 
 /// The updates taken here (`TAKEN`), oldest first, with when.
@@ -808,9 +986,14 @@ struct Taken {
 }
 
 impl Taken {
-    /// As kept, less those older than `TAKEN_KEPT`; none when unreadable.
+    /// As kept; none when unreadable.
+    fn read(dir: &Path) -> Taken {
+        std::fs::read(dir.join(TAKEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// As kept, less those older than `TAKEN_KEPT`.
     fn load(dir: &Path, now: Timestamp) -> Taken {
-        let mut t: Taken = std::fs::read(dir.join(TAKEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut t = Taken::read(dir);
         t.taken.retain(|(_, at)| at.parse::<Timestamp>().is_ok_and(|at| now < at + TAKEN_KEPT));
         t
     }
@@ -831,7 +1014,8 @@ impl Taken {
 
     /// `id` taken at `now`, kept on disk before the registry is told; read
     /// again under `TAKING`, so the daemon's two desks keep each other's.
-    fn add(&mut self, dir: &Path, id: &str, now: Timestamp) {
+    /// Whether it is there now: a write can fail once the file is in place.
+    fn add(&mut self, dir: &Path, id: &str, now: Timestamp) -> bool {
         let _held = TAKING.lock().unwrap_or_else(|p| p.into_inner());
         *self = Taken::load(dir, now);
         self.taken.push((id.to_string(), now.to_string()));
@@ -841,7 +1025,9 @@ impl Taken {
             && let Err(e) = crate::daemon::registry::write_private_synced(dir, TAKEN, &b)
         {
             eprintln!("gruntas: {TAKEN} could not be written: {e}");
+            return Taken::read(dir).has(id);
         }
+        true
     }
 }
 
@@ -942,11 +1128,11 @@ impl Link for Registry {
 /// first refresh: short, so the chat answers within seconds of a start.
 const FIRST: Duration = Duration::from_secs(2);
 
-/// The chat's two threads, beside the assistant's, ending when `stop` is
+/// The chat's three threads, beside the assistant's, ending when `stop` is
 /// set: one desk for the items, one for Gruntas (`Takes`), each one pass,
-/// then the pass's `wait`.
+/// then the pass's `wait`; and what answers the questions Gruntas's desk
+/// left the assistant (`answering`).
 pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    use std::sync::atomic::Ordering;
     let Some(dir) = c.socket.parent().map(PathBuf::from) else { return };
     for (takes, name) in [(Takes::Items, "chat-items"), (Takes::Gruntas, "chat-gruntas")] {
         let Some(link) = link(&c) else { return };
@@ -961,18 +1147,88 @@ pub(crate) fn spawn(c: std::sync::Arc<Config>, stop: std::sync::Arc<std::sync::a
                 std::thread::sleep(Duration::from_millis(50));
             }
             let mut desk = Desk::taking(dir, takes);
+            if takes == Takes::Gruntas {
+                answering(&c, &stop, desk.asker());
+            }
             let mut person = None;
             while !stop.load(Ordering::SeqCst) {
                 if let Some(host) = Live::new(&c, &mut person, takes == Takes::Gruntas) {
                     desk.pass(link.as_ref(), &host, Timestamp::now());
                 }
                 let until = Instant::now() + desk.wait();
-                while Instant::now() < until && !stop.load(Ordering::SeqCst) {
+                while Instant::now() < until && !desk.take_placed() && !stop.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(250));
                 }
             }
         });
     }
+}
+
+/// How often the questions left for the assistant are looked for.
+const ASKED_EVERY: Duration = Duration::from_millis(250);
+
+/// The thread `asker` answers on. One the daemon stops under starts again
+/// from what it kept (`chat_asks`).
+fn answering(c: &Arc<Config>, stop: &Arc<std::sync::atomic::AtomicBool>, asker: Asker) {
+    let Some(link) = link(c) else { return };
+    let (c, stop) = (c.clone(), stop.clone());
+    let _ = std::thread::Builder::new().name("chat-asks".into()).spawn(move || {
+        let mut person = None;
+        while !stop.load(Ordering::SeqCst) {
+            // A registry that can't be read now: the question waits.
+            let mut wait = ASKED_EVERY;
+            if asker.waits() {
+                match Live::new(&c, &mut person, true) {
+                    Some(host) => asker.pass(link.as_ref(), &host, Timestamp::now()),
+                    None => wait = TICK,
+                }
+            }
+            std::thread::sleep(wait);
+        }
+    });
+}
+
+/// How long the chat waits for what it can only read slowly (another
+/// machine's record, a worktree's git) before it answers without it: twice,
+/// inside the 5 seconds a question about work is answered in.
+const FACTS_WAIT: Duration = Duration::from_millis(1500);
+
+/// `f`'s answer, on a thread of its own, if it comes by `until`; past it
+/// `f` goes on, and what it says is dropped. `Err` when no thread could be
+/// started: `f` never runs.
+pub(crate) fn by<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> std::io::Result<impl FnOnce(Instant) -> Option<T>> {
+    by_or(f, drop)
+}
+
+/// `by`, an answer that comes too late handed to `late`: each answer goes
+/// to one of the two.
+pub(crate) fn by_or<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, late: impl FnOnce(T) + Send + 'static) -> std::io::Result<impl FnOnce(Instant) -> Option<T>> {
+    #[cfg(test)]
+    if tests::NO_THREADS.get() > 0 {
+        tests::NO_THREADS.set(tests::NO_THREADS.get() - 1);
+        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+    }
+    let (tx, rx) = mpsc::channel();
+    let gone = Arc::new(Mutex::new(false));
+    let left = gone.clone();
+    std::thread::Builder::new().name("chat-by".into()).spawn(move || {
+        let said = f();
+        let left = left.lock().unwrap_or_else(|p| p.into_inner());
+        if *left {
+            drop(left);
+            late(said);
+        } else {
+            let _ = tx.send(said);
+        }
+    })?;
+    Ok(move |until: Instant| {
+        rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok().or_else(|| {
+            let mut gone = gone.lock().unwrap_or_else(|p| p.into_inner());
+            let just = rx.try_recv().ok();
+            *gone = just.is_none();
+            just
+        })
+    })
 }
 
 /// This daemon as the chat's host: the designation read again from the
@@ -1053,6 +1309,11 @@ impl Host for Live<'_> {
         super::direction::installed().map_or(gruntas_client::direction::Decision::Unplaced, |a| a.direct(request))
     }
 
+    fn action(&self) -> Option<Arc<Action>> {
+        let action = super::direction::installed()?;
+        Some(Arc::new(move |r| action.direct(r)))
+    }
+
     fn assistant_machine(&self) -> Option<String> {
         self.assistant.clone()
     }
@@ -1061,6 +1322,33 @@ impl Host for Live<'_> {
     /// (`direction::held`): none until U11, and no pin is said.
     fn sessions(&self) -> Option<Vec<HeldSession>> {
         super::direction::held().map(|h| h.list())
+    }
+
+    fn sessions_now(&self) -> Option<Vec<HeldSession>> {
+        let held = super::direction::held()?;
+        by(move || held.list()).ok().and_then(|by| by(Instant::now() + FACTS_WAIT)).or_else(|| super::direction::here().map(|h| h.list()))
+    }
+
+    /// This machine's sessions by their worktrees and their boards' Tasks;
+    /// another machine's by the board it published (`Work::seen`).
+    fn work(&self, held: &[HeldSession]) -> Vec<Work> {
+        let until = Instant::now() + FACTS_WAIT;
+        let changed: Vec<_> = held
+            .iter()
+            .map(|h| {
+                let h = h.clone();
+                (!h.worktree.is_empty() && Path::new(&h.worktree).is_dir()).then(|| by(move || super::direction::files_changed(&h)).ok()).flatten()
+            })
+            .collect();
+        let mut tasks = self.c.socket.parent().map(|dir| super::boards::board(dir, &self.device).tasks).unwrap_or_default();
+        if held.iter().any(|h| h.worktree.is_empty())
+            && let Some(Ok(a)) = self.c.announce.as_ref().map(|o| (o.keys)(false))
+            && let Ok(read) = by(move || super::boards::read(&a.api, &a.keys, &a.chain))
+            && let Some(Ok(read)) = read(until)
+        {
+            tasks.extend(read.into_iter().filter_map(|r| r.board.ok()).flat_map(|b| b.tasks));
+        }
+        held.iter().zip(changed).map(|(h, changed)| Work::seen(&h.session, changed.and_then(|by| by(until)).flatten(), &tasks)).collect()
     }
 
     /// A tap or a reply on a decision to `handle` (TC03), a reply to a
@@ -1129,5 +1417,116 @@ impl Ringer for Outboxed<'_> {
 
     fn chat(&self, m: &ChatSend) -> Result<(), Unsent> {
         super::follow::say(self.dir, m.clone(), self.now).map_err(|e| Unsent::Later(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How often `by`, called on this thread, finds no thread to start.
+        pub(crate) static NO_THREADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// OC03: a typed message whose thread can't be started is not taken: it
+    /// stays with the registry, and the next pass places it, once, and
+    /// before the one typed after it.
+    #[test]
+    fn oc03_a_message_with_no_thread_for_it_is_tried_again() {
+        const IDS: [&str; 2] = ["00000000-0000-4000-8000-000000000301", "00000000-0000-4000-8000-000000000302"];
+        #[derive(Default)]
+        struct Chat {
+            acked: Mutex<Vec<String>>,
+            handed: Arc<Mutex<Vec<String>>>,
+        }
+        impl Link for Chat {
+            fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
+                let typed = |(n, text): (usize, &str)| ChatUpdate { id: IDS[n].into(), at: Timestamp::now().to_string(), input: gruntas_client::chat::ChatInput::Text { message: n as i64 + 1, text: text.into() } };
+                let acked = self.acked.lock().unwrap();
+                Ok(["make the hero calmer", "stop it"].into_iter().enumerate().map(typed).filter(|u| !acked.contains(&u.id)).collect())
+            }
+            fn ack(&self, id: &str) -> Result<(), String> {
+                self.acked.lock().unwrap().push(id.into());
+                Ok(())
+            }
+            fn send(&self, _: &ChatSend) -> Result<(), Unsent> {
+                Ok(())
+            }
+            fn flag(&self, _: &AssistantFlag) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        impl Host for Chat {
+            fn designated(&self) -> bool {
+                true
+            }
+            fn name(&self) -> String {
+                "studio".into()
+            }
+            fn account(&self) -> Option<String> {
+                None
+            }
+            fn remote(&self) -> Remote {
+                Remote::Steer
+            }
+            fn ask(&self, _: &str, _: i64, _: &crate::sync::assistant::Take<'_>) -> HostAnswer {
+                HostAnswer::refused("none", "none")
+            }
+            fn action(&self) -> Option<Arc<Action>> {
+                let handed = self.handed.clone();
+                Some(Arc::new(move |r| {
+                    handed.lock().unwrap().push(r.sentence);
+                    gruntas_client::direction::fake::started()
+                }))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("gruntas-oc03-no-thread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let chat = Chat::default();
+        let mut desk = Desk::taking(dir.clone(), Takes::Gruntas);
+        NO_THREADS.set(1);
+        desk.pass(&chat, &chat, Timestamp::now());
+        assert!(chat.acked.lock().unwrap().is_empty() && !taken(&dir, IDS[0]) && desk.asks.being_placed().is_empty(), "left with the registry");
+        assert!(chat.handed.lock().unwrap().is_empty(), "nor is what was typed after it acted on first");
+        desk.pass(&chat, &chat, Timestamp::now());
+        assert_eq!(*chat.acked.lock().unwrap(), IDS);
+        assert_eq!(*chat.handed.lock().unwrap(), ["make the hero calmer", "stop it"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC03: an answer that comes just as it is no longer waited for is
+    /// neither dropped nor given twice.
+    #[test]
+    fn oc03_an_answer_goes_to_the_one_who_waits_or_to_the_chat() {
+        let late = Arc::new(Mutex::new(0));
+        let mut in_time = 0;
+        for i in 0..200_u64 {
+            let l = late.clone();
+            let wait = Duration::from_micros(300 + i * 5);
+            let answer = by_or(move || std::thread::sleep(Duration::from_micros(600)), move |()| *l.lock().unwrap() += 1).unwrap();
+            in_time += usize::from(answer(Instant::now() + wait).is_some());
+        }
+        let until = Instant::now() + Duration::from_secs(20);
+        while in_time + *late.lock().unwrap() < 200 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(in_time + *late.lock().unwrap(), 200);
+    }
+
+    /// OC03: a fact that is slow to read is answered without, inside the 5
+    /// seconds a question about work has; one read in time is said.
+    #[test]
+    fn oc03_a_fact_slow_to_read_does_not_hold_up_the_answer() {
+        assert!(FACTS_WAIT * 2 < Duration::from_secs(5), "the sessions, then their work");
+        let started = Instant::now();
+        let (go, held) = mpsc::channel::<()>();
+        let slow = by(move || held.recv()).unwrap();
+        let quick = by(|| 7).unwrap();
+        assert_eq!(quick(started + FACTS_WAIT), Some(7));
+        assert!(slow(Instant::now() + Duration::from_millis(20)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(go);
     }
 }

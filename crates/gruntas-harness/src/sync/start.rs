@@ -51,7 +51,9 @@
 //! **Found while it begins.** Until its first turn has started, a start is
 //! held under the id it was accepted with: a check its first calls make (U04)
 //! finds it by its worktree (`HeldSession::worktree`), named before that turn
-//! runs; by its harness's id once the engine answers.
+//! runs; by its harness's id once the engine answers. The routing is told
+//! of both ids (`Routing::accepted`, `Routing::began`), so what is typed
+//! while a start begins is that start's.
 //!
 //! **Questions** a started session asks are handed to the question hold
 //! (U09) through [`Events::asked`]: nothing here waits on them, and nothing
@@ -59,6 +61,7 @@
 
 use gruntas_client::direction::failure::{self, Fix, Refusal};
 use gruntas_client::direction::hooks::{End, HeldQuestion, HeldSession, HeldSessions, PolicyAnswer, PolicyAsk, Profile, QuestionHold, Route, StartPolicy, StartedBy, Starter, Turn};
+use gruntas_client::direction::routing::Routing;
 use gruntas_client::direction::{Act, Decision, Entrance, Harness, Origin, Request, SessionRef, SessionState, StoppedAll};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
@@ -256,6 +259,8 @@ struct Inner {
     held: Arc<dyn HeldSessions>,
     engine: Arc<dyn Engine>,
     place: Arc<dyn Place>,
+    /// What keeps the focus, told as a start is held and as it begins.
+    routing: Option<Arc<Routing>>,
     state: Mutex<State>,
 }
 
@@ -315,7 +320,13 @@ pub struct StartPath {
 
 impl StartPath {
     pub fn new(policy: Arc<dyn StartPolicy>, hold: Arc<dyn QuestionHold>, held: Arc<dyn HeldSessions>, engine: Arc<dyn Engine>, place: Arc<dyn Place>) -> StartPath {
-        StartPath { inner: Arc::new(Inner { policy, hold, held, engine, place, state: Mutex::new(State::default()) }) }
+        StartPath::focusing(policy, hold, held, engine, place, None)
+    }
+
+    /// The same, its starts the focus `routing` keeps from when they are
+    /// held.
+    pub fn focusing(policy: Arc<dyn StartPolicy>, hold: Arc<dyn QuestionHold>, held: Arc<dyn HeldSessions>, engine: Arc<dyn Engine>, place: Arc<dyn Place>, routing: Option<Arc<Routing>>) -> StartPath {
+        StartPath { inner: Arc::new(Inner { policy, hold, held, engine, place, routing, state: Mutex::new(State::default()) }) }
     }
 
     /// What its engine is told sessions with.
@@ -454,6 +465,22 @@ impl Inner {
         self.lock().alias.get(session).cloned().unwrap_or_else(|| session.to_string())
     }
 
+    /// The record `session` names here now, read under the lock its start is
+    /// renamed under (`begin`): it may have begun since it was routed to.
+    fn current(&self, st: &State, session: &str) -> Option<HeldSession> {
+        self.held.get(st.alias.get(session).map_or(session, String::as_str))
+    }
+
+    /// `held`, just accepted for `request`: held, and the focus from now on,
+    /// before anything of it runs.
+    fn accept(&self, request: &Request, held: HeldSession) {
+        let session = held.session.clone();
+        self.held.put(held);
+        if let Some(r) = &self.routing {
+            r.accepted(request, &session);
+        }
+    }
+
     /// Whether a start may be sent to another machine: only a local one,
     /// whose origin session, when it names one, this machine holds and may
     /// vouch for (`StartPolicy`, layer 1). The origin is never stripped.
@@ -532,20 +559,24 @@ impl Inner {
         match how {
             Placement::Here if room => {
                 // Held, with its profile, before anything of it runs.
-                self.held.put(held(SessionState::Running));
+                self.accept(request, held(SessionState::Running));
                 match self.begin(&plan) {
                     Ok(held) => Decision::Started(session_ref(&held)),
                     Err(r) => {
+                        let mut st = self.lock();
                         if self.held.get(&plan.held_as).is_some_and(|h| h.state != SessionState::Ended) {
                             self.held.remove(&plan.held_as);
                         }
-                        Decision::Refused(r)
+                        // Said to it while it began, and never read.
+                        let unread = st.inbox.remove(&plan.held_as).is_some_and(|q| !q.is_empty());
+                        let line = if unread { format!("{}. What you sent it meanwhile was not read: send that again too", r.line.trim_end_matches('.')) } else { r.line };
+                        Decision::Refused(Refusal { line, ..r })
                     }
                 }
             }
             // Room taken since the Placer looked: queued here all the same.
             Placement::Here | Placement::Queued => {
-                self.held.put(held(SessionState::Queued));
+                self.accept(request, held(SessionState::Queued));
                 self.lock().queue.push_back(plan.clone());
                 // Room may have freed since the Placer looked.
                 self.drain();
@@ -556,7 +587,7 @@ impl Inner {
             }
             _ => {
                 let waiting = held(SessionState::Cloning);
-                self.held.put(waiting.clone());
+                self.accept(request, waiting.clone());
                 let me = Arc::clone(self);
                 std::thread::spawn(move || me.begin_waiting(plan));
                 Decision::Started(session_ref(&waiting))
@@ -608,8 +639,19 @@ impl Inner {
         };
         // Held under its harness's id from now on; anything said to it while
         // it waited stays unread until this first turn ends.
-        if begun.session != plan.held_as {
-            self.held.remove(&plan.held_as);
+        // Never without a record, nor the focus without one: held under the
+        // new before the old goes.
+        let renamed = begun.session != plan.held_as;
+        let put = |held: HeldSession| {
+            self.held.put(held);
+            if renamed {
+                self.held.remove(&plan.held_as);
+            }
+        };
+        if renamed {
+            if let Some(r) = &self.routing {
+                r.began(&plan.held_as, &begun.session);
+            }
             st.alias.insert(plan.held_as.clone(), begun.session.clone());
             if let Some(q) = st.inbox.remove(&plan.held_as) {
                 st.inbox.insert(begun.session.clone(), q);
@@ -621,7 +663,7 @@ impl Inner {
         if stopped {
             st.inbox.remove(&begun.session);
             st.early.remove(&begun.session);
-            self.held.put(held.clone());
+            put(held.clone());
             drop(st);
             if let Err(r) = self.engine.stop(&held) {
                 eprintln!("gruntas: the session {:?}, stopped as it began, could not be stopped: {}", held.title, r.line);
@@ -630,7 +672,7 @@ impl Inner {
         }
         let chat_turn = st.inbox.get(&begun.session).is_some_and(|q| q.iter().any(|m| m.chat));
         let held = HeldSession { chat_turn, ..held };
-        self.held.put(held.clone());
+        put(held.clone());
         let early = st.early.remove(&begun.session);
         drop(st);
         if let Some(how) = early {
@@ -702,7 +744,7 @@ impl Inner {
     /// The session a route names, held here; or the decision when another
     /// machine holds it, or none does.
     fn held_here(&self, request: &Request, session: &str, route: &Route) -> Result<HeldSession, Box<Decision>> {
-        if let Some(h) = self.held.get(&self.resolve(session)) {
+        if let Some(h) = self.current(&self.lock(), session) {
             return Ok(h);
         }
         // Another machine's: never on the word of an origin this machine
@@ -757,7 +799,11 @@ impl Inner {
         let any_chat = |q: &VecDeque<Message>| q.iter().any(|m| m.chat);
         let mut st = self.lock();
         // Re-read under the lock: the record's one writer is here.
-        let mut held = self.held.get(&held.session).unwrap_or(held);
+        // Gone since: a start that did not begin, which no turn reads.
+        let Some(mut held) = self.current(&st, &held.session) else { return Decision::Refused(no_session()) };
+        if held.state == SessionState::Ended {
+            return Decision::Refused(no_session());
+        }
         if held.state != SessionState::Idle {
             // Marked before the harness has it, so no call its turn makes
             // finds the mark unset (`HeldSession::chat_turn`).
@@ -870,7 +916,7 @@ impl Inner {
     /// passed over as the record read ended, is then taken up.
     fn end(self: &Arc<Self>, held: HeldSession) -> Result<HeldSession, Refusal> {
         let mut st = self.lock();
-        let held = self.held.get(&held.session).unwrap_or(held);
+        let held = self.current(&st, &held.session).unwrap_or(held);
         let waiting = matches!(held.state, SessionState::Queued | SessionState::Cloning) || st.beginning.contains(&held.session);
         let queued = st.queue.iter().position(|p| p.held_as == held.session).and_then(|i| st.queue.remove(i));
         let unread = st.inbox.remove(&held.session);
@@ -914,6 +960,7 @@ impl Inner {
             return Decision::Refused(r);
         }
         let mut st = self.lock();
+        let held = self.current(&st, &held.session).unwrap_or(held);
         let q = st.inbox.entry(held.session.clone()).or_default();
         let taken = q.iter().position(|m| m.id == message).and_then(|i| q.remove(i));
         // Idle behind a turn that failed, with no chat-held message left to
@@ -1103,6 +1150,8 @@ pub mod fakes {
         pub cannot: Option<Refusal>,
         /// The person's own sessions running here.
         pub others: u32,
+        /// Every begin fails, once past `gate`.
+        pub fail_begin: AtomicBool,
         /// Every turn it is handed fails to start.
         pub fail_deliver: AtomicBool,
         /// The daemon is going: every turn it is handed is refused for it.
@@ -1119,7 +1168,7 @@ pub mod fakes {
 
     impl FakeEngine {
         pub fn new(room: usize) -> FakeEngine {
-            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_deliver: AtomicBool::new(false), going: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false), turn_ends_in_stop: Mutex::new(None) }
+            FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_begin: AtomicBool::new(false), fail_deliver: AtomicBool::new(false), going: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false), turn_ends_in_stop: Mutex::new(None) }
         }
     }
 
@@ -1148,6 +1197,9 @@ pub mod fakes {
             let (worktree, branch) = (format!("/home/someone/.gruntas/worktrees/{}/{hex}", plan.project), format!("gruntas/{hex}"));
             if let Some(g) = self.gate.as_ref().filter(|g| g.at == GateAt::BeforeReady) {
                 g.wait();
+            }
+            if self.fail_begin.load(Ordering::SeqCst) {
+                return Err(Refusal { code: "not_started".into(), line: "The turn did not start".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
             }
             if !events.ready(&plan.held_as, &worktree, &branch) {
                 return Err(stopped_before());
@@ -1926,6 +1978,47 @@ mod tests {
         let h = w.held.get(SESSION).unwrap();
         assert_eq!((h.state, h.chat_turn), (SessionState::Failed, true));
         assert_eq!(w.path.unread(SESSION), [queued.message.unwrap()]);
+    }
+
+    /// OC03: a stop or a message that read a start's record just before it
+    /// was renamed (it began meanwhile) still reaches the session it became.
+    #[test]
+    fn oc03_a_stop_that_crosses_a_start_beginning_stops_what_it_became() {
+        let w = here(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 1);
+        let Decision::Started(s) = w.path.start(&Request::new("fix it in gruntas", Entrance::Chat), &start_in("gruntas", "Fix it")) else { panic!("started") };
+        let held_as = w.engine.begun.lock().unwrap()[0].held_as.clone();
+        assert_ne!(held_as, s.session);
+        let stale = HeldSession { session: held_as.clone(), ..w.held.get(&s.session).unwrap() };
+        assert_eq!(w.path.inner.end(stale).unwrap().session, s.session);
+        assert_eq!(*w.engine.stopped.lock().unwrap(), std::slice::from_ref(&s.session));
+        assert!(w.held.get(&held_as).is_none() && w.held.get(&s.session).unwrap().state == SessionState::Ended);
+    }
+
+    /// OC03: a start that fails with a message sent to it meanwhile says
+    /// that message was not read; one sent once it is gone is refused.
+    #[test]
+    fn oc03_a_failed_start_says_what_was_sent_to_it_was_not_read() {
+        let gate = fakes::Gate::new(fakes::GateAt::BeforeReady);
+        let g = gate.clone();
+        let w = world_with(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 1, Placement::Here, |e| {
+            e.gate = Some(g);
+            e.fail_begin.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let to = |s: &str| w.path.start(&Request::new("also add a footer", Entrance::Chat), &Route::Continue { session: s.into(), act: Act::Message });
+        std::thread::scope(|s| {
+            let start = s.spawn(|| w.path.start(&Request::new("fix it in gruntas", Entrance::Chat), &start_in("gruntas", "Fix it")));
+            while !gate.reached.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let held_as = w.held.list()[0].session.clone();
+            let sent = to(&held_as);
+            gate.open();
+            assert!(matches!(sent, Decision::Sent(_)), "{sent:?}");
+            let Decision::Refused(r) = start.join().unwrap() else { panic!("it did not start") };
+            assert!(r.line.starts_with("The turn did not start") && r.line.contains("send that again"), "{r:?}");
+            assert!(matches!(to(&held_as), Decision::Refused(r) if r.code == "no_session"));
+            assert!(w.path.unread(&held_as).is_empty());
+        });
     }
 
     /// OC02: a message whose turn never started leaves the session idle as

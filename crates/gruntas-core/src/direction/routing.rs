@@ -7,8 +7,8 @@
 //! **The order**, for each request:
 //!
 //! 0. An `intent` binds (`Request::intent`): `stopAll` stops all; `stop`
-//!    stops the session its words name, or the focus when they name none
-//!    ("", "it"); `message` sends to the session `to` names; `new` is
+//!    stops the session its words name, or when they name none ("", "it")
+//!    the one it replies to, else the focus; `message` sends to the session `to` names; `new` is
 //!    always new work (rules 3, 5 and 7 pick its project; never the focus,
 //!    never rule 6).
 //! 1. A **reply** to a session still held goes to it. A reply to one no
@@ -68,24 +68,52 @@
 //! one]` a `session` pick-one, `[Wrong place]` `Where?` without the
 //! project that held it (unless it is the only one).
 //!
+//! **Requests at once.** A start can take minutes to begin, and what is
+//! typed meanwhile overtakes it. A request's focus is the latest one made by
+//! a request before it, in the order they came in (`Router::arrived`), never
+//! the last to end:
+//!
+//! - A start is the focus from when it is held, under the id it is held as
+//!   ([`Routing::accepted`]), and under its harness's id once it has one
+//!   ([`Routing::began`]).
+//! - Before that (being routed, or sent to another machine) it has no
+//!   record to name. A request that relies on the focus, or whose words name
+//!   that start, waits for it, [`HOLD`] at most, then asks which is meant.
+//! - New work that ends with no session (refused, not answered in time, or
+//!   asked about) leaves no focus to what comes after it: that asks, and
+//!   never acts on the work before it. It may still start elsewhere.
+//!
 //! **Naming (D7).** A session is named by whole words: every content word
 //! (`words::content_words`, stop words and session words gone) must be a
 //! word of its title, its project's name, or its harness's name. An id
 //! names it too, never shown. A stopped session (`Ended`) is never named.
 
-use super::hooks::{Candidate, HeldSession, HeldSessions, Named, Namer, Route, Routed, Router};
+use super::hooks::{
+    Candidate, HeldSession, HeldSessions, Named, Namer, Profile, Route, Routed, Router, StartedBy,
+};
 use super::words::{self, content_words, in_word, is_session_word};
 use super::{
     Act, AskKind, Asked, Choice, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo,
-    Request, SessionState, Undo, choice,
+    Request, SessionRef, SessionState, Undo, choice,
 };
 use crate::host_command::session_id_shaped;
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// How long the focus lasts (D5, rule 4): 15 minutes.
 pub const FOCUS_MS: i64 = 15 * 60 * 1000;
+
+/// How long a request waits for the start it means, while that one has no
+/// record yet: past what a start sent to another machine is waited for
+/// there, and inside what a terminal waits for its answer.
+pub const HOLD: Duration = Duration::from_secs(75);
+
+/// How long a start sent to another machine is named from that machine's
+/// answer, until its announcement names it: a few announcements.
+const AWAY_MS: i64 = 60 * 1000;
 
 /// Rule 2's verbs.
 pub const VERBS: [&str; 5] = ["stop", "message", "tell", "ask", "continue"];
@@ -162,8 +190,74 @@ pub struct Routing {
     held: Arc<dyn HeldSessions>,
     projects: Box<dyn Fn() -> Vec<Project> + Send + Sync>,
     now: Clock,
-    /// The focus, per entrance and origin: a session and when.
-    focus: Mutex<HashMap<String, (String, i64)>>,
+    moves: Mutex<Moves>,
+    /// Told as `Moves::changes` is.
+    moved: Condvar,
+    hold: Duration,
+}
+
+/// What this machine's own requests did and are doing.
+#[derive(Default)]
+struct Moves {
+    /// The focuses, per entrance and origin, by the places of the requests
+    /// that made them: a request reads the latest before its own.
+    focus: HashMap<String, BTreeMap<u64, Focus>>,
+    /// The last place given (`Request::turn`).
+    last: u64,
+    /// The requests that came in and have not settled, by their places: not
+    /// routed yet, or a start with no record yet.
+    open: BTreeMap<u64, Open>,
+    /// The id a start was held as, to its harness's.
+    began: HashMap<String, String>,
+    /// Starts another machine answered, until it announces them.
+    away: Vec<HeldSession>,
+    /// Counts every change here, for a request that waits for one.
+    changes: u64,
+}
+
+/// A focus: the session, or none after new work that ended with none; and
+/// when.
+struct Focus {
+    session: Option<String>,
+    at: i64,
+}
+
+#[derive(Clone)]
+struct Open {
+    /// Its entrance and origin (`focus_key`).
+    key: String,
+    /// The start it was routed to, as far as it can be named: its title,
+    /// project and harness.
+    start: Option<HeldSession>,
+    /// It waits for one before it: it is no start.
+    waits: bool,
+}
+
+impl Moves {
+    /// `session` the focus of `req`'s entrance and origin at `now`, for what
+    /// came in after it; `None` leaves that no focus.
+    fn claim(&mut self, req: &Request, session: Option<&str>, now: i64) {
+        let turn = req.turn.unwrap_or_else(|| {
+            self.last += 1;
+            self.last
+        });
+        // From the oldest only: none is read again for a later one gone.
+        self.focus.retain(|_, all| {
+            while let Some(f) = all.first_entry()
+                && now - f.get().at > FOCUS_MS
+            {
+                f.remove();
+            }
+            !all.is_empty()
+        });
+        let session = session.map(str::to_string);
+        let all = self.focus.entry(focus_key(req)).or_default();
+        all.insert(turn, Focus { session, at: now });
+    }
+
+    fn close(&mut self, req: &Request) -> Option<Open> {
+        self.open.remove(&req.turn?)
+    }
 }
 
 impl Routing {
@@ -184,7 +278,9 @@ impl Routing {
             held,
             projects: Box::new(projects),
             now: Box::new(now),
-            focus: Mutex::new(HashMap::new()),
+            moves: Mutex::default(),
+            moved: Condvar::new(),
+            hold: HOLD,
         }
     }
 
@@ -194,39 +290,174 @@ impl Routing {
         self
     }
 
-    fn place(&self, req: &Request) -> Routed {
-        let all = self.held.list();
-        let excluded = req.not.as_ref().map(|n| n.session.as_str());
+    /// The same, a request waiting `hold` at most for a start (`HOLD`).
+    pub fn with_hold(mut self, hold: Duration) -> Routing {
+        self.hold = hold;
+        self
+    }
+
+    /// The start `request` asked for is held on this machine as `session`:
+    /// the focus from now on, before it begins.
+    pub fn accepted(&self, request: &Request, session: &str) {
+        if request.remote {
+            return;
+        }
+        self.change(|m, now| {
+            m.close(request);
+            m.claim(request, Some(session), now);
+        });
+    }
+
+    /// The start held as `held_as` is its harness's `session` from now on,
+    /// and so is a focus on it. Said before its record is renamed.
+    pub fn began(&self, held_as: &str, session: &str) {
+        self.change(|m, _| {
+            for f in m.focus.values_mut().flat_map(BTreeMap::values_mut) {
+                if f.session.as_deref() == Some(held_as) {
+                    f.session = Some(session.to_string());
+                }
+            }
+            m.began.insert(held_as.to_string(), session.to_string());
+        });
+    }
+
+    fn moves(&self) -> MutexGuard<'_, Moves> {
+        self.moves.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `f` done at the time it is, and those that wait for a change told.
+    fn change<T>(&self, f: impl FnOnce(&mut Moves, i64) -> T) -> T {
+        let now = (self.now)();
+        let mut m = self.moves();
+        let done = f(&mut m, now);
+        m.changes += 1;
+        drop(m);
+        self.moved.notify_all();
+        done
+    }
+
+    /// The id `session` is held under, if its start has begun since.
+    fn called(&self, session: &str) -> String {
+        let m = self.moves();
+        m.began
+            .get(session)
+            .map_or(session, String::as_str)
+            .to_string()
+    }
+
+    /// Whether `a` and `b` are one session, by either id of a start that has
+    /// begun since, whichever its record has now.
+    fn same(&self, a: &str, b: &str) -> bool {
+        a.eq_ignore_ascii_case(b) || self.called(a).eq_ignore_ascii_case(&self.called(b))
+    }
+
+    /// Every machine's sessions, with the starts sent to another that it
+    /// does not announce yet, and a start being renamed once.
+    fn sessions(&self) -> Vec<HeldSession> {
+        let mut all = self.held.list();
+        let now = (self.now)();
+        let mut m = self.moves();
+        m.away.retain(|a| {
+            now - a.started_ms <= AWAY_MS && !all.iter().any(|h| h.session == a.session)
+        });
+        all.extend(m.away.iter().cloned());
+        let renamed: Vec<String> = all
+            .iter()
+            .filter(|h| {
+                m.began
+                    .get(&h.session)
+                    .is_some_and(|to| all.iter().any(|x| x.session == *to))
+            })
+            .map(|h| h.session.clone())
+            .collect();
+        all.retain(|h| !renamed.contains(&h.session));
+        all
+    }
+
+    /// What `req` relies on of the requests before it, read before the
+    /// sessions are: one that settles in between is looked at again.
+    fn before(&self, req: &Request) -> Before {
+        let m = self.moves();
+        let mut b = Before {
+            changes: m.changes,
+            ..Before::default()
+        };
+        if req.remote {
+            return b;
+        }
+        let (key, turn) = (focus_key(req), req.turn.unwrap_or(u64::MAX));
+        let focus = m.focus.get(&key).and_then(|f| f.range(..turn).next_back());
+        let since = focus.map_or(0, |(at, _)| *at);
+        let now = (self.now)();
+        b.focus = focus
+            .filter(|(_, f)| now - f.at <= FOCUS_MS)
+            .and_then(|(_, f)| f.session.clone());
+        for (at, o) in m.open.range(..turn) {
+            let mine = o.key == key;
+            b.unsettled |= mine && *at > since;
+            b.unrouted |= mine && o.start.is_none() && !o.waits;
+            b.starts.extend(o.start.clone());
+        }
+        b
+    }
+
+    /// `req` placed, and whether it relied on a request before it that has
+    /// not settled: then the answer is only what is left to say once it has
+    /// waited long enough. With what it counted `Moves::changes` as.
+    fn place(&self, req: &Request) -> (Routed, bool, u64) {
+        let before = self.before(req);
+        let changes = before.changes;
+        let relies = Cell::new(false);
+        let routed = self.placed(req, before, &relies);
+        (routed, relies.get(), changes)
+    }
+
+    fn placed(&self, req: &Request, before: Before, relies: &Cell<bool>) -> Routed {
+        let all = self.sessions();
+        let excluded = |h: &HeldSession| {
+            let not = req.not.as_ref();
+            not.is_some_and(|n| self.same(&h.session, &n.session))
+        };
         let mut pool: Vec<HeldSession> = all
             .iter()
-            .filter(|h| h.state != SessionState::Ended && Some(h.session.as_str()) != excluded)
+            .filter(|h| h.state != SessionState::Ended && !excluded(h))
             .cloned()
             .collect();
         pool.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
         let wrong = match &req.not {
             Some(Not {
-                session,
-                undo: Undo::Start,
-            }) => all
-                .iter()
-                .find(|h| &h.session == session)
-                .map(|h| h.project.clone()),
+                undo: Undo::Start, ..
+            }) => all.iter().find(|h| excluded(h)).map(|h| h.project.clone()),
             _ => None,
         };
         // A reply to a session no longer held (stopped, gone): it names
         // no work, and the focus is not what it meant.
-        let stale = matches!(&req.reply_to, Some(ReplyTo::Session { session })
-            if !pool.iter().any(|h| &h.session == session));
+        let (reply, stale) = match &req.reply_to {
+            Some(ReplyTo::Session { session }) => {
+                let held = pool.iter().find(|h| self.same(&h.session, session));
+                (held.map(|h| h.session.clone()), held.is_none())
+            }
+            _ => (None, false),
+        };
         let cx = Cx {
             pool,
             wrong,
             projects: self.projects(&all),
             stale,
+            before,
+            relies,
         };
 
         match &req.intent {
             Some(Intent::StopAll) => return Routed::Route(Route::StopAll),
             Some(Intent::Stop) => {
+                // [Stop] on a session's own line: that one, whatever the
+                // focus is.
+                if let Some(r) = reply
+                    && matches!(self.matching(&req.sentence, &cx.pool), Match::Pronoun)
+                {
+                    return continued(&r, Act::Stop);
+                }
                 return self
                     .by_words(req, &cx, &req.sentence, Act::Stop)
                     .unwrap_or_else(|| self.ask(req, cx.pool.clone(), Act::Stop));
@@ -265,10 +496,8 @@ impl Routing {
         // Rule 1: a reply. To work no longer held (stopped, gone), the
         // rules go on without it (`Cx::stale`): no focus, and new work asks
         // Where?.
-        if let Some(ReplyTo::Session { session }) = &req.reply_to
-            && let Some(h) = cx.pool.iter().find(|h| &h.session == session)
-        {
-            return continued(&h.session, Act::Message);
+        if let Some(r) = reply {
+            return continued(&r, Act::Message);
         }
 
         // Rule 2: a verb with a session's title words.
@@ -338,7 +567,8 @@ impl Routing {
             return self.where_(cx, cx.projects.clone(), cx.wrong.as_deref());
         }
         let named = named_projects(&req.sentence, &cx.projects);
-        let focus = if routed { self.focused(req, cx) } else { None };
+        // Read only where it is relied on: it may have to be waited for.
+        let focus = || if routed { self.focused(req, cx) } else { None };
         // A reply to stopped work: a project it names (rule 3) still
         // counts, but never the focus's (`focused`) nor rule 5's guess;
         // without a named project, Where? (rule 7).
@@ -352,7 +582,7 @@ impl Routing {
                 .project
                 .clone()
                 .or_else(|| named.first().map(|n| n.0.clone()))
-                .or_else(|| focus.as_ref().map(|f| f.project.clone()))
+                .or_else(|| focus().map(|f| f.project))
                 .or(folder);
             return self.where_(cx, cx.projects.clone(), inferred.as_deref());
         }
@@ -369,7 +599,7 @@ impl Routing {
             [] => {}
         }
         // Rule 4.
-        if let Some(f) = focus {
+        if let Some(f) = focus() {
             return continued(&f.session, Act::Message);
         }
         // Rule 5.
@@ -455,6 +685,9 @@ impl Routing {
     /// The session `phrase` names, as rule 2 and the intents read it:
     /// `None` when its words fit no session.
     fn by_words(&self, req: &Request, cx: &Cx, phrase: &str, act: Act) -> Option<Routed> {
+        if req.answer(AskKind::Session).is_none() {
+            cx.names(phrase);
+        }
         Some(match self.matching(phrase, &cx.pool) {
             Match::Some(m) => self.pick(req, m, act),
             // A `session` answer beats a focus set since it was asked.
@@ -484,6 +717,7 @@ impl Routing {
         if req.answer(AskKind::Session).is_some() || req.not.is_some() {
             return Some(self.ask(req, cx.pool.clone(), act));
         }
+        cx.names(rest);
         let focus = self.focused(req, cx).filter(|f| {
             let mut named = req
                 .project
@@ -601,7 +835,7 @@ impl Routing {
         if session_id_shaped(t) {
             let m: Vec<HeldSession> = pool
                 .iter()
-                .filter(|h| h.session.eq_ignore_ascii_case(t))
+                .filter(|h| self.same(&h.session, t))
                 .cloned()
                 .collect();
             return if m.is_empty() {
@@ -646,24 +880,15 @@ impl Routing {
         if req.remote || cx.stale {
             return None;
         }
-        let (session, at) = self.focus.lock().unwrap().get(&focus_key(req)).cloned()?;
-        if (self.now)() - at > FOCUS_MS {
+        if cx.before.unsettled {
+            cx.relies.set(true);
             return None;
         }
+        let session = cx.before.focus.as_deref()?;
         cx.pool
             .iter()
-            .find(|h| h.session == session && h.state != SessionState::Failed)
+            .find(|h| self.same(&h.session, session) && h.state != SessionState::Failed)
             .cloned()
-    }
-
-    fn set_focus(&self, req: &Request, session: &str) {
-        if req.remote {
-            return;
-        }
-        let now = (self.now)();
-        let mut focus = self.focus.lock().unwrap();
-        focus.retain(|_, (_, at)| now - *at <= FOCUS_MS);
-        focus.insert(focus_key(req), (session.to_string(), now));
     }
 
     /// The person's projects: the ones given, and every held session's.
@@ -690,7 +915,21 @@ impl Routing {
     }
 }
 
-struct Cx {
+/// What a request finds of those before it (`Routing::before`).
+#[derive(Default)]
+struct Before {
+    changes: u64,
+    /// The focus, while it lasts.
+    focus: Option<String>,
+    /// One since the focus was made has not settled, and may be the focus.
+    unsettled: bool,
+    /// One is not routed yet, and may be a start.
+    unrouted: bool,
+    /// The starts with no record yet, from any entrance.
+    starts: Vec<HeldSession>,
+}
+
+struct Cx<'a> {
     /// The sessions routing may name: held, not stopped, not excluded,
     /// latest first.
     pool: Vec<HeldSession>,
@@ -699,6 +938,27 @@ struct Cx {
     projects: Vec<String>,
     /// The request replies to a session no longer held.
     stale: bool,
+    before: Before,
+    /// Set as the request relies on one before it that has not settled.
+    relies: &'a Cell<bool>,
+}
+
+impl Cx<'_> {
+    /// `phrase` is about to name a session by its words: relied on when it
+    /// fits a start that has no record yet, or may.
+    fn names(&self, phrase: &str) {
+        let want = content_words(phrase);
+        if want.is_empty() || session_id_shaped(phrase.trim()) {
+            return;
+        }
+        let fits = |h: &HeldSession| {
+            let v = vocabulary(h);
+            want.iter().all(|w| v.contains(w))
+        };
+        if self.before.unrouted || self.before.starts.iter().any(fits) {
+            self.relies.set(true);
+        }
+    }
 }
 
 enum Match {
@@ -713,20 +973,130 @@ enum Match {
 }
 
 impl Router for Routing {
+    fn arrived(&self, request: &Request) -> Option<u64> {
+        let key = focus_key(request);
+        Some(self.change(|m, _| {
+            m.last += 1;
+            m.open.insert(
+                m.last,
+                Open {
+                    key,
+                    start: None,
+                    waits: false,
+                },
+            );
+            m.last
+        }))
+    }
+
     fn route(&self, request: &Request) -> Routed {
-        let routed = self.place(request);
-        if let Routed::Route(Route::Continue { session, .. }) = &routed {
-            self.set_focus(request, session);
+        let until = Instant::now() + self.hold;
+        let routed = loop {
+            let (routed, relies, changes) = self.place(request);
+            let left = until.saturating_duration_since(Instant::now());
+            if !relies || left.is_zero() {
+                break routed;
+            }
+            // One after it that names its session does not wait for it.
+            let mut m = self.moves();
+            let me = request.turn.and_then(|t| m.open.get_mut(&t));
+            if me.is_some_and(|o| !std::mem::replace(&mut o.waits, true)) {
+                m.changes += 1;
+                self.moved.notify_all();
+                continue;
+            }
+            let _ = self
+                .moved
+                .wait_timeout_while(m, left, |m| m.changes == changes);
+        };
+        if request.remote {
+            return routed;
         }
+        self.change(|m, now| match &routed {
+            Routed::Route(Route::Start {
+                project,
+                title,
+                harness,
+            }) => {
+                if let Some(o) = request.turn.and_then(|t| m.open.get_mut(&t)) {
+                    o.start = Some(stand_in(
+                        title,
+                        project,
+                        harness.unwrap_or(Harness::Unknown),
+                        now,
+                    ));
+                }
+            }
+            Routed::Route(Route::Continue { session, .. }) => {
+                m.close(request);
+                m.claim(request, Some(session), now);
+            }
+            // New work, asked about: where, or whether it is new. Or what
+            // was undone, asked again: not about the session ruled out.
+            Routed::Ask(a) if a.kind != AskKind::Session || request.not.is_some() => {
+                m.close(request);
+                m.claim(request, None, now);
+            }
+            _ => drop(m.close(request)),
+        });
         routed
     }
 
     fn acted(&self, request: &Request, decision: &Decision) {
-        if let Decision::Started(s) | Decision::Sent(s) = decision
-            && matches!(s.act, Act::Message | Act::Stop)
-        {
-            self.set_focus(request, &s.session);
+        if request.remote {
+            return;
         }
+        self.change(|m, now| {
+            // A start still open was never held here (`accepted`).
+            let start = m.close(request).is_some_and(|o| o.start.is_some());
+            match decision {
+                Decision::Started(s) | Decision::Sent(s)
+                    if matches!(s.act, Act::Message | Act::Stop) =>
+                {
+                    if s.state == SessionState::Ended {
+                        m.away.retain(|a| a.session != s.session);
+                    } else if start {
+                        m.away.push(away(s, now));
+                    }
+                    m.claim(request, Some(&s.session), now);
+                }
+                // No session, whatever it says: refused, no answer in
+                // time (it may still start there), or a question.
+                _ if start => m.claim(request, None, now),
+                _ => {}
+            }
+        });
+    }
+}
+
+/// The start another machine answered as `s`, as it will announce it.
+fn away(s: &SessionRef, now: i64) -> HeldSession {
+    HeldSession {
+        session: s.session.clone(),
+        machine: s.machine.clone().unwrap_or_default(),
+        state: s.state,
+        ..stand_in(&s.title, &s.project, s.harness, now)
+    }
+}
+
+/// A start with no record here, by what is known of it.
+fn stand_in(title: &str, project: &str, harness: Harness, now: i64) -> HeldSession {
+    HeldSession {
+        session: String::new(),
+        title: title.to_string(),
+        project: project.to_string(),
+        machine: String::new(),
+        worktree: String::new(),
+        branch: String::new(),
+        entrance: Entrance::Unknown,
+        origin: None,
+        harness,
+        profile: Profile::Unknown,
+        rollover: false,
+        started_by: StartedBy::Unknown,
+        started_ms: now,
+        state: SessionState::Unknown,
+        chat_turn: false,
     }
 }
 

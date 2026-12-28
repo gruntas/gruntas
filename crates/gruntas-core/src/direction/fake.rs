@@ -181,6 +181,10 @@ impl FakeRouter {
 }
 
 impl Router for FakeRouter {
+    fn arrived(&self, _: &Request) -> Option<u64> {
+        None
+    }
+
     fn route(&self, request: &Request) -> Routed {
         self.asked.lock().unwrap().push(request.clone());
         self.routed.clone()
