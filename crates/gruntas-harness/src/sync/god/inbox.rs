@@ -198,6 +198,12 @@ fn write(daemon: &Path, session: &str, s: &Steer) -> std::io::Result<()> {
     crate::daemon::registry::write_private(&dir, &format!("{session}.jsonl"), out.as_bytes())
 }
 
+/// Whether `session`'s reader refused the steer `id`: it reads no other by
+/// that id.
+pub fn refused(daemon: &Path, session: &str, id: &str) -> bool {
+    acked(&acks_path(daemon, session), id).is_some_and(|a| a.outcome == Outcome::Refused)
+}
+
 /// The ack of the steer `id` in the acks file `file`, once the mod wrote it.
 fn acked(file: &Path, id: &str) -> Option<Ack> {
     let text = std::fs::read_to_string(file).ok()?;

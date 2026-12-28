@@ -36,6 +36,7 @@
 //! travel as transport artifacts like a handoff's; the target never
 //! spends a job's, so a fallback machine can read the same one.
 
+use crate::worktree::frozen::Frozen;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -172,19 +173,15 @@ pub fn last_instance(events: &[Value]) -> Option<String> {
 }
 
 /// The untracked files under `top` (`--exclude-standard`, links left out)
-/// changed at or after `since_ms`, read whole, those in a fenced directory
-/// left out when `fence`; `over(rel)` is the error when they come to more
-/// than `limit` bytes together, found from the sizes before any file past
-/// the limit is read.
-fn collect_untracked(top: &Path, since_ms: i64, limit: u64, fence: bool, over: impl Fn(&str) -> String) -> Result<Vec<Untracked>, String> {
+/// changed at or after `since_ms`, read whole; `over(rel)` is the error when
+/// they come to more than `limit` bytes together, found from the sizes
+/// before any file past the limit is read.
+fn collect_untracked(top: &Path, since_ms: i64, limit: u64, over: impl Fn(&str) -> String) -> Result<Vec<Untracked>, String> {
     let listed = git_out(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     let mut untracked = Vec::new();
     let mut total = 0u64;
     for rel in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let rel = String::from_utf8(rel.to_vec()).map_err(|_| "an untracked file's name is not UTF-8, so it cannot move".to_string())?;
-        if fence && crate::permissions::scope::fenced_dir(Path::new(&rel)).is_some() {
-            continue;
-        }
         let path = top.join(&rel);
         let Ok(meta) = path.symlink_metadata() else { continue };
         // Links are left: what they point at is this machine's.
@@ -244,7 +241,7 @@ pub fn pack(cwd: &Path, session: &str, since_ms: i64, transcript: Option<(&str, 
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let diff = git_out(&top, &["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "HEAD", "--"])?;
-    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, false, |rel| format!("the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
+    let untracked = collect_untracked(&top, since_ms, MAX_UNTRACKED, |rel| format!("the untracked files the session changed come to more than {} MB. Commit or ignore what should not move (it was {rel} that went over)", MAX_UNTRACKED >> 20))?;
     let transcript = match transcript {
         Some((backend, id, path)) if crate::handoff::valid_session_id(id) && path.file_name().and_then(|n| n.to_str()) == Some(&format!("{id}.jsonl")) && path.symlink_metadata().is_ok_and(|m| m.is_file()) => {
             Some(Transcript { backend: backend.to_string(), vendor_session_id: id.to_string(), bytes: std::fs::read(path).map_err(|e| format!("read the transcript {}: {e}", path.display()))? })
@@ -280,43 +277,56 @@ pub fn pack_job(cwd: &Path, session: &str, prompt: &str) -> Result<Bundle, Strin
 /// only a clone gruntas made for the task, which runs nothing unless its
 /// code-running files are those the supervisor trusted (FL21).
 pub fn pack_job_for(cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
+    pack_own_job(cwd, session, prompt, direct, None)
+}
+
+/// `pack_job_for`, of the checkout as it was when `state` was taken (OC07,
+/// `crate::worktree::frozen`), whatever has been changed or committed there
+/// since. None: as it is now.
+pub fn pack_own_job(cwd: &Path, session: &str, prompt: &str, direct: bool, state: Option<&Frozen>) -> Result<Bundle, String> {
     let top = PathBuf::from(git_text(cwd, &["rev-parse", "--show-toplevel"]).map_err(|e| format!("{} is not in a git repository, so its work cannot move ({e})", cwd.display()))?);
-    let base = git_text(&top, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| "the repository has no commit yet to move from".to_string())?;
+    let now;
+    let state = match state {
+        Some(s) => s,
+        None => {
+            now = crate::worktree::frozen::freeze(&top).map_err(|e| e.to_string())?.ok_or("the repository has no commit yet to move from")?;
+            &now
+        }
+    };
+    let base = state.head.as_str();
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let subdir = canon(cwd).strip_prefix(canon(&top)).map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let remote = !git_text(&top, &["for-each-ref", "--count=1", "--format=x", "refs/remotes/"])?.is_empty();
-    if remote && commits_touch_fence(&top, &base)? {
+    if remote && commits_touch_fence(&top, base)? {
         return Err(JOB_FENCED.to_string());
     }
     // The uncommitted changes, less those in a fenced directory and in
     // submodules.
-    let changed = git_out(&top, &["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD", "--"])?;
-    let mut fenced = Vec::new();
-    for name in changed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-        let Ok(name) = std::str::from_utf8(name) else {
-            return Err(format!("a changed file's name is not UTF-8, so it cannot move. {JOB_FENCED}"));
-        };
-        if crate::permissions::scope::fenced_dir(Path::new(name)).is_some() {
-            fenced.push(format!(":(exclude,literal){name}"));
-        }
+    let mut changes = state.changes(&top).map_err(|e| e.to_string())?;
+    if changes.iter().any(|c| std::str::from_utf8(&c.path).is_err()) {
+        return Err("a changed file's name is not UTF-8, so it cannot move".to_string());
     }
-    // One argument each: past what a command line takes, the job is not made.
-    if fenced.len() > 1000 {
-        return Err(JOB_FENCED.to_string());
-    }
-    let mut args = vec!["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=all", "HEAD", "--"];
-    args.extend(fenced.iter().map(String::as_str));
-    let diff = git_out(&top, &args)?;
+    changes.retain(|c| !c.gitlink && crate::permissions::scope::fenced_dir(Path::new(c.name().as_ref())).is_none());
+    let new: std::collections::HashSet<&str> = state.untracked.iter().map(String::as_str).collect();
+    let (mut new, tracked): (Vec<_>, Vec<_>) = changes.iter().partition(|c| c.added && new.contains(c.name().as_ref()));
+    let diff = if tracked.is_empty() {
+        Vec::new()
+    } else {
+        let tree = state.tree_with(&top, &tracked).map_err(|e| e.to_string())?;
+        git_out(&top, &["diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", base, &tree, "--"])?
+    };
     let mut left = MAX_JOB.checked_sub((diff.len() + prompt.len()) as u64).ok_or_else(|| JOB_TOO_BIG.to_string())?;
-    let untracked = collect_untracked(&top, 0, left, true, |_| JOB_TOO_BIG.to_string())?;
+    // Untracked links are left: what they point at is this machine's.
+    new.retain(|c| c.mode != "120000");
+    let files = state.files(&top, &new, left).map_err(|e| e.to_string())?.ok_or_else(|| JOB_TOO_BIG.to_string())?;
+    let untracked: Vec<Untracked> = new.iter().zip(files).map(|(c, bytes)| Untracked { path: c.name().into_owned(), executable: c.mode == "100755", bytes }).collect();
     left = left.saturating_sub(untracked.iter().map(|f| f.bytes.len() as u64).sum::<u64>());
-    // Commits no remote has: none when every one is on a remote, which `git
-    // bundle` would refuse to make an empty bundle of.
-    let unpushed = git_text(&top, &["rev-list", "--count", "HEAD", "--not", "--remotes"])?;
+    // Commits no remote has: none when every one is on a remote.
+    let unpushed = git_text(&top, &["rev-list", "--count", base, "--not", "--remotes"])?;
     // What the commits would come to, read before any bundle is made of a
     // history that cannot go in the job anyway.
     let over = |bytes: u64| if direct { Ok(Vec::new()) } else { Err(super::history::too_big(bytes, remote)) };
-    let estimate = || git_text(&top, &["rev-list", "--objects", "--disk-usage", "HEAD", "--not", "--remotes"]).ok().and_then(|n| n.parse::<u64>().ok());
+    let estimate = || git_text(&top, &["rev-list", "--objects", "--disk-usage", base, "--not", "--remotes"]).ok().and_then(|n| n.parse::<u64>().ok());
     // None to carry; or the whole history of a repository with no remote,
     // which goes directly when it can.
     let commits = if unpushed == "0" || (direct && !remote) {
@@ -324,10 +334,13 @@ pub fn pack_job_for(cwd: &Path, session: &str, prompt: &str, direct: bool) -> Re
     } else if let Some(bytes) = estimate().filter(|b| *b > left) {
         over(bytes)?
     } else {
-        let commits = git_run(&top, &["bundle", "create", "-", "HEAD", "--not", "--remotes"], None)?;
+        // `git bundle` takes a ref, and none may be at `base` any more.
+        let walk = git_text(&top, &["rev-list", "--boundary", base, "--not", "--remotes"])?;
+        let pushed: Vec<String> = walk.lines().filter_map(|l| l.strip_prefix('-')).map(str::to_string).collect();
+        let commits = super::history::bundled(&top, base, &pushed.iter().collect::<Vec<_>>())?;
         if commits.len() as u64 > left { over(commits.len() as u64)? } else { commits }
     };
-    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base, subdir, diff, untracked, transcript: None, commits, prompt: prompt.to_string(), trust: None })
+    Ok(Bundle { v: BUNDLE_V1, session: session.to_string(), base: base.to_string(), subdir, diff, untracked, transcript: None, commits, prompt: prompt.to_string(), trust: None })
 }
 
 /// A job applied on the target: where, and the snapshot commit of its
@@ -1410,6 +1423,88 @@ mod tests {
         assert!(apply_job(&rename, &b, &root.join("worktrees")).is_err(), "a rename out of a fenced directory");
         let tab = Bundle { diff: b"diff --git a/.claude/a\tb b/.claude/a\tb\nnew file mode 100644\n--- /dev/null\n+++ b/.claude/a\tb\n@@ -0,0 +1 @@\n+x\n".to_vec(), ..planted };
         assert!(apply_job(&tab, &b, &root.join("worktrees")).is_err(), "a tab in a fenced name");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// OC07: a job made from a checkout two sessions work in carries the
+    /// files named as the asker's own, changed, new and deleted, as they were
+    /// when it asked, and nothing of the rest, nor of what is changed or
+    /// committed there before it is packed; with none its own, nothing
+    /// uncommitted.
+    #[test]
+    fn oc07_a_job_carries_only_the_asking_sessions_changes() {
+        let root = scratch("job-own");
+        let a = origin_and_clone(&root, "a");
+        for f in ["mine.rs", "theirs.rs", "gone.rs"] {
+            std::fs::write(a.join(f), "base\n").unwrap();
+        }
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "more"]);
+        git(&a, &["push", "-q", "origin", "HEAD"]);
+        git(&a, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+        std::fs::write(a.join("mine.rs"), "mine\n").unwrap();
+        std::fs::write(a.join("theirs.rs"), "theirs\n").unwrap();
+        // Staged by the other session: no more this one's for it.
+        git(&a, &["add", "theirs.rs"]);
+        std::fs::remove_file(a.join("gone.rs")).unwrap();
+        std::fs::write(a.join("my-new.rs"), "new\n").unwrap();
+        std::fs::write(a.join("their-new.rs"), "new\n").unwrap();
+        let only = ["mine.rs", "gone.rs", "my-new.rs"].map(String::from);
+        let kept = |only: &[String]| {
+            let mut state = crate::worktree::frozen::freeze(&a).unwrap().unwrap();
+            state.keep(&a, only).unwrap();
+            state
+        };
+        let (own, none) = (kept(&only), kept(&[]));
+        let head = git(&a, &["rev-parse", "HEAD"]);
+        // It waits for a machine, and the other session goes on: it changes
+        // the asker's own files too, commits, and leaves that branch.
+        for f in ["mine.rs", "my-new.rs", "gone.rs", "later.rs"] {
+            std::fs::write(a.join(f), "theirs\n").unwrap();
+        }
+        git(&a, &["add", "."]);
+        git(&a, &["commit", "-q", "-m", "theirs"]);
+        git(&a, &["checkout", "-q", "--orphan", "elsewhere"]);
+        git(&a, &["commit", "-q", "-m", "elsewhere"]);
+        std::fs::write(a.join("theirs.rs"), "theirs again\n").unwrap();
+        let job = pack_own_job(&a, "0190f3c2-0000-7000-8000-000000000001", "go", false, Some(&own)).unwrap();
+        assert_eq!(job.base, head);
+        let b = origin_and_clone(&root, "b");
+        let at = apply_job(&job, &b, &root.join("worktrees")).unwrap().applied.worktree.path;
+        let read = |f: &str| std::fs::read_to_string(at.join(f)).ok();
+        assert_eq!((read("mine.rs").as_deref(), read("my-new.rs").as_deref(), read("gone.rs")), (Some("mine\n"), Some("new\n"), None));
+        assert_eq!((read("theirs.rs").as_deref(), read("their-new.rs"), read("later.rs")), (Some("base\n"), None, None), "nothing of the other session's");
+        assert!(!job.commits.is_empty(), "the asker's unpushed commit, no branch of its own left");
+        let none = pack_own_job(&a, "s", "go", false, Some(&none)).unwrap();
+        assert!(none.diff.is_empty() && none.untracked.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// OC07: what a job takes of a checkout, read from its frozen state: a
+    /// new file with its mode and any bytes, a staged link, and neither an
+    /// untracked link nor a repository inside it; and nothing of it is left
+    /// in the git directory.
+    #[cfg(unix)]
+    #[test]
+    fn oc07_a_job_takes_new_files_as_they_are_and_no_untracked_link() {
+        let root = scratch("job-new");
+        let a = origin_and_clone(&root, "a");
+        let link = |f: &str| std::os::unix::fs::symlink("kept.txt", a.join(f)).unwrap();
+        link("staged-link");
+        git(&a, &["add", "staged-link"]);
+        link("untracked-link");
+        std::fs::create_dir_all(a.join("new dir")).unwrap();
+        std::fs::write(a.join("new dir/run.sh"), [0u8, 255, 10, 13]).unwrap();
+        std::fs::set_permissions(a.join("new dir/run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(a.join("nested")).unwrap();
+        git(&a.join("nested"), &["init", "-q"]);
+        git(&a.join("nested"), &["commit", "-q", "--allow-empty", "-m", "nested"]);
+        let job = pack_job(&a, "s", "go").unwrap();
+        assert_eq!(job.untracked, [Untracked { path: "new dir/run.sh".into(), executable: true, bytes: vec![0, 255, 10, 13] }]);
+        let diff = String::from_utf8(job.diff).unwrap();
+        assert!(diff.contains("staged-link") && !diff.contains("untracked-link") && !diff.contains("nested"), "{diff}");
+        let left: Vec<_> = std::fs::read_dir(a.join(".git")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains("gruntas") || n.contains("index-")).collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

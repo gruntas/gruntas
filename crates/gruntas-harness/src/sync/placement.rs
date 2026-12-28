@@ -53,6 +53,19 @@
 //! saying it waited (`lines::waited`). A pin by name or to a cluster never
 //! waits.
 //!
+//! **Memory is not waited out** (OC07). A machine without the memory for the
+//! task's learned size, or whose memory is under pressure
+//! (`short_of_memory`), is sent no task, whatever the pin and however long
+//! the task has waited: running it anyway is what brings the machine down.
+//! The task waits for it, saying so, or goes to another its pin allows. The
+//! machine holds itself to the same (`commands`' `no_room`), and its refusal
+//! is waited out alike.
+//!
+//! **Commands** (OC07). A task that will run commands (`TaskSpec::commands`)
+//! is sent only to a machine whose person let tasks run them unattended
+//! (`Announcement::commands`); any other is ruled out with the one command
+//! that lets it, before anything starts.
+//!
 //! **Waking a machine** (FL24). A waiting task that fits no awake machine,
 //! but would fit one that last announced itself asleep, with room by that
 //! announcement (a clone of the repository, the model's instance ready, its
@@ -94,7 +107,10 @@
 //! tree (`handoff::apply_result`). A failure after the child started is the
 //! caller's, never retried (D11): `Failure`. A machine with no announcement
 //! for `OFFLINE_AFTER` and no stream from the child has gone (R-ALLOC-9);
-//! one that announces it is about to sleep is lost at once (FL10).
+//! one that announces it is about to sleep is lost at once (FL10). Neither
+//! while the child's own process is seen to renew its session's lease
+//! (`Fleet::child_lease`, OC07): it runs on when its machine's server, which
+//! is who announces, is stopped, and is never stopped or run again for that.
 //!
 //! **A lost machine** (FL11) is not the code's failure. Gone or asleep
 //! before the child's result, it has `LOST_GRACE` to come back, streaming or
@@ -108,6 +124,26 @@
 //! the lost child's transcript: its work so far stays in its worktree on the
 //! lost machine, which the transcript would describe as done.
 //!
+//! **A lost process** (OC07) on a machine that is still there: once the
+//! child's log has been quiet for `QUIET_AFTER`, and every `ASK_EVERY` while
+//! it stays so, its machine is asked whether the task's process still runs
+//! (`Fleet::child_gone`). One that is gone, with no result logged, is
+//! `Failure::Lost`, never run again by itself: what killed it is likely the
+//! task.
+//!
+//! **Ended, and not done** (OC07). A child is told it has one turn
+//! (`RULES`). A turn that ends saying the work is not done, or that it will
+//! go on later, or that was refused all it tried and changed nothing, is an
+//! outcome that says so (`Outcome::unfinished`), never one that reads as
+//! done; what it did change still lands. One refused some of what it tried
+//! is `done, with refusals`, which are listed.
+//!
+//! **Taken up again** (OC08). Where a started child runs, and the job it was
+//! sent, are kept as it starts (`Fleet::started`). A `Placer` handed a task
+//! by an id it was started under before (`start_as`: the one that followed
+//! it went with its process) follows that child, or the process it has on
+//! this machine, and lands its result, rather than placing it again.
+//!
 //! gruntas's own agent places its subagents with the `Placer`, and gruntas-mcp
 //! its `gruntas_delegate` tasks (`Here::Worktree`).
 
@@ -115,6 +151,7 @@ use super::announce::Announcer;
 use gruntas_client::host_command::{key_shaped, slug_shaped, ExecTask, HostAnswer, JobRef, ModelChoice, RunTask};
 use gruntas_client::presence::{AnnouncedInstance, Announcement, Capacity, NotAccepting};
 use gruntas_client::protocol::{BudgetLimits, Item, LimitState, LogBody, LogEvent, ModelRef, PermissionMode, TurnStatus, Usage};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -135,7 +172,8 @@ pub const ANSWER_GRACE: Duration = Duration::from_secs(5);
 /// before the task fails as gone (R-ALLOC-9): two announcement lifetimes.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(60);
 /// How long a task with no machine pin waits for a machine with room
-/// before it runs here anyway, saying so (FL09): it never waits for ever.
+/// before it runs here anyway, saying so (FL09): it never waits for ever,
+/// but for memory (OC07).
 pub const MAX_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long a lost machine (asleep, or gone) has to come back before its
 /// task runs again elsewhere (FL11).
@@ -148,10 +186,21 @@ pub const WAKE_HOLD: Duration = Duration::from_secs(3 * 60);
 /// How long a machine that did not wake within `WAKE_HOLD` is left asleep
 /// (FL24).
 pub const WAKE_BACKOFF: Duration = Duration::from_secs(30 * 60);
+/// How long a child's log is quiet before its machine is asked whether the
+/// task's process still runs, how often it is asked after, and how long its
+/// answer is waited for (OC07): a process that is gone is known well within
+/// a minute.
+pub const QUIET_AFTER: Duration = Duration::from_secs(20);
+pub const ASK_EVERY: Duration = Duration::from_secs(20);
+pub const ASK_WAIT: Duration = Duration::from_secs(12);
+/// What a child is told after its task (OC07): it starts with nothing of
+/// how it was started, and an agent used to being resumed ends its turn to
+/// wait.
+pub const RULES: &str = "You are doing this task alone, in one turn: nobody answers questions, and nothing starts you again once your turn ends. Do not end it while anything you started is still running, and do not say you will go on later: wait for it, then finish. If you could not do the task, or did only part of it, begin your last message with \"NOT DONE:\" and what stopped you.";
 /// How many finished tasks a `Placer` keeps to be collected.
 const MAX_KEPT: usize = 64;
 /// Under this much free memory a machine is busy (D5).
-pub const MIN_FREE_MEMORY: u64 = 2 << 30;
+pub const MIN_FREE_MEMORY: u64 = crate::sizes::LEAST_FREE;
 /// The memory a task placed on a machine within `RECENT` is counted to
 /// take there before its announcement shows it (FL03): a fixed estimate,
 /// the busy floor.
@@ -164,7 +213,7 @@ pub const ROOMIER_BY: f64 = 0.25;
 /// Where a call asks its task to run (R-ALLOC-10). No pin is the default
 /// rule: here, unless here is busy or another machine is clearly roomier
 /// (the server's D5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostPin {
     /// That machine, by its name on the device list.
     Machine(String),
@@ -225,14 +274,15 @@ impl HostPin {
 
 /// A session whose lease this supervisor holds, which a job's transport is
 /// stored under (`gruntas_api` `put_transport` takes the holder's token).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobStore {
     pub session: String,
     pub lease_token: String,
 }
 
 /// A task to place: what both callers hand `Placer::start`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TaskSpec {
     /// A few words, shown to the person.
     pub description: String,
@@ -276,10 +326,22 @@ pub struct TaskSpec {
     /// teammate's machine; sent as an `exec`, and only its artifacts come
     /// back (`super::exec`).
     pub exec: Option<Exec>,
+    /// The task will run commands (OC07): it goes only where the person let
+    /// tasks run them unattended, and runs there in a mode that lets it. A
+    /// command alone (`exec`) is not one: the person's own machines run it
+    /// as they always did.
+    pub commands: bool,
+    /// The checkout as it was when the task was asked for, with the asking
+    /// session's own changes alone (`crate::own`, OC07): the task starts from
+    /// it, however long it waits. None: from the checkout as it then is.
+    pub state: Option<crate::worktree::frozen::Frozen>,
+    /// The session here that asked for it, by the id it is registered
+    /// under: told when the task is lost (OC07).
+    pub asked_by: Option<String>,
 }
 
 /// What a command placed as a task (FL25) brings back besides its answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exec {
     /// Globs of the files it writes that are copied into the caller's
     /// working tree, relative to its working directory.
@@ -455,6 +517,8 @@ pub struct Ask<'a> {
     /// What a task of its repository is learned to need on this machine
     /// (FL17), for a machine that announces none of its own.
     pub task_memory: Option<u64>,
+    /// The task will run commands (OC07).
+    pub commands: bool,
 }
 
 /// One machine picked.
@@ -542,6 +606,22 @@ pub fn busy_for(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     let (left, need) = (bookable(c, ask)?, task_memory(c, ask));
     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
     (left < need).then(|| format!("{:.1} GiB bookable, {:.1} GiB needed", gib(left), gib(need)))
+}
+
+/// Why `c` may take no task of `ask` for want of memory (OC07): its memory
+/// under pressure, too little of it free, or less of it to book than the
+/// task's learned size. Never waited out, unlike the rest of `busy_for`.
+/// None for a command (FL25), which waits on its machine for the memory it
+/// needs, and for a machine that announces none.
+pub fn short_of_memory(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
+    if is_exec(ask) {
+        return None;
+    }
+    let cap = weighed(c, ask)?;
+    let memory = crate::builds::Memory { available: Some(cap.free_memory), total: None, pressure: cap.memory_pressure };
+    let need = task_memory(c, ask);
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    memory.no_room(0, need).or_else(|| bookable(c, ask).filter(|left| *left < need).map(|left| format!("it has {:.1} GiB of memory to give, and the task needs {:.1} GiB", gib(left), gib(need))))
 }
 
 /// How much room a machine has, 0 to 1 (the server's D5): 1 − the largest
@@ -758,8 +838,49 @@ fn names_account(asked: &ModelChoice, resolved: &ModelRef) -> bool {
 fn prepared(f: &dyn Fleet, spec: TaskSpec) -> Result<(ModelRef, Option<String>, TaskSpec), Failure> {
     let model = model_of(f, &spec).map_err(|why| Failure::Failed { machine: "this machine".into(), reason: why })?;
     let asked = spec.host.as_ref().map(HostPin::written);
-    let spec = resolved(f, spec).map_err(Failure::NoMachine)?;
+    let mut spec = resolved(f, spec).map_err(Failure::NoMachine)?;
+    // It is told it has one turn (OC07), a job packed before too.
+    if spec.exec.is_none() {
+        spec.prompt = ruled(&spec.prompt);
+        if let Some(j) = &mut spec.job {
+            j.prompt = ruled(&j.prompt);
+        }
+    }
     Ok((model, asked, spec))
+}
+
+/// `picks` less the machines without the memory for the task (OC07), which
+/// take none whatever its pin and however long it waited; and why each of
+/// those has no room, as the task says while it waits.
+fn with_memory(picks: Vec<Pick>, all: &[Candidate], ask: &Ask<'_>) -> (Vec<Pick>, Vec<String>) {
+    let mut short = Vec::new();
+    let mut kept = Vec::new();
+    for p in picks {
+        let c = match p {
+            Pick::Here => &all[0],
+            Pick::There(i) => &all[i],
+        };
+        match short_of_memory(c, ask) {
+            Some(why) => short.push(format!("{} has no room for it now ({why})", if c.here { "this machine" } else { &c.announcement.name })),
+            None => kept.push(p),
+        }
+    }
+    (kept, short)
+}
+
+/// `choose_waiting`, for a pass that left some machines out only for now
+/// (`left_out`): one of them may be the only one that can take the task,
+/// this machine letting it run no commands, say (OC07). It is waited for,
+/// not given up.
+fn choose_among(all: Vec<Candidate>, ask: &Ask<'_>, team: &Team, holding: bool, left_out: bool) -> Result<Pass, String> {
+    let again = (holding && left_out).then(|| all.clone());
+    match (choose_waiting(all, ask, team, holding), again) {
+        (Err(_), Some(all)) => {
+            let why = waiting_why(&all, ask);
+            Ok((all, None, Some(why)))
+        }
+        (r, _) => r,
+    }
 }
 
 /// `why` with a resolved pin (a device id) put back as the person typed it.
@@ -807,6 +928,9 @@ fn unfit(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
     if let Some(need) = lacks(c, ask) {
         return Some(format!("{name} has no {need}"));
     }
+    if ask.commands && c.here && a.commands == Some(false) {
+        return Some(lines::no_commands(name));
+    }
     if !c.here {
         let Some(cap) = &a.capacity else {
             return Some(format!("{name} runs a gruntas older than automatic allocation: update gruntas there"));
@@ -817,6 +941,15 @@ fn unfit(c: &Candidate, ask: &Ask<'_>) -> Option<String> {
             Some(NotAccepting::AcceptOff) => return Some(format!("{name} does not take work from your other machines: on {name}, run: gruntas server accept on")),
             // A reason from a newer gruntas: no fix this one can name.
             Some(NotAccepting::Other) => return Some(format!("{name} does not take work from your other machines now")),
+        }
+        // A task whose every command would be refused is not started there
+        // (OC07). A teammate's machine holds its task to a sandbox instead.
+        if ask.commands && c.teammate.is_none() {
+            match a.commands {
+                Some(true) => {}
+                Some(false) => return Some(lines::no_commands(name)),
+                None => return Some(format!("{name} runs a gruntas that cannot be told to let tasks run commands: update gruntas there")),
+            }
         }
         // One that clones on demand takes a task all the same (FL21): it
         // ranks after the machines with a warm clone. A command (FL25) runs
@@ -1313,9 +1446,16 @@ pub mod lines {
     }
 
     /// What a task asked to run in a mode that asks nobody is told of the
-    /// machine it was placed on (A17).
-    pub fn held_to_edits(machine: &str) -> String {
-        format!("! {machine} runs it in acceptEdits at most: commands need an allow rule there")
+    /// machine it was placed on (A17, OC07): it takes the task only where
+    /// the person let tasks run commands.
+    pub fn runs_commands(machine: &str) -> String {
+        format!("! {machine} runs it in bypassPermissions at most, as you let it there: commands run with nobody asked, and its deny rules hold")
+    }
+
+    /// A machine that takes no task that will run commands (OC07), with the
+    /// one thing that changes it.
+    pub fn no_commands(machine: &str) -> String {
+        format!("{machine} does not let tasks run commands: at a terminal on {machine}, run: gruntas server commands on")
     }
 
     /// The line after it.
@@ -1476,6 +1616,25 @@ pub struct Handle {
     pub cwd: PathBuf,
 }
 
+/// Where a started child runs, kept for whoever follows it next (OC08):
+/// what `Progress` and `Outcome` say of it, and the session its job was
+/// packed under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobAt {
+    pub machine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_name: Option<String>,
+    pub device: String,
+    pub child: String,
+    pub why: String,
+    pub account: String,
+    /// The teammate whose machine it is, and the cluster it was placed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<(String, String)>,
+    pub job_session: String,
+}
+
 /// Where a task is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
@@ -1523,6 +1682,9 @@ pub struct Outcome {
     /// Run again after its first machine was lost (FL11): `reran on
     /// build-box after mac-mini was lost (asleep)`.
     pub rerun: Option<String>,
+    /// Its turn ended with the work not done (OC07, `unfinished`): why. An
+    /// outcome with one is never said to be done.
+    pub unfinished: Option<String>,
 }
 
 /// Why a task did not run, or did not finish.
@@ -1542,6 +1704,9 @@ pub enum Failure {
     /// The machine announced it was about to sleep mid-task (FL10): lost at
     /// once, not after `OFFLINE_AFTER`.
     Asleep { machine: String },
+    /// Its process on a machine that is still there is gone, with no result
+    /// (OC07).
+    Lost { machine: String },
     /// After the child started: the machine and the reason (D11).
     Failed { machine: String, reason: String },
     /// No task by that id.
@@ -1557,6 +1722,7 @@ impl std::fmt::Display for Failure {
             Failure::TooBig => write!(f, "{}", super::handoff::JOB_TOO_BIG),
             Failure::Offline { machine } => write!(f, "{machine} went offline mid-task; its work is in a worktree there."),
             Failure::Asleep { machine } => write!(f, "{machine} went to sleep mid-task; its work is in a worktree there."),
+            Failure::Lost { machine } => write!(f, "The task was lost on {machine}: its process is gone, killed or out of memory, before it finished. What it had done is in a worktree there."),
             Failure::Failed { machine, reason } => write!(f, "The task failed on {machine}: {reason}"),
             Failure::Unknown(id) => write!(f, "No task {id} was started here."),
         }
@@ -1585,11 +1751,15 @@ pub struct Timing {
     pub wake_hold: Duration,
     /// How long a machine that did not wake is not woken again (FL24).
     pub wake_backoff: Duration,
+    /// How long a child is quiet before its machine is asked for its
+    /// process, and how often after (OC07).
+    pub quiet_after: Duration,
+    pub ask_every: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Timing {
-        Timing { recent: RECENT, answer_wait: ANSWER_WAIT, answer_grace: ANSWER_GRACE, offline_after: OFFLINE_AFTER, poll: Duration::from_secs(2), max_wait: MAX_WAIT, grace: LOST_GRACE, cooldown: COOLDOWN, wake_hold: WAKE_HOLD, wake_backoff: WAKE_BACKOFF }
+        Timing { quiet_after: QUIET_AFTER, ask_every: ASK_EVERY, recent: RECENT, answer_wait: ANSWER_WAIT, answer_grace: ANSWER_GRACE, offline_after: OFFLINE_AFTER, poll: Duration::from_secs(2), max_wait: MAX_WAIT, grace: LOST_GRACE, cooldown: COOLDOWN, wake_hold: WAKE_HOLD, wake_backoff: WAKE_BACKOFF }
     }
 }
 
@@ -1621,14 +1791,56 @@ pub struct LocalRun {
     /// no worktree to land.
     pub worktree: Option<crate::worktree::Worktree>,
     pub denied: Vec<String>,
+    /// Any call of its tools went through.
+    pub acted: bool,
     /// Its result's `peakMemoryBytes`.
     pub peak_memory_bytes: Option<u64>,
+}
+
+/// Why a child run here came to nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotRun {
+    Failed(String),
+    /// Its process is gone with nothing said (OC07).
+    Lost,
+}
+
+impl From<String> for NotRun {
+    fn from(why: String) -> NotRun {
+        NotRun::Failed(why)
+    }
+}
+
+/// What a child run here in a process of its own is told and tells while it
+/// runs (OC07).
+pub struct Watched<'a> {
+    /// The task's id, `gruntas_collect`'s argument: its process's too, so
+    /// that it is found by it when the caller is gone.
+    pub id: &'a str,
+    /// The asker gave up: the child is stopped.
+    pub cancelled: &'a dyn Fn() -> bool,
+    /// Why it has not begun, for want of room here; none once it has.
+    pub waiting: &'a dyn Fn(Option<String>),
 }
 
 /// What the `Placer` needs of the world outside it: this machine, the
 /// registry and the other machines. `fleet::Registry` is the real one;
 /// the tests' is a fake. All of it blocks.
 pub trait Fleet: Send + Sync {
+    /// The task `id` has a child, at `at`, sent `job`: kept for whoever
+    /// follows it next (OC08).
+    fn started(&self, _id: &str, _at: &JobAt, _job: &super::handoff::Bundle) {}
+    /// What `started` kept of `id`, by this process or one before it.
+    fn started_before(&self, _id: &str) -> Option<(JobAt, super::handoff::Bundle)> {
+        None
+    }
+    /// The child `started` kept of `id` is not followed any more.
+    fn let_go(&self, _id: &str) {}
+    /// Whether the task `id` has a process of its own on this machine
+    /// already (`crate::detached`), which `run_local` waits for.
+    fn runs_here(&self, _id: &str) -> bool {
+        false
+    }
     /// This device's id, in hex: the `run`'s `requestedBy`.
     fn device(&self) -> String;
     /// The model a call named, else the local subagent's default (D12).
@@ -1684,10 +1896,11 @@ pub trait Fleet: Send + Sync {
     fn open_store(&self, given: Option<&JobStore>) -> Result<JobStore, String>;
     /// Lets go of a session `open_store` made.
     fn close_store(&self, store: &JobStore);
-    /// The job packed from `cwd` (`handoff::pack_job_for`), with the print
+    /// The job packed from `cwd` (`handoff::pack_own_job`), with the print
     /// of what this machine trusts there (FL21); `direct`: its history can
-    /// go over a direct path (FL22).
-    fn pack_job(&self, cwd: &std::path::Path, session: &str, prompt: &str, direct: bool) -> Result<super::handoff::Bundle, String>;
+    /// go over a direct path (FL22); `state`: the checkout as it is packed
+    /// (OC07).
+    fn pack_job(&self, cwd: &std::path::Path, session: &str, prompt: &str, direct: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<super::handoff::Bundle, String>;
     /// Listens on this machine's direct addresses for a target that reads
     /// the history of `cwd`'s repository (FL22); none without a direct path.
     fn serve_history(&self, _cwd: &std::path::Path) -> Option<super::history::Serving> {
@@ -1718,6 +1931,19 @@ pub trait Fleet: Send + Sync {
     fn asleep(&self, _device: &str) -> bool {
         false
     }
+    /// Whether the machine says that the process running the session `child`
+    /// is gone (OC07); false when it runs, when the machine does not say,
+    /// and for one too old to.
+    fn child_gone(&self, _device: &str, _child: &str) -> bool {
+        false
+    }
+    /// Until when the machine holds the lease of the session `child`, in ms
+    /// by the registry's clock: the child's own process renews it for as
+    /// long as it lives, its machine's server up or not (OC07). None when it
+    /// holds none, or it could not be read.
+    fn child_lease(&self, _device: &str, _child: &str) -> Option<i64> {
+        None
+    }
     /// Wakes the machine `target`, which last announced itself asleep, from
     /// an awake machine of the person's on its subnet (FL23), among `all`
     /// as placement reads them: that the packet was sent, and by whom; `Err`
@@ -1734,9 +1960,10 @@ pub trait Fleet: Send + Sync {
     fn stop(&self, _child: &str) -> Result<(), String> {
         Err("this machine has no way to stop a child".into())
     }
-    /// Runs the task as a child in a local worktree (`Here::Worktree`).
-    fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef) -> Result<LocalRun, String> {
-        Err("this machine has no way to run a child of its own here".into())
+    /// Runs the task as a child in a local worktree (`Here::Worktree`), its
+    /// prompt `RULES`' too.
+    fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef, _w: &Watched<'_>) -> Result<LocalRun, NotRun> {
+        Err("this machine has no way to run a child of its own here".to_string().into())
     }
     /// Runs a command (FL25) here, in a worktree of the caller's state, its
     /// artifacts copied into the caller's working tree.
@@ -1762,6 +1989,8 @@ enum State {
 
 #[derive(Default)]
 struct Task {
+    /// Its `Handle`'s id.
+    id: String,
     state: Mutex<State>,
     changed: Condvar,
     /// The caller gave up (its turn was interrupted): the child is stopped
@@ -1880,8 +2109,13 @@ impl Placer {
     /// `spec` handed over: its `Handle` at once, the placing done on a
     /// thread of its own, `here` running a pick of this machine.
     pub fn start(self: &Arc<Self>, spec: TaskSpec, here: Here) -> Handle {
-        let id = gruntas_store::new_id();
-        let task = Arc::new(Task::default());
+        self.start_as(gruntas_store::new_id(), spec, here)
+    }
+
+    /// `start`, under the id `id`: a task started under it before, by a
+    /// process that went, is taken up where it is (OC08).
+    pub fn start_as(self: &Arc<Self>, id: String, spec: TaskSpec, here: Here) -> Handle {
+        let task = Arc::new(Task { id: id.clone(), ..Task::default() });
         {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             // Finished tasks are kept to be collected, up to a bound.
@@ -2130,7 +2364,7 @@ impl Placer {
             return Err(Failure::NoMachine(why));
         }
         let task_memory = f.task_memory(&origin);
-        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, exact: names_account(&spec.model, &model), host: spec.host.as_ref(), needs: &spec.needs, task_memory };
+        let ask = Ask { origin: &origin, clone_url: &clone_url, model: &model, exact: names_account(&spec.model, &model), host: spec.host.as_ref(), needs: &spec.needs, task_memory, commands: spec.commands };
         let mut here = f.here(&model);
         if let Some(named) = f.shown() {
             by_handle(&named, &mut here);
@@ -2138,6 +2372,13 @@ impl Placer {
         here.placed_recently = self.recently(&here.announcement.device);
         let (here_name, here_chain) = (here.announcement.name.clone(), here.chain_name.clone());
         let here_device = here.announcement.device.clone();
+        // Started before, by a process that went (OC08).
+        if let Some((at, job)) = f.started_before(&task.id) {
+            return self.taken_up(task, &spec, &job, at).map(Some);
+        }
+        if f.runs_here(&task.id) {
+            return self.at_home(task, &spec, here_mode, &model, (&here_name, here_chain.as_deref()), "it was placed here".into());
+        }
         // FL09: a task with no machine pin waits for room rather than run on
         // a busy machine. A pin by name, or to a cluster, keeps its own
         // fallback.
@@ -2223,13 +2464,15 @@ impl Placer {
                 }
                 Failure::NoMachine(why)
             };
-            let (all, choice, why_none) = choose_waiting(all, &ask, &team, holding).map_err(as_asked).map_err(unread_too)?;
+            let left_out = !cooling.is_empty() || turned_down.iter().any(|(_, _, at)| at.elapsed() < t.recent);
+            let (all, choice, why_none) = choose_among(all, &ask, &team, holding, left_out).map_err(as_asked).map_err(unread_too)?;
             let mut picks: Vec<Pick> = choice.as_ref().map_or_else(Vec::new, |c| c.picks.clone());
             // "you asked for" echoes what the person typed (A20).
             let mut why = choice.as_ref().map_or_else(String::new, |c| as_asked(c.why.clone()));
             if holding && busy_now(&all[0], &ask).is_some() {
                 picks.retain(|p| *p != Pick::Here);
             }
+            let (mut picks, short) = with_memory(picks, &all, &ask);
             // Waited its most: today's rule, here first, saying why.
             if !holding && waits && let Some(w) = &waited
                 && picks.contains(&Pick::Here)
@@ -2238,7 +2481,7 @@ impl Placer {
                 why = lines::waited(t.max_wait, w);
             }
             if picks.is_empty() {
-                let mut w = why_none.unwrap_or_else(|| "no machine has room".into());
+                let mut w = why_none.or_else(|| (!short.is_empty()).then(|| short.join(", "))).unwrap_or_else(|| "no machine has room".into());
                 for said in cooling.iter().chain(turned_down.iter().filter(|(_, _, at)| at.elapsed() < t.recent).map(|(_, said, _)| said)) {
                     w.push_str(&format!(", {said}"));
                 }
@@ -2293,7 +2536,7 @@ impl Placer {
                     // under this store's session: the same state (FL11).
                     let bundle = match packed.take() {
                         Some(b) => super::handoff::Bundle { session: store.session.clone(), ..b },
-                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt, serving.is_some()).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
+                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt, serving.is_some(), spec.state.as_ref()).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
                     };
                     serving.iter().for_each(|h| h.set_base(&bundle.base));
                     let put = f.put_job(&store, &bundle).map_err(failed)?;
@@ -2311,7 +2554,7 @@ impl Placer {
                 let chosen = model_there(&all[i], &ask);
                 let not_after_ms = now_ms() + t.answer_wait.as_millis() as i64;
                 let (clone_url, history) = reach(all[i].teammate.is_none(), &clone_url, serving.as_ref());
-                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: mode_sent(&all[i], &spec), not_after_ms, clone_url, history };
+                let run = RunTask { origin: origin.clone(), model: chosen.clone(), job: jobref.clone(), budget: spec.budget, requested_by: f.device(), sending_session: spec.sending_session.clone(), permission_mode: mode_sent(&all[i], &spec), not_after_ms, clone_url, history, commands: spec.commands };
                 let sent = send(f, &spec, &all[i], &run, t.answer_wait + t.answer_grace);
                 let mut turned = |code: &str, message: String, booked_stays: bool| {
                     if !booked_stays {
@@ -2346,6 +2589,8 @@ impl Placer {
                             *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = Some((tm.owner.clone(), team.named_cluster(spec.host.as_ref()).to_string()));
                             *task.notice.lock().unwrap_or_else(|e| e.into_inner()) = lines::counts(&name, team.limit.map(|(n, _)| n), tm.counted);
                         }
+                        let owner = task.owner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        f.started(&task.id, &JobAt { machine: name.clone(), chain_name: all[i].chain_name.clone(), device: to.device.clone(), child: session_id.clone(), why: why.clone(), account: chosen.instance.clone(), owner, job_session: bundle.session.clone() }, bundle);
                         task.set(State::Running { machine: name.clone(), chain_name: all[i].chain_name.clone(), child: session_id.clone(), why: why.clone() });
                         if task.is_cancelled() {
                             let _ = f.stop(&session_id);
@@ -2365,6 +2610,7 @@ impl Placer {
                         // Run again: the lost child is stopped, so a result
                         // it still logs never lands.
                         let _ = f.stop(&session_id);
+                        f.let_go(&task.id);
                         excluded.push(to.device.clone());
                         task.set(State::Waiting(format!("{name} was lost ({loss}); running it again elsewhere")));
                         lost = Some((name, loss));
@@ -2383,13 +2629,18 @@ impl Placer {
             }
             // Every pick turned it down. Waiting, it waits again (FL09),
             // unless all of them are over the person's machine limit,
-            // which waiting does not change.
-            if holding && !refused.iter().all(|(_, code, _)| code == "machine_limit") {
-                let mut w = refused.iter().map(|(n, _, m)| format!("{n} would not take it ({m})")).collect::<Vec<_>>().join(", ");
-                if w.is_empty() {
-                    w = "no machine has room".into();
-                }
+            // which waiting does not change. For memory it waits always
+            // (OC07): a machine that refused it for that, or was not asked.
+            let no_room = !short.is_empty() || refused.iter().any(|(_, code, _)| code == gruntas_client::host_command::RunRefusal::NoRoom.code());
+            if (holding || no_room) && !refused.iter().all(|(_, code, _)| code == "machine_limit") {
+                // At least one: every pick was refused.
+                let w = refused.iter().map(|(n, _, m)| format!("{n} would not take it ({m})")).chain(short).collect::<Vec<_>>().join(", ");
                 task.set(State::Waiting(w.clone()));
+                if !holding {
+                    // Nothing leaves them out now, so none is asked again at
+                    // once.
+                    self.rest(task);
+                }
                 waited = Some(w);
                 self.looked(place);
                 in_line = true;
@@ -2401,6 +2652,14 @@ impl Placer {
             }
             let lines: Vec<String> = refused.iter().map(|(n, _, m)| format!("- {n}: {m}")).collect();
             return Err(Failure::NoMachine(format!("No machine took the task:\n{}", lines.join("\n"))));
+        }
+    }
+
+    /// Waits `Timing::recent`, or until `task` is cancelled.
+    fn rest(&self, task: &Task) {
+        let until = Instant::now() + self.timing.recent;
+        while Instant::now() < until && !task.is_cancelled() {
+            std::thread::sleep(self.timing.poll);
         }
     }
 
@@ -2589,9 +2848,15 @@ impl Placer {
         let failed = |reason: String| Failure::Failed { machine: name.to_string(), reason };
         if spec.exec.is_some() {
             let ran = f.run_exec_local(spec).map_err(failed)?;
-            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), chain_name, why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }));
+            return Ok(Some(Outcome { summary: ran.summary, applied: ran.applied, kept: None, denied: Vec::new(), usage: Usage::default(), machine: name.to_string(), chain_name, why, account: String::new(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None, unfinished: None }));
         }
-        let ran = f.run_local(spec, model).map_err(failed)?;
+        let running = || State::Running { machine: name.to_string(), chain_name: chain_name.clone(), child: String::new(), why: why.clone() };
+        let watched = Watched { id: &task.id, cancelled: &|| task.is_cancelled(), waiting: &|w| task.set(w.map_or_else(running, State::Waiting)) };
+        let ran = f.run_local(spec, model, &watched).map_err(|e| match e {
+            NotRun::Failed(why) => failed(why),
+            NotRun::Lost => Failure::Lost { machine: name.to_string() },
+        })?;
+        let unfinished = unfinished(&ran.summary, &ran.denied, ran.acted, ran.worktree.is_some());
         let (applied, kept) = match &ran.worktree {
             Some(wt) => {
                 let landed = f.land_local(wt, &spec.cwd).map_err(|e| failed(format!("its changes could not be applied: {e}")))?;
@@ -2599,7 +2864,23 @@ impl Placer {
             }
             None => (Vec::new(), None),
         };
-        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), chain_name, why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None }))
+        Ok(Some(Outcome { summary: ran.summary, applied, kept, denied: ran.denied, usage: ran.usage, machine: name.to_string(), chain_name, why, account: model.instance.clone(), peak_memory_bytes: ran.peak_memory_bytes, rerun: None, unfinished }))
+    }
+
+    /// The task whose child was started at `at` by a process that went
+    /// (OC08), followed to its end as that one would have: its result
+    /// landed. A machine lost now is the task's failure, not run again.
+    fn taken_up(&self, task: &Task, spec: &TaskSpec, job: &super::handoff::Bundle, at: JobAt) -> Result<Outcome, Failure> {
+        *task.owner.lock().unwrap_or_else(|e| e.into_inner()) = at.owner.clone();
+        if at.owner.is_none() && spec.exec.is_none() {
+            *task.account.lock().unwrap_or_else(|e| e.into_inner()) = Some(at.account.clone());
+        }
+        task.set(State::Running { machine: at.machine.clone(), chain_name: at.chain_name.clone(), child: at.child.clone(), why: at.why.clone() });
+        match self.outcome(task, spec, job, &at.machine, &at.device, &at.child)? {
+            Ok(o) => Ok(Outcome { why: at.why, account: at.account, chain_name: at.chain_name, ..o }),
+            Err("asleep") => Err(Failure::Asleep { machine: at.machine }),
+            Err(_) => Err(Failure::Offline { machine: at.machine }),
+        }
     }
 
     /// Follows the child `child` on `machine` until its one turn is over,
@@ -2614,6 +2895,12 @@ impl Placer {
         let mut seen_events = 0;
         let mut announced: Option<i64> = None;
         let mut lost: Option<(Instant, Failure)> = None;
+        // When its log last grew, and when its machine was last asked for
+        // its process (OC07).
+        let (mut grew, mut asked) = (Instant::now(), None::<Instant>);
+        // How far its session's lease went when last read, and when its
+        // process was last seen to have renewed it (OC07).
+        let (mut lease, mut renewed) = (None::<i64>, None::<Instant>);
         let done = loop {
             std::thread::sleep(t.poll);
             if task.is_cancelled() {
@@ -2626,6 +2913,7 @@ impl Placer {
                     if events.len() != seen_events {
                         seen_events = events.len();
                         alive = Instant::now();
+                        grew = alive;
                     }
                     match finished(&events, child) {
                         Some(Ok(done)) => break done,
@@ -2641,6 +2929,18 @@ impl Placer {
                 Err(e) if read.elapsed() >= t.offline_after * 3 => return Err(failed(format!("its log could not be read: {e}"))),
                 Err(_) => {}
             }
+            // Its machine may be there and its process not (OC07). What it
+            // logged before it went still counts.
+            if grew.elapsed() >= t.quiet_after && asked.is_none_or(|a| a.elapsed() >= t.ask_every) {
+                asked = Some(Instant::now());
+                if f.child_gone(device, child) {
+                    match f.watch(child).ok().and_then(|events| finished(&events, child)) {
+                        Some(Ok(done)) => break done,
+                        Some(Err(why)) => return Err(failed(why)),
+                        None => return Err(Failure::Lost { machine: machine.to_string() }),
+                    }
+                }
+            }
             // Alive when its announcement is seen to move on: a machine gone
             // quiet is offline `offline_after` past its last announcement
             // (and a poll), not twice that. Only the registry's own times
@@ -2650,6 +2950,17 @@ impl Placer {
                     alive = Instant::now();
                 }
                 announced = Some(announced.map_or(at, |before| before.max(at)));
+            }
+            // Alive too when its process is seen to renew its lease (OC07),
+            // looked at once nothing else has said so for a while.
+            if alive.elapsed() >= t.offline_after / 4
+                && let Some(until) = f.child_lease(device, child)
+            {
+                if lease.is_some_and(|before| until > before) {
+                    alive = Instant::now();
+                    renewed = Some(alive);
+                }
+                lease = lease.max(Some(until));
             }
             // Lost: gone quiet for `offline_after`, or said it sleeps (FL10),
             // which is lost now, not a minute on. It has `grace` to come
@@ -2665,8 +2976,10 @@ impl Placer {
             } else if alive.elapsed() < t.offline_after && lost.as_ref().is_some_and(|(_, l)| matches!(l, Failure::Offline { .. })) {
                 lost = None;
             }
+            // A machine that said it sleeps, and whose child goes on, did not.
             if let Some((at, loss)) = &lost
                 && at.elapsed() >= t.grace
+                && renewed.is_none_or(|r| r.elapsed() >= t.offline_after)
             {
                 return Err(loss.clone());
             }
@@ -2682,7 +2995,7 @@ impl Placer {
                 if spec.exec.is_some() {
                     let applied = super::exec::copy_back(&result, &spec.cwd).map_err(|e| failed(format!("its artifacts could not be copied back: {e}")))?;
                     f.spend_job(&JobRef { session: child.to_string(), transport: transport.clone(), key: key.clone() });
-                    return Ok(Outcome { summary: done.summary, applied, kept: None, denied: Vec::new(), usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None });
+                    return Ok(Outcome { summary: done.summary, applied, kept: None, denied: Vec::new(), usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None, unfinished: None });
                 }
                 let (wt, landed) = f.land(job, &result, &spec.cwd).map_err(|e| failed(format!("its result could not be applied: {e}")))?;
                 // Spent only once landed: a failed landing can read it again.
@@ -2691,8 +3004,72 @@ impl Placer {
             }
             _ => (Vec::new(), None),
         };
-        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None })
+        let unfinished = if spec.exec.is_some() { None } else { unfinished(&done.summary, &done.denied, done.acted, done.transport.is_some()) };
+        Ok(Outcome { summary: done.summary, applied, kept, denied: done.denied, usage: done.usage, machine: machine.to_string(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: done.peak_memory_bytes, rerun: None, unfinished })
     }
+}
+
+/// A task's prompt with what every child is told (`RULES`), once.
+fn ruled(prompt: &str) -> String {
+    if prompt.contains(RULES) { prompt.to_string() } else { format!("{}\n\n{RULES}", prompt.trim_end()) }
+}
+
+/// Why a child whose turn ended did not do its work (OC07), from its last
+/// message, what it was refused, whether it `acted` (any call of its tools
+/// went through) and whether it `changed` anything; none when nothing says
+/// so. It says itself that it did not (`RULES`); it says it will go on
+/// later, which nothing lets it; it was refused all it tried and changed
+/// nothing; or it said and changed nothing at all. A review that read the
+/// code, one of its commands refused, did its work.
+pub fn unfinished(summary: &str, denied: &[String], acted: bool, changed: bool) -> Option<String> {
+    let text = summary.trim();
+    // As `RULES` has it: how the message begins, however it is written.
+    // Further on only in its capitals, since a report may well have a line
+    // on what it left alone ("Not done: the docs").
+    let said = |(n, l): (usize, &str)| {
+        let l = l.trim_start_matches(['*', '#', '>', '_', '-', '`', ' ']);
+        l.get(..8).filter(|s| *s == "NOT DONE" || n == 0 && s.eq_ignore_ascii_case("not done")).map(|_| l[8..].trim_start_matches(['*', '_', ':', '.', ' ']).trim().to_string())
+    };
+    if let Some(why) = text.lines().enumerate().find_map(said) {
+        return Some(if why.is_empty() { "it said the task is not done".into() } else { format!("it said the task is not done: {}", cut(&why)) });
+    }
+    if let Some(line) = goes_on_later(text) {
+        return Some(format!("it ended its turn to go on later, and nothing starts it again: {:?}", cut(line)));
+    }
+    if changed {
+        return None;
+    }
+    if !denied.is_empty() && !acted {
+        let more = denied.len().saturating_sub(3);
+        let named = denied.iter().take(3).map(|d| cut(d)).collect::<Vec<_>>().join("; ");
+        return Some(format!("it changed nothing, and what it asked to do was refused: {named}{}", if more > 0 { format!(" and {more} more") } else { String::new() }));
+    }
+    text.is_empty().then(|| "it changed nothing and said nothing".into())
+}
+
+/// At most 200 characters of one line.
+fn cut(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= 200 { line.to_string() } else { line.chars().take(199).chain(['…']).collect() }
+}
+
+/// The sentence at the end of `text` that says its author will go on once
+/// something it waits for is over, as an agent that is resumed says it.
+/// Only the last few are read: what comes before may tell of a wait that is
+/// over.
+fn goes_on_later(text: &str) -> Option<&str> {
+    const LAST: usize = 3;
+    const I_WILL: [&str; 8] = ["i'll ", "i will ", "i'm going to ", "i am going to ", "will continue", "will resume", "will report", "will follow up"];
+    const ONCE: [&str; 7] = ["when ", "once ", "after ", "as soon as ", "until ", "report back", "check back"];
+    const OVER: [&str; 11] = ["finish", "complete", "done", "pass", " end", "result", "return", "notif", "report back", "check back", "come back"];
+    const WAITS: [&str; 7] = ["waiting for ", "waiting on ", "i'm waiting", "i am waiting", "now waiting", "still waiting", "standing by"];
+    let sentences: Vec<&str> = text.lines().flat_map(|l| l.split_inclusive(". ")).map(str::trim).filter(|s| s.chars().any(char::is_alphabetic)).collect();
+    sentences[sentences.len().saturating_sub(LAST)..].iter().copied().find(|s| {
+        let s = s.to_lowercase().replace('’', "'");
+        let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let any = |of: &[&str]| of.iter().any(|w| s.contains(w));
+        WAITS.iter().any(|w| s.starts_with(w)) || (any(&I_WILL) && any(&ONCE) && any(&OVER))
+    })
 }
 
 /// The model a task runs on, resolved (D12); a command's none (FL25).
@@ -2749,6 +3126,8 @@ struct Finish {
     transport: Option<String>,
     key: Option<String>,
     denied: Vec<String>,
+    /// Any call of its tools went through.
+    acted: bool,
     peak_memory_bytes: Option<u64>,
 }
 
@@ -2760,10 +3139,12 @@ fn turn_ended(events: &[Value], child: &str) -> bool {
 fn finished(events: &[Value], child: &str) -> Option<Result<Finish, String>> {
     let events: Vec<LogEvent> = events.iter().filter_map(|e| serde_json::from_value::<LogEvent>(e.clone()).ok()).collect();
     let mut summary = String::new();
+    let mut acted = false;
     let mut turn = None;
     for e in events.iter().filter(|e| e.session_id == child) {
         match &e.body {
             LogBody::ItemCompleted { item: Item::AssistantText { text }, .. } => summary = text.clone(),
+            LogBody::ItemCompleted { item: Item::ToolResult { is_error, .. }, .. } => acted |= !is_error,
             LogBody::TurnCompleted { status, usage, error, peak_memory_bytes, .. } => turn = Some((*status, *usage, error.clone(), *peak_memory_bytes)),
             _ => {}
         }
@@ -2776,7 +3157,7 @@ fn finished(events: &[Value], child: &str) -> Option<Result<Finish, String>> {
     match result_of(&events, child) {
         Err(e) => Some(Err(e)),
         Ok(None) => None,
-        Ok(Some(r)) => Some(Ok(Finish { summary, usage, transport: r.transport, key: r.key, denied: r.denied, peak_memory_bytes })),
+        Ok(Some(r)) => Some(Ok(Finish { summary, usage, transport: r.transport, key: r.key, denied: r.denied, acted, peak_memory_bytes })),
     }
 }
 
@@ -2787,9 +3168,15 @@ pub type PlacerSource = Arc<dyn Fn() -> Option<Arc<Placer>> + Send + Sync>;
 /// The one line a finished task's answer starts with: where it ran, how
 /// long it took, what it spent and on which account, and its peak memory
 /// where its machine said: `done on mac-mini in 6m41s · 182k tokens
-/// (claude:work) · peak 3.1G memory`.
+/// (claude:work) · peak 3.1G memory`. One that ended with its work not done
+/// (OC07) starts `NOT DONE on mac-mini after 40s`, and one done that was
+/// refused something `done, with refusals, on mac-mini in 6m41s`.
 pub fn done_line(o: &Outcome, took: Duration) -> String {
-    let mut line = format!("done on {} in {} · {} tokens", clean(&o.machine), duration(took), count(o.usage.total().max(0) as u64));
+    let how = match &o.unfinished {
+        Some(_) => format!("NOT DONE on {} after {}", clean(&o.machine), duration(took)),
+        None => format!("done{} on {} in {}", if o.denied.is_empty() { "" } else { ", with refusals," }, clean(&o.machine), duration(took)),
+    };
+    let mut line = format!("{how} · {} tokens", count(o.usage.total().max(0) as u64));
     if !o.account.is_empty() {
         line.push_str(&format!(" ({})", clean(&o.account)));
     }
@@ -2814,6 +3201,7 @@ pub fn ran_line(o: &Outcome, took: Duration) -> String {
 /// for one that never reached a machine.
 pub fn failed_line(f: &Failure, took: Duration) -> String {
     match f {
+        Failure::Lost { machine } => format!("lost on {} after {}", clean(machine), duration(took)),
         Failure::Failed { machine, .. } | Failure::Offline { machine } | Failure::Asleep { machine } => format!("failed on {} after {}", clean(machine), duration(took)),
         _ => format!("failed after {}", duration(took)),
     }
@@ -2858,6 +3246,9 @@ fn bytes(n: u64) -> String {
 /// approvals it was denied (R-ALLOC-8, R-ALLOC-14).
 pub fn told(o: &Outcome) -> String {
     let mut text = o.summary.trim_end().to_string();
+    if let Some(why) = &o.unfinished {
+        text = format!("The task is not done: {}.\n\n{text}", clean(why).trim_end_matches('.'));
+    }
     text.push_str(&format!("\n\nRan on {}.", o.machine));
     if let Some(r) = &o.rerun {
         let mut r = r.clone();
@@ -3052,7 +3443,7 @@ mod tests {
     }
 
     fn ask<'a>(model: &'a ModelRef, host: Option<&'a HostPin>) -> Ask<'a> {
-        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, exact: false, host, needs: &[], task_memory: None }
+        Ask { origin: ORIGIN, clone_url: "https://github.com/acme/app.git", model, exact: false, host, needs: &[], task_memory: None, commands: false }
     }
 
     /// R-ALLOC-10: a host is a machine's name, any, or an OS filter.
@@ -3429,6 +3820,18 @@ mod tests {
         /// The person's machine names, which pins resolve by and lines
         /// show machines by (A20).
         names: Option<super::super::machine_names::Named>,
+        /// The child's machine says its process is gone (OC07), and how
+        /// often it was asked.
+        gone: std::sync::atomic::AtomicBool,
+        asked: AtomicUsize,
+        /// The child's process renews its session's lease (OC07).
+        renews: std::sync::atomic::AtomicBool,
+        /// Each job packed (OC07): its prompt and the changes it carries.
+        packed: Mutex<Vec<(String, Option<crate::worktree::frozen::Frozen>)>>,
+        /// Where each task's child was started, by the task (OC08), and the
+        /// tasks with a process of their own here.
+        kept: Mutex<HashMap<String, (JobAt, super::super::handoff::Bundle)>>,
+        run_here: Mutex<Vec<String>>,
     }
 
     impl Fake {
@@ -3444,6 +3847,18 @@ mod tests {
     struct Shared(Arc<Fake>);
 
     impl Fleet for Shared {
+        fn started(&self, id: &str, at: &JobAt, job: &super::super::handoff::Bundle) {
+            self.0.kept.lock().unwrap().insert(id.into(), (at.clone(), job.clone()));
+        }
+        fn started_before(&self, id: &str) -> Option<(JobAt, super::super::handoff::Bundle)> {
+            self.0.kept.lock().unwrap().get(id).cloned()
+        }
+        fn let_go(&self, id: &str) {
+            self.0.kept.lock().unwrap().remove(id);
+        }
+        fn runs_here(&self, id: &str) -> bool {
+            self.0.run_here.lock().unwrap().iter().any(|t| t == id)
+        }
         fn device(&self) -> String {
             "here-id".into()
         }
@@ -3473,7 +3888,8 @@ mod tests {
         fn close_store(&self, _: &JobStore) {
             self.0.closed.fetch_add(1, Ordering::SeqCst);
         }
-        fn pack_job(&self, _: &std::path::Path, session: &str, prompt: &str, _: bool) -> Result<super::super::handoff::Bundle, String> {
+        fn pack_job(&self, _: &std::path::Path, session: &str, prompt: &str, _: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<super::super::handoff::Bundle, String> {
+            self.0.packed.lock().unwrap().push((prompt.into(), state.cloned()));
             if self.0.too_big {
                 return Err(super::super::handoff::JOB_TOO_BIG.into());
             }
@@ -3485,9 +3901,16 @@ mod tests {
         fn spend_job(&self, _: &JobRef) {
             self.0.spent.fetch_add(1, Ordering::SeqCst);
         }
-        fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef) -> Result<LocalRun, String> {
-            let (usage, peak_memory_bytes) = self.0.local.ok_or("this machine has no way to run a child of its own here")?;
-            Ok(LocalRun { summary: "ran here".into(), usage, worktree: None, denied: Vec::new(), peak_memory_bytes })
+        fn run_local(&self, _spec: &TaskSpec, _model: &ModelRef, _: &Watched<'_>) -> Result<LocalRun, NotRun> {
+            let (usage, peak_memory_bytes) = self.0.local.ok_or_else(|| "this machine has no way to run a child of its own here".to_string())?;
+            Ok(LocalRun { summary: "ran here".into(), usage, worktree: None, denied: Vec::new(), acted: true, peak_memory_bytes })
+        }
+        fn child_gone(&self, _: &str, _: &str) -> bool {
+            self.0.asked.fetch_add(1, Ordering::SeqCst);
+            self.0.gone.load(Ordering::SeqCst)
+        }
+        fn child_lease(&self, _: &str, _: &str) -> Option<i64> {
+            self.0.renews.load(Ordering::SeqCst).then(now_ms)
         }
         fn stop(&self, child: &str) -> Result<(), String> {
             self.0.stopped.lock().unwrap().push(child.to_string());
@@ -3666,11 +4089,11 @@ mod tests {
     }
 
     fn quick() -> Timing {
-        Timing { recent: Duration::from_secs(30), answer_wait: Duration::from_secs(1), answer_grace: Duration::from_secs(1), offline_after: Duration::from_millis(150), poll: Duration::from_millis(5), max_wait: Duration::from_secs(30), grace: Duration::from_millis(50), cooldown: Duration::from_secs(30), wake_hold: Duration::from_secs(30), wake_backoff: Duration::from_secs(300) }
+        Timing { recent: Duration::from_secs(30), answer_wait: Duration::from_secs(1), answer_grace: Duration::from_secs(1), offline_after: Duration::from_millis(150), poll: Duration::from_millis(5), max_wait: Duration::from_secs(30), grace: Duration::from_millis(50), cooldown: Duration::from_secs(30), wake_hold: Duration::from_secs(30), wake_backoff: Duration::from_secs(300), quiet_after: Duration::from_millis(40), ask_every: Duration::from_millis(20) }
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None, commands: false, state: None, asked_by: None }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines
@@ -4161,7 +4584,7 @@ mod tests {
     /// FL05: the line's parts, as they read.
     #[test]
     fn fl05_the_done_and_failed_lines() {
-        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), chain_name: None, why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654), rerun: None };
+        let out = Outcome { summary: String::new(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage { input_tokens: 182_400, ..Usage::default() }, machine: "mac-mini".into(), chain_name: None, why: String::new(), account: "claude:work".into(), peak_memory_bytes: Some(3_328_599_654), rerun: None, unfinished: None };
         assert_eq!(done_line(&out, Duration::from_secs(401)), "done on mac-mini in 6m41s · 182k tokens (claude:work) · peak 3.1G memory");
         // An older target: no peak, and no account named.
         let old = Outcome { peak_memory_bytes: None, account: String::new(), usage: Usage { output_tokens: 740, ..Usage::default() }, ..out };
@@ -4299,6 +4722,268 @@ mod tests {
     fn fl09_the_most_a_task_waits_is_ten_minutes() {
         assert_eq!((MAX_WAIT, Timing::default().max_wait), (Duration::from_secs(600), Duration::from_secs(600)));
         assert_eq!(lines::waited(MAX_WAIT, "b is busy (load 9.8 on 8 cores)"), "no machine had room in 10m00s (b is busy (load 9.8 on 8 cores)), so it runs here anyway");
+    }
+
+    /// OC07: a machine without the memory for the task's learned size, or
+    /// under memory pressure, takes none, and that is not waited out: past
+    /// `max_wait` the task still waits, until the memory is there. A machine
+    /// only loaded takes it then, as before.
+    #[test]
+    fn oc07_memory_is_never_waited_out() {
+        let none = anthropic();
+        let mut m = machine("m", false);
+        cap(&mut m).free_memory = 6 << 30;
+        assert_eq!(short_of_memory(&m, &ask(&none, None)), None);
+        let large = Ask { task_memory: Some(8 << 30), ..ask(&none, None) };
+        assert_eq!(short_of_memory(&m, &large).as_deref(), Some("it has 6.0 GiB of memory to give, and the task needs 8.0 GiB"));
+        m.announcement.task_sizes.insert(ORIGIN.into(), 4 << 30);
+        assert_eq!(short_of_memory(&m, &large), None, "its own history first");
+        m.placed_recently = 1;
+        assert!(short_of_memory(&m, &large).is_some(), "what was just placed there counts");
+        m.placed_recently = 0;
+        cap(&mut m).memory_pressure = Some(40.0);
+        assert_eq!(short_of_memory(&m, &large).as_deref(), Some("its memory is under pressure (40% stalled)"));
+        assert_eq!(short_of_memory(&m, &Ask { model: &no_model(), ..large }), None, "a command waits there itself");
+
+        let brief = Timing { max_wait: Duration::from_millis(40), ..quick() };
+        let f = fleet(false, &[], &[]);
+        f.change(|here, _| cap(here).memory_pressure = Some(40.0));
+        let p = Placer::with(Box::new(Shared(f.clone())), brief);
+        let h = p.start(spec(), Here::Caller);
+        let Ok(Progress::Waiting { why }) = p.placed(&h, Duration::from_millis(300)) else { panic!("it ran on a machine under pressure") };
+        assert!(why.contains("memory"), "{why}");
+        f.change(|here, _| cap(here).memory_pressure = None);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Here { .. })), "once it has the memory");
+        let f = fleet(true, &[], &[]);
+        let p = Placer::with(Box::new(Shared(f)), brief);
+        let h = p.start(spec(), Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Here { .. })), "busy builds are waited out");
+    }
+
+    /// OC07: a task pinned to a machine without the memory for it waits for
+    /// that machine, whether its announcement says so or it refuses the task
+    /// itself, and runs there once it has it.
+    #[test]
+    fn oc07_a_pinned_task_waits_for_its_machines_memory() {
+        let pinned = || TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() };
+        let f = fleet(false, &["b"], &[("b", vec![refused("no_room"), started()])]);
+        *f.events.lock().unwrap() = completed_child();
+        f.change(|_, others| cap(&mut others[0]).free_memory = 1 << 30);
+        let p = Placer::with(Box::new(Shared(f.clone())), Timing { recent: Duration::from_millis(100), ..quick() });
+        let h = p.start(pinned(), Here::Caller);
+        let Ok(Progress::Waiting { why }) = p.placed(&h, Duration::from_millis(100)) else { panic!("not waiting") };
+        assert_eq!(why, "b has no room for it now (it has 1.0 GiB of memory free)");
+        assert!(f.sent.lock().unwrap().is_empty(), "nothing is sent there");
+        f.change(|_, others| cap(&mut others[0]).free_memory = 16 << 30);
+        assert!(matches!(p.wait(&h, Duration::from_secs(10)), Ok(Progress::Done(_))));
+        assert_eq!(f.sent.lock().unwrap().len(), 2, "refused for room once, and sent again");
+        // Any other refusal fails a pinned task at once, as before.
+        let f = fleet(false, &["b"], &[("b", vec![refused("no_slot")])]);
+        let p = placer(&f);
+        let h = p.start(pinned(), Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Err(Failure::NoMachine(_))));
+    }
+
+    /// OC07: a task that will run commands goes only to a machine whose
+    /// person let them run; one that did not is ruled out before anything is
+    /// sent, with the one command that lets it. A task that runs none goes
+    /// anywhere, as before.
+    #[test]
+    fn oc07_a_task_that_runs_commands_is_refused_before_it_starts() {
+        let runs = || TaskSpec { host: Some(HostPin::Machine("b".into())), commands: true, ..spec() };
+        let with = |commands: Option<bool>| {
+            let f = fleet(false, &["b"], &[("b", vec![started()])]);
+            *f.events.lock().unwrap() = completed_child();
+            f.change(|_, others| others[0].announcement.commands = commands);
+            f
+        };
+        let f = with(Some(false));
+        let p = placer(&f);
+        let h = p.start(runs(), Here::Caller);
+        let Err(Failure::NoMachine(why)) = p.wait(&h, Duration::from_secs(5)) else { panic!("it was sent") };
+        assert!(why.ends_with("b does not let tasks run commands: at a terminal on b, run: gruntas server commands on"), "{why}");
+        assert_eq!((f.opened.load(Ordering::SeqCst), f.sent.lock().unwrap().len()), (0, 0));
+        let f = with(None);
+        let p = placer(&f);
+        let h = p.start(runs(), Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Err(Failure::NoMachine(why)) if why.contains("update gruntas there")));
+        let f = with(Some(true));
+        let p = placer(&f);
+        let h = p.start(runs(), Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Done(_))));
+        assert!(f.sent.lock().unwrap()[0].1.commands, "and it is told so");
+        let f = with(Some(false));
+        let p = placer(&f);
+        let h = p.start(TaskSpec { commands: false, ..runs() }, Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Done(_))), "one that runs none");
+        // The only one that lets it turned it down for now: waited for, not
+        // given up, and it runs there next.
+        let f = fleet(false, &["b"], &[("b", vec![refused("no_slot"), started()])]);
+        *f.events.lock().unwrap() = completed_child();
+        f.change(|here, others| {
+            here.announcement.commands = Some(false);
+            others[0].announcement.commands = Some(true);
+        });
+        let p = Placer::with(Box::new(Shared(f.clone())), Timing { recent: Duration::from_millis(100), ..quick() });
+        let h = p.start(TaskSpec { host: None, ..runs() }, Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Done(_))));
+        assert_eq!(f.sent.lock().unwrap().len(), 2);
+        // Unpinned, it runs on one that lets it, here or elsewhere.
+        let none = anthropic();
+        let a = Ask { commands: true, ..ask(&none, None) };
+        let (mut here, mut b) = (machine("here", true), machine("b", false));
+        here.announcement.commands = Some(false);
+        b.announcement.commands = Some(true);
+        assert_eq!(choose(&[here, b], &a).unwrap().picks, [Pick::There(1)]);
+    }
+
+    /// OC07: a child whose process is gone on a machine that still announces
+    /// is lost, said so, and not run again; one asked about and running, and
+    /// one whose result was logged before it went, are not.
+    #[test]
+    fn oc07_a_child_whose_process_is_gone_is_lost() {
+        let at_b = || TaskSpec { host: Some(HostPin::Machine("b".into())), ..spec() };
+        let f = announcing(fleet(false, &["b"], &[("b", vec![started()])]));
+        let p = placer(&f);
+        let h = p.start(at_b(), Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_millis(400)), Ok(Progress::Running { .. })), "its machine says it runs");
+        assert!(f.asked.load(Ordering::SeqCst) > 1);
+        f.gone.store(true, Ordering::SeqCst);
+        let lost = p.wait(&h, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(lost, Failure::Lost { machine: "b".into() });
+        assert!(lost.to_string().starts_with("The task was lost on b: its process is gone"), "{lost}");
+        assert_eq!(failed_line(&lost, Duration::from_secs(70)), "lost on b after 1m10s");
+        assert_eq!(f.sent.lock().unwrap().len(), 1);
+        const { assert!(QUIET_AFTER.as_secs() + ASK_WAIT.as_secs() < 60 && ASK_EVERY.as_secs() + ASK_WAIT.as_secs() < 60) };
+
+        let f = announcing(fleet(false, &["b"], &[("b", vec![started()])]));
+        *f.events.lock().unwrap() = completed_child();
+        f.gone.store(true, Ordering::SeqCst);
+        let p = placer(&f);
+        let h = p.start(at_b(), Here::Caller);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Done(_))), "its result came first");
+    }
+
+    /// OC07: a child whose machine's server is stopped, so that nothing
+    /// announces the machine, and whose log is quiet, is neither stopped nor
+    /// run again elsewhere while its own process renews its lease, though
+    /// the machine last said it sleeps; once it no longer does, it is.
+    #[test]
+    fn oc07_a_child_that_outlives_its_server_is_not_run_again() {
+        for asleep in [false, true] {
+            let f = fleet(true, &["b", "c"], &[("b", vec![started()]), ("c", vec![Some(HostAnswer::Started { session_id: SECOND.into() })])]);
+            f.change(|_, others| cap(&mut others[1]).agent_slots.in_use = 1);
+            f.renews.store(true, Ordering::SeqCst);
+            f.asleep.store(asleep, Ordering::SeqCst);
+            f.logs.lock().unwrap().insert(CHILD.into(), Vec::new());
+            f.logs.lock().unwrap().insert(SECOND.into(), Vec::new());
+            let p = placer(&f);
+            let h = p.start(spec(), Here::Caller);
+            // Well past `offline_after` and the grace together.
+            let now = p.wait(&h, Duration::from_millis(1200));
+            assert!(matches!(&now, Ok(Progress::Running { child, .. }) if child == CHILD), "asleep {asleep}: {now:?}");
+            assert_eq!((f.stopped.lock().unwrap().len(), f.sent.lock().unwrap().len()), (0, 1));
+            f.asleep.store(false, Ordering::SeqCst);
+            f.renews.store(false, Ordering::SeqCst);
+            let until = Instant::now() + Duration::from_secs(10);
+            while f.sent.lock().unwrap().len() < 2 {
+                assert!(Instant::now() < until, "its process gone too, it is run again");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(*f.stopped.lock().unwrap(), [CHILD]);
+            p.cancel(&h);
+        }
+    }
+
+    /// OC08: a task whose follower went with its process is taken up by the
+    /// next one handed it under the same id: the child that runs is followed
+    /// and its result landed, or its process here waited for, and nothing is
+    /// placed again. A task started afresh under an id of its own is.
+    #[test]
+    fn oc08_a_task_started_before_is_followed_and_not_placed_again() {
+        let f = announcing(fleet(true, &["b"], &[("b", vec![started()])]));
+        let first = placer(&f);
+        let h = first.start(spec(), Here::Worktree);
+        assert!(matches!(first.placed(&h, Duration::from_secs(5)), Ok(Progress::Running { .. })));
+        let at = f.kept.lock().unwrap()[&h.id].0.clone();
+        assert_eq!((at.machine.as_str(), at.child.as_str(), at.job_session.as_str(), at.account.as_str()), ("b", CHILD, "job-session", "anthropic"));
+        // The next process's: it knows only the id and what was asked.
+        let second = placer(&f);
+        let again = second.start_as(h.id.clone(), spec(), Here::Worktree);
+        assert!(matches!(second.placed(&again, Duration::from_secs(5)), Ok(Progress::Running { machine, child, .. }) if machine == "b" && child == CHILD));
+        first.cancel(&h);
+        assert!(first.wait(&h, Duration::from_secs(5)).is_err());
+        *f.events.lock().unwrap() = completed_child();
+        let Ok(Progress::Done(out)) = second.wait(&again, Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.machine.as_str(), out.account.as_str(), out.why.as_str()), ("b", "anthropic", at.why.as_str()));
+        assert_eq!((f.sent.lock().unwrap().len(), f.landed.lock().unwrap().len()), (1, 1), "sent once, landed once");
+
+        let f = fleet(true, &["b"], &[]);
+        f.run_here.lock().unwrap().push("t".into());
+        let f = Arc::new(Fake { local: Some((Usage::default(), None)), ..Arc::try_unwrap(f).ok().unwrap() });
+        let p = placer(&f);
+        let Ok(Progress::Done(out)) = p.wait(&p.start_as("t".into(), spec(), Here::Worktree), Duration::from_secs(5)) else { panic!("not done") };
+        assert_eq!((out.summary.as_str(), f.sent.lock().unwrap().len()), ("ran here", 0), "busy as this machine is, its process is here");
+    }
+
+    /// OC07: a turn that ended without doing its work says why: by its own
+    /// word, by saying it will go on later, by having been refused all it
+    /// asked, or by having done nothing. Finished work is not taken for it.
+    #[test]
+    fn oc07_a_turn_that_ended_without_its_work_is_not_done() {
+        let denied = ["bash: cargo test".to_string()];
+        let not = |summary: &str, denied: &[String], changed: bool| unfinished(summary, denied, false, changed).unwrap_or_else(|| panic!("read as done: {summary:?}"));
+        assert_eq!(not("NOT DONE: no Xcode here.", &[], true), "it said the task is not done: no Xcode here.");
+        assert_eq!(not("I looked at it.\n\n**NOT DONE**", &[], false), "it said the task is not done");
+        for later in [
+            "The build is running. I'll continue when the tests finish.",
+            "Started the suite in the background.\n\nI’ll report back once it completes.",
+            "I will push the branch as soon as the checks pass.",
+            "Waiting for the build to finish.",
+            "Tests are running; I'll go on once they are done.",
+        ] {
+            assert!(not(later, &[], true).starts_with("it ended its turn to go on later"), "{later}");
+        }
+        assert_eq!(not("I could not run anything.", &denied, false), "it changed nothing, and what it asked to do was refused: bash: cargo test");
+        assert_eq!(not(" ", &[], false), "it changed nothing and said nothing");
+        for done in [
+            ("Fixed the test. All 40 pass.", true),
+            ("The cause is in `parse`: it drops the last line once the buffer is full.", false),
+            ("I waited until the build finished. Then I fixed the lint. Everything passes. The change is in lib.rs. Nothing else is left.", true),
+            ("When the server starts, it now reads the config once.", true),
+            ("After the migration completes, restart the server.", true),
+        ] {
+            assert_eq!(unfinished(done.0, &[], true, done.1), None, "{}", done.0);
+        }
+        assert_eq!(not("Not done: no Xcode here.", &[], true), "it said the task is not done: no Xcode here.");
+        assert_eq!(unfinished("The parser is fixed.\n\nNot done: the docs, which you said to leave.", &[], true, true), None, "what it left alone");
+        assert_eq!(unfinished("The bug is in `parse`.", &denied, true, false), None, "it read the code, and one command was refused");
+        assert_eq!(unfinished("Fixed it; one command was refused.", &denied, false, true), None, "it did change something, and what was refused is listed");
+        // Never said to be done, and told first.
+        let o = Outcome { summary: "x".into(), applied: Vec::new(), kept: None, denied: Vec::new(), usage: Usage::default(), machine: "b".into(), chain_name: None, why: String::new(), account: String::new(), peak_memory_bytes: None, rerun: None, unfinished: Some("it said so".into()) };
+        assert!(done_line(&o, Duration::from_secs(40)).starts_with("NOT DONE on b after 40s"));
+        assert!(told(&o).starts_with("The task is not done: it said so.\n\nx"));
+        let refused = Outcome { unfinished: None, denied: denied.to_vec(), ..o };
+        assert!(done_line(&refused, Duration::from_secs(40)).starts_with("done, with refusals, on b in 40s"));
+    }
+
+    /// OC07: a child is told once that it has one turn; the job carries only
+    /// the asker's own changes; and a refused child that changed nothing is
+    /// an outcome that says it is not done.
+    #[test]
+    fn oc07_a_job_says_its_rules_and_carries_its_askers_changes() {
+        let f = fleet(false, &["b"], &[("b", vec![started()])]);
+        let mut events = completed_child();
+        events[2] = event(LogBody::TaskResult { turn_id: "t".into(), transport: None, key: None, against: "snap".into(), denied: vec!["bash: cargo test".into()], error: None });
+        *f.events.lock().unwrap() = events;
+        let p = placer(&f);
+        let state = Some(crate::worktree::frozen::Frozen { head: "abc".into(), tree: Some("def".into()), untracked: Vec::new() });
+        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), state: state.clone(), ..spec() }, Here::Caller);
+        let Ok(Progress::Done(o)) = p.wait(&h, Duration::from_secs(5)) else { panic!("it ran") };
+        assert!(o.unfinished.is_some_and(|w| w.contains("bash: cargo test")));
+        let packed = f.packed.lock().unwrap().clone();
+        assert_eq!(packed, [(format!("fix the test\n\n{RULES}"), state)]);
+        assert_eq!(ruled(&packed[0].0), packed[0].0, "once");
     }
 
     /// FL10: a machine that says it is about to sleep is passed by, with

@@ -165,6 +165,36 @@ fn ga06_an_idle_session_gets_a_message_as_a_prompt() {
     daemon.join().unwrap().unwrap();
 }
 
+/// OC08: a session gruntas runs that delegated a task is woken with its end:
+/// idle, by a turn of its own, in the mode its last one ran in, and once;
+/// whatever the machine's `steer` setting lets others do.
+#[test]
+fn oc08_a_gruntas_run_session_is_woken_with_its_tasks_end() {
+    use gruntas_harness::handles::{self, End, Handle, Kind, Post};
+    let home = Home::new("woken", None);
+    let gruntas = home.root.join("home/.gruntas");
+    std::fs::create_dir_all(&gruntas).unwrap();
+    std::fs::write(gruntas.join("config.json"), r#"{"steer":"children"}"#).unwrap();
+    let daemon = home.serve();
+    let session = rt().block_on(async {
+        let c = home.client().await;
+        let (tx, _rx) = mpsc::channel(256);
+        c.execute(prompt("first"), tx).await.unwrap().unwrap().session_id
+    });
+    let sessions = log::sessions_dir(&home.env()).unwrap();
+    let mode = |n: usize| log::read_events(&sessions.join(&session).join(log::EVENTS_FILE)).unwrap().into_iter().filter_map(|e| match e.body { gruntas_harness::protocol::LogBody::TurnStarted { permission_mode, .. } => Some(permission_mode), _ => None }).nth(n);
+    let h = Handle::new(&gruntas_store::new_id(), Kind::Task, "tidy the docs", Some(session.clone()));
+    let dir = handles::create(&gruntas, &h, None).unwrap();
+    handles::end(&dir, End::new("lost", "its process was killed twice", serde_json::json!({ "machine": "desk" })));
+    let post = Post::new(gruntas.clone(), home.socket().parent().unwrap().to_path_buf(), sessions.clone(), "test".into());
+    assert!(handles::tell(&post, &dir) && handles::tell(&post, &dir));
+    let written = home.written_n(2);
+    assert_eq!(written.len(), 2, "one turn: {written:?}");
+    assert!(written[1].contains("steer from an agent on desk") && written[1].contains("(tidy the docs), was lost.") && written[1].contains("killed twice"), "{}", written[1]);
+    assert!(mode(0).is_some() && mode(1) == mode(0), "in the mode it ran in");
+    daemon.join().unwrap().unwrap();
+}
+
 /// A running gruntas-run session takes a message as a steer into its turn,
 /// and an interrupt stops that turn; with no turn, the interrupt is refused
 /// `nothing_running`.

@@ -191,7 +191,7 @@ impl<'a> Backlog<'a> {
             return Err(Changed::Conflict);
         }
         let by = self.me();
-        self.change(e, |t| t.state = TaskState::Running { by, at_ms: now_ms })
+        self.change(e, |t| t.state = TaskState::Running { by, at_ms: now_ms, unreachable: false })
     }
 
     /// `e` taken out of the backlog.
@@ -255,7 +255,7 @@ pub(crate) mod tests {
     use gruntas_client::store::backlog::Priority;
 
     pub fn task(id: &str, priority: Priority, queued_at_ms: i64) -> BacklogTask {
-        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), priority, queued_at_ms, queued_by: "aa".repeat(16), job: "am9i".into(), state: TaskState::Waiting }
+        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority, queued_at_ms, queued_by: "aa".repeat(16), asked_by: None, job: "am9i".into(), state: TaskState::Waiting }
     }
 
     /// FL19: a task queued on one machine is in the backlog another reads;
@@ -281,7 +281,7 @@ pub(crate) mod tests {
         let won = desk.claim(&read, 10).unwrap();
         assert_eq!(mini.claim(&read, 11), Err(Changed::Conflict), "the second claim conflicts");
         assert_eq!(mini.claim(&mini.find("t-1").unwrap(), 12), Err(Changed::Conflict), "a running task is not claimed again");
-        assert_eq!(won.task.state, TaskState::Running { by: desk.me(), at_ms: 10 });
+        assert_eq!(won.task.state, TaskState::Running { by: desk.me(), at_ms: 10, unreachable: false });
 
         assert_eq!(laptop.cancel(&laptop.find("t-1").unwrap(), 20).unwrap(), "asked to stop: the machine running it stops it");
         assert!(matches!(desk.find("t-1").unwrap().task.state, TaskState::Stopping { .. }));

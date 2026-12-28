@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:2600da9be85ea4049178eb2545fe0f2dc469915e13a5d55dc0458b8a577fd831 body sha256:d0b943e4605f1b4aca39af9683502b9f3cee4898c2afa7557a1b93492fabefef. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:b6f63cacaa8fde0b0ca1a17e831985d705f1d6b3a9f745e2dcf85844b4a5a258 body sha256:ab5df835488c696e5ee617e64e927ab19b773b179a60fe7b31e5679fb7185b1b. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -24430,6 +24430,9 @@ function spawnOnAccount(account2, o, onStderr) {
   child.stderr.on("data", onStderr);
   return child;
 }
+function bySignal(code, signal) {
+  return signal !== null || code === 137 || code === 143;
+}
 function childEnv(base, spec) {
   return {
     ...base,
@@ -24490,7 +24493,7 @@ var init_check = __esm({
 
 // src/claude/session.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-var LiveSession;
+var KILLED_WAIT_MS, LiveSession;
 var init_session = __esm({
   "src/claude/session.ts"() {
     init_mcp();
@@ -24499,6 +24502,7 @@ var init_session = __esm({
     init_transcript();
     init_check();
     init_util();
+    KILLED_WAIT_MS = 2e3;
     LiveSession = class {
       spec;
       sessionId;
@@ -24526,6 +24530,11 @@ var init_session = __esm({
       assistantEntries = /* @__PURE__ */ new Map();
       entryWaiters = /* @__PURE__ */ new Map();
       stderrTail = "";
+      /** How its process ended: true, by a signal. */
+      signalled;
+      markSignalled;
+      /** `close` was called: what ends it from then on is pi's own doing. */
+      closing = false;
       /** The tools Claude Code reports, against pi's. */
       check;
       constructor(spec, chain, count, sdkQuery) {
@@ -24538,6 +24547,9 @@ var init_session = __esm({
         this.check = new ToolCheck(spec.tools);
         this.exited = new Promise((r) => {
           this.markExited = r;
+        });
+        this.signalled = new Promise((r) => {
+          this.markSignalled = r;
         });
         const persist = spec.tools.length > 0 && !spec.restricted;
         this.q = sdkQuery({
@@ -24566,9 +24578,14 @@ var init_session = __esm({
             // The account's own Claude Code, started by gruntas (`gruntas run claude --account <name>
             // --no-plugin`), which keeps the account's login or key: none passes through here.
             pathToClaudeCodeExecutable: gruntasPath(process.env.PATH),
-            spawnClaudeCodeProcess: (o) => spawnOnAccount(spec.account.name, o, (d) => {
-              this.stderrTail = (this.stderrTail + d).slice(-2e3);
-            }),
+            spawnClaudeCodeProcess: (o) => {
+              const child = spawnOnAccount(spec.account.name, o, (d) => {
+                this.stderrTail = (this.stderrTail + d).slice(-2e3);
+              });
+              child.once("exit", (code, signal) => this.markSignalled(bySignal(code, signal)));
+              child.once("error", () => this.markSignalled(false));
+              return child;
+            },
             // pi's tools are an in-process server, which this does not touch; "argv" keeps any account's
             // Claude Code version working, where "initialize" needs the SDK's own or newer.
             mcpServersDelivery: "argv",
@@ -24694,7 +24711,14 @@ var init_session = __esm({
         } catch {
         }
       }
+      async killed() {
+        if (this.closing) return false;
+        let timer;
+        const late2 = new Promise((r) => timer = setTimeout(() => r(false), KILLED_WAIT_MS));
+        return Promise.race([this.signalled, late2]).finally(() => clearTimeout(timer));
+      }
       close() {
+        this.closing = true;
         if (this.dead) return;
         this.dead = true;
         this.input.close();
@@ -25366,6 +25390,7 @@ ${systemPrompt}
 </system-reminder>`;
   return { role: "user", content: [{ type: "text", text }], timestamp: 0 };
 }
+var GOES_ON = 3;
 var ClaudeSdkProvider = class {
   sessions = [];
   /** Every session whose process may still run, pooled or not: the leak backstop closes from here. */
@@ -25438,27 +25463,40 @@ var ClaudeSdkProvider = class {
         ...this.opts.restricted ? { restricted: true } : {},
         debug: this.opts.debug
       };
-      const attached = await this.attach(t, spec);
-      session2 = attached.session;
-      this.lastRoute = attached.route;
-      this.log(`route=${attached.route} account=${account2.name} session=${session2.sessionId} prefix=${attached.prefix}/${t.messages.length}`);
-      const payload = await options?.onPayload?.({ sessionId: session2.sessionId, route: attached.route, model: model.id, tail: t.messages.length - attached.prefix }, model);
-      void payload;
-      const tail = t.messages.slice(attached.prefix);
-      const results = tail.filter((m) => m.role === "toolResult");
-      const rest = tail.filter((m) => m.role !== "toolResult");
-      if (attached.route === "live" && session2.awaiting.size > 0) {
-        const extra = userTurnBlocks(rest);
-        if (extra.length > 0) session2.send(extra, "next");
-        for (const r of results) session2.deliver(r);
-      } else {
-        session2.send(userTurnBlocks(attached.prefix === 0 ? [contextMessage(t.systemPrompt), ...tail] : tail));
+      let step;
+      for (let kills = 1; ; kills++) {
+        const attached = await this.attach(t, spec);
+        session2 = attached.session;
+        this.lastRoute = attached.route;
+        this.log(`route=${attached.route} account=${account2.name} session=${session2.sessionId} prefix=${attached.prefix}/${t.messages.length}`);
+        const payload = await options?.onPayload?.({ sessionId: session2.sessionId, route: attached.route, model: model.id, tail: t.messages.length - attached.prefix }, model);
+        void payload;
+        const tail = t.messages.slice(attached.prefix);
+        const results = tail.filter((m) => m.role === "toolResult");
+        const rest = tail.filter((m) => m.role !== "toolResult");
+        if (attached.route === "live" && session2.awaiting.size > 0) {
+          const extra = userTurnBlocks(rest);
+          if (extra.length > 0) session2.send(extra, "next");
+          for (const r of results) session2.deliver(r);
+        } else {
+          session2.send(userTurnBlocks(attached.prefix === 0 ? [contextMessage(t.systemPrompt), ...tail] : tail));
+        }
+        session2.chain = t.chain[t.messages.length];
+        session2.count = t.messages.length;
+        step = await this.readStep(session2, model, options, stream, output, started, () => {
+          started = true;
+        });
+        if (step === "aborted" || step.ok || kills > GOES_ON || spec.restricted || !await session2.killed()) break;
+        this.log(`killed session=${session2.sessionId} kills=${kills}`);
+        if (kills === 1) this.opts.onGoesOn?.();
+        this.drop(session2);
+        session2.busy = false;
+        this.active.delete(session2);
+        output.content.length = 0;
+        Object.assign(output.usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
+        await pause((this.opts.goesOnAfterMs ?? 1e3) * kills, options?.signal);
+        if (options?.signal?.aborted) return fail("aborted", "Request was aborted");
       }
-      session2.chain = t.chain[t.messages.length];
-      session2.count = t.messages.length;
-      const step = await this.readStep(session2, model, options, stream, output, () => {
-        started = true;
-      });
       if (step === "aborted") return fail("aborted", "Request was aborted");
       if (!step.ok) {
         this.drop(session2);
@@ -25539,12 +25577,12 @@ var ClaudeSdkProvider = class {
   }
   /**
    * Consume Claude Code events until the current API response ends, emitting pi events.
-   * Returns the API message id, "aborted", or an error.
+   * Returns the API message id, "aborted", or an error. `begun`: pi was told of the message already.
    */
-  async readStep(session2, model, options, stream, output, onStart) {
+  async readStep(session2, model, options, stream, output, begun, onStart) {
     const signal = options?.signal;
     const blocks = output.content;
-    let started = false;
+    let started = begun;
     let messageId;
     let stopReason;
     let inResponse = false;
@@ -25743,6 +25781,18 @@ var ClaudeSdkProvider = class {
     for (const s of /* @__PURE__ */ new Set([...this.sessions, ...this.all])) this.drop(s);
   }
 };
+function pause(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", done, { once: true });
+  });
+}
 function mapStop(reason) {
   switch (reason) {
     case "tool_use":
@@ -25868,6 +25918,7 @@ var Rollover = class {
 
 // src/claude/extension.ts
 var PROVIDER = "gruntas";
+var GOES_ON2 = "Claude Code was stopped under this turn, so gruntas started it again: the turn goes on.";
 function rolloverUi(ctx) {
   return {
     hasUI: ctx.hasUI,
@@ -25915,7 +25966,8 @@ function installClaude(pi, runtime, accounts, opts = {}) {
     if (hit) rollover.hit(a.name, hit.resetsAt).catch(() => {
     });
   };
-  const provider = new ClaudeSdkProvider({ ...runtime, account: () => rollover.settled().then(() => accounts.current()), debug, onRateLimit });
+  const onGoesOn = () => ui?.notify(GOES_ON2, "info");
+  const provider = new ClaudeSdkProvider({ ...runtime, account: () => rollover.settled().then(() => accounts.current()), debug, onRateLimit, onGoesOn });
   accounts.onMove((to) => provider.retire(to.name));
   for (const event of ["session_start", "agent_start", "turn_start"]) pi.on(event, (_event, ctx) => void (ui = rolloverUi(ctx)));
   installPicker(pi, accounts, PROVIDER);

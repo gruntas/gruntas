@@ -55,6 +55,11 @@ use std::sync::{Arc, OnceLock};
 /// What `--worktree` outside a git repository is refused with.
 pub(super) const NEEDS_A_REPOSITORY: &str = "--worktree makes a git worktree of the repository you are in, and this directory is in none. Run gruntas from inside a repository, or drop --worktree";
 
+/// The state the worktree of this process's one session starts from, when
+/// it is not the checkout's as it is now: set by a delegated task's own
+/// process, to its asker's when it asked (OC07).
+pub(super) static STATE: OnceLock<worktree::frozen::Frozen> = OnceLock::new();
+
 /// Where gruntas's worktrees are.
 fn root(ctx: &Ctx) -> Result<PathBuf, Error> {
     gruntas_api::home::worktrees_root(ctx.io.env).ok_or_else(|| fail("no_home", "gruntas found no home directory to make worktrees under. Set HOME or XDG_DATA_HOME"))
@@ -111,6 +116,9 @@ pub(super) fn open(ctx: &mut Ctx, cwd: &Path, permissions: &permissions::Config,
     let root = root(ctx)?;
     let agent = agent_slot(ctx, registry);
     let (mut in_use, notes) = make(ctx, &root, cwd, permissions, registry, session, None)?;
+    // A task's own process keeps where it works, to come back to (OC08).
+    #[cfg(unix)]
+    gruntas_harness::detached::works_in(session, &in_use.worktree.path);
     in_use.agent = agent;
     Ok((in_use, notes))
 }
@@ -124,7 +132,10 @@ pub(super) fn make(ctx: &Ctx, root: &Path, cwd: &Path, permissions: &permissions
     let readying = worktree::Readying { policy: &policy, config: &registry.worktrees, builds: Some(&registry.builds), cancel: None, runtime, made: None };
     let made = match from {
         Some(commit) => worktree::open_at(cwd, root, owner, commit, &readying),
-        None => worktree::open(cwd, root, owner, &readying),
+        None => match STATE.get() {
+            Some(state) => worktree::open_frozen(cwd, root, owner, state, &readying),
+            None => worktree::open(cwd, root, owner, &readying),
+        },
     };
     made.map_err(|e| match e {
         worktree::Error::NotARepository => fail("not_a_repository", NEEDS_A_REPOSITORY),

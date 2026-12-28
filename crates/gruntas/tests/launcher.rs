@@ -981,6 +981,70 @@ fn rl06_an_attended_session_is_told_and_continues_after_exit() {
     assert_eq!(std::fs::read_to_string(spare.join(format!("projects/-r/{session}.jsonl"))).unwrap(), SAID, "the transcript, where --resume finds it");
 }
 
+/// OC08: an attended Claude Code that is killed is not one the person left:
+/// its session is resumed on the same account, told to go on with the turn
+/// that was under way, one line saying so. Killed again straight away, it
+/// stays ended; and one that exits by itself is not started again.
+#[test]
+fn oc08_an_attended_session_that_is_killed_goes_on() {
+    use gruntas_client::status::{Task, TaskState, TaskStatus};
+    use gruntas_harness::protocol::{Activity, Attendance, PluginHarness, Registration};
+    let b = Sandbox::new("oc08-killed");
+    let run = PathBuf::from("/tmp").join(format!("gruntas-oc08l-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&run);
+    std::fs::create_dir_all(&run).unwrap();
+    let (home, run_dir) = (b.root.join("home").display().to_string(), run.display().to_string());
+    let env = move |k: &str| match k {
+        "HOME" => home.clone(),
+        "XDG_RUNTIME_DIR" => run_dir.clone(),
+        _ => String::new(),
+    };
+    let daemon = gruntas_harness::daemon::dir(&env).unwrap();
+    let work = b.root.join("accounts/claude-work");
+    let session = "0190f3c1-8a2b-7c4d-9e5f-0a1b2c3d4e72";
+    let transcript = work.join(format!("projects/-r/{session}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, SAID).unwrap();
+    let runs = b.root.join("runs");
+    script(&b, "claude", &format!("echo \"$$ | $CLAUDE_CONFIG_DIR | $*\" >> '{}'\nwhile :; do sleep 0.05; done\n", runs.display()));
+    let launcher = b.command(&["run", "claude", "--account", "work", "--no-sandbox", "--model", "opus"]).env("XDG_RUNTIME_DIR", &run).stderr(Stdio::piped()).spawn().unwrap();
+    let nth = |n: usize| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let text = std::fs::read_to_string(&runs).unwrap_or_default();
+            if let Some(l) = text.lines().nth(n) {
+                return (l.split(' ').next().unwrap().parse::<u32>().unwrap(), l.to_string());
+            }
+            assert!(std::time::Instant::now() < until, "run {n} never started: {text}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // As the plugin's hooks register the session, in the middle of a turn.
+    let registers = |pid: u32| {
+        let mut r = gruntas_harness::daemon::registry::Registry::default();
+        r.apply(&Activity::Register(Registration { session_id: session.into(), harness: PluginHarness::Claude, harness_pid: Some(pid), config_home: Some(work.display().to_string()), cwd: Some("/r".into()), repository: None, transcript_path: Some(transcript.display().to_string()), attendance: Some(Attendance::Attended) }));
+        r.save(&daemon).unwrap();
+        let working = Task { id: session.into(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: "2026-12-27T10:00:00Z".into() }, history: Vec::new(), metadata: Default::default() };
+        std::fs::write(daemon.join(gruntas_harness::daemon::tasks::FILE), serde_json::json!({ "tasks": { session: { "task": working } } }).to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+    };
+    let kill = |pid: u32| assert!(Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    let (first, _) = nth(0);
+    registers(first);
+    kill(first);
+    let (second, said) = nth(1);
+    assert!(said.contains(&format!("{} | ", work.display())) && said.contains(&format!("--resume {session} --model opus You were stopped in the middle of this turn")), "{said}");
+    registers(second);
+    kill(second);
+    let o = launcher.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    let _ = std::fs::remove_dir_all(&run);
+    assert_eq!(o.status.code(), Some(137), "killed twice, it stays ended; {err}");
+    assert_eq!(err.lines().filter(|l| l.contains(session)).collect::<Vec<_>>(), [format!("gruntas: claude was killed, so session {session} goes on here in 3s. Press Ctrl-C to stop here")], "one line");
+    assert_eq!(std::fs::read_to_string(&transcript).unwrap(), SAID, "its transcript is where it was");
+    assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
+}
+
 /// RL07 fixtures: `claude:spare` on another login, `claude:same` on
 /// `claude:work`'s, `claude:out` signed out; the usage records say each
 /// one's login and `claude:work`'s windows. Every Claude Code fake answers

@@ -293,7 +293,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
     };
     let no_model = gruntas_client::protocol::ModelRef { instance: String::new(), model: String::new() };
     let (origin, url) = here.clone().unwrap_or_default();
-    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, exact: false, host: None, needs: &[], task_memory: None };
+    let ask = gruntas_harness::sync::placement::Ask { origin: &origin, clone_url: &url, model: &no_model, exact: false, host: None, needs: &[], task_memory: None, commands: false };
     let teammates: Vec<(&gruntas_harness::sync::placement::Candidate, Option<String>)> = shared.iter().map(|c| (c, gruntas_harness::sync::placement::teammate_ruled_out(c, &ask, &team, false))).collect();
     // This machine's learned sizes, for inspection (FL16): its own, never
     // another's.
@@ -401,6 +401,8 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
         let now_ms = now.as_millisecond();
         for (row, h) in json_rows.iter_mut().zip(&hosts) {
             row["silent"] = json!(h.silent());
+            // Whether tasks may run commands there unasked (OC07).
+            row["runsCommands"] = json!(h.announced.as_ref().and_then(|a| a.announcement.commands));
             let a = h.announced.as_ref();
             let why = gruntas_harness::sync::hosts::unready(a.map(|a| &a.announcement), a.is_some_and(|a| a.online), now_ms);
             row["ready"] = json!(why.is_none());
@@ -890,14 +892,20 @@ pub(super) fn source(f: &super::flags::Flags, local: bool) -> gruntas_harness::s
         if let Some(known) = cell.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             return known;
         }
-        let built = made(&f, local);
+        let built = made(&f, local, false);
         cell.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(built).clone()
     })
 }
 
+/// A `Placer` that places on any machine but this one: for a killed task it
+/// has no room to go on with (OC08, `comeback`).
+pub(super) fn away() -> Option<Arc<gruntas_harness::sync::placement::Placer>> {
+    made(&super::flags::Flags::default(), true, true)
+}
+
 /// A `Placer` over this machine's registry client, or none when sync is not
-/// set up here.
-fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::sync::placement::Placer>> {
+/// set up here; `away`, never on this machine.
+fn made(f: &super::flags::Flags, local: bool, away: bool) -> Option<Arc<gruntas_harness::sync::placement::Placer>> {
     use gruntas_harness::sync::{fleet::Registry as Fleet, placement::{Placer, Timing}};
     let (announcer, signing) = super::host::own_ctx(f, |ctx| ready(ctx).ok().and_then(|()| Some((announcer(ctx, false).ok()?, keys(ctx).ok()?.signing))))?;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
@@ -910,7 +918,11 @@ fn made(f: &super::flags::Flags, local: bool) -> Option<Arc<gruntas_harness::syn
     }
     fleet = fleet.with_builds(registry.builds.clone());
     if local {
-        fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone()));
+        let commands_flags = f.clone();
+        fleet = fleet.with_local(super::delegate::run_local()).with_resolver(super::delegate::resolver(registry, f.clone())).with_runs_commands(Box::new(move || super::host::own_ctx(&commands_flags, super::delegate::runs_commands)));
+    }
+    if away {
+        fleet = fleet.away();
     }
     Some(Placer::with(Box::new(fleet), Timing::from_env()))
 }
