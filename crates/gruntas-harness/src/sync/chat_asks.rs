@@ -365,4 +365,31 @@ mod tests {
         assert_eq!(asks.next().map(|a| a.message), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// OC04: a question not answered yet is kept past a reboot, which
+    /// empties the runtime directory, and so is what became of it since.
+    #[test]
+    fn oc04_a_question_not_answered_yet_outlives_a_reboot() {
+        let root = std::env::temp_dir().join(format!("gruntas-oc04-asks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, home) = (root.join("run"), root.join("home"));
+        let boot = || {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            lasting::keep_in(&dir, &home).unwrap();
+        };
+        // One an older gruntas kept in the runtime directory is moved.
+        std::fs::create_dir_all(&dir).unwrap();
+        let asks = Asks::none(&dir);
+        let first = asks.placing("u1", 1, "why?", None, Timestamp::now()).unwrap();
+        asks.step(&first, Step::Waiting).unwrap();
+        lasting::keep_in(&dir, &home).unwrap();
+        for step in [Step::Waiting, Step::Running] {
+            boot();
+            let (asks, lost) = Asks::open(&dir);
+            assert_eq!((asks.next().map(|a| (a.text, a.step)), lost), (Some(("why?".to_string(), step)), false));
+            asks.step(&first, Step::Running).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
