@@ -16,6 +16,9 @@ import { limitHit, Rollover, usagePayload, type Next, type Ui } from './rollover
 
 export const PROVIDER = 'gruntas'
 
+/** What the person is told, once a turn, when its Claude Code was killed (the provider's `onGoesOn`). */
+export const GOES_ON = 'Claude Code was stopped under this turn, so gruntas started it again: the turn goes on.'
+
 /** What the provider needs that only a real pi and the Agent SDK give. */
 export type Runtime = Pick<ProviderOptions, 'createSession' | 'ai'>
 
@@ -93,7 +96,8 @@ export function installClaude(pi: ExtensionAPI, runtime: Runtime, accounts: Acco
     // Never a rejection pi would die of.
     if (hit) rollover.hit(a.name, hit.resetsAt).catch(() => {})
   }
-  const provider = new ClaudeSdkProvider({ ...runtime, account: () => rollover.settled().then(() => accounts.current()), debug, onRateLimit })
+  const onGoesOn = () => ui?.notify(GOES_ON, 'info')
+  const provider = new ClaudeSdkProvider({ ...runtime, account: () => rollover.settled().then(() => accounts.current()), debug, onRateLimit, onGoesOn })
   accounts.onMove(to => provider.retire(to.name))
   for (const event of ['session_start', 'agent_start', 'turn_start'] as const) pi.on(event, (_event: unknown, ctx: any) => void (ui = rolloverUi(ctx)))
   installPicker(pi, accounts, PROVIDER)

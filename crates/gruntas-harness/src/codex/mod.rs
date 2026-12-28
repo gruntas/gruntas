@@ -1292,7 +1292,11 @@ impl Proc {
 
     fn died(&mut self, while_doing: &str) -> EngineError {
         self.exited = true;
-        let status = self.child.try_wait().ok().flatten().map(|s| format!(" ({s})")).unwrap_or_default();
+        let status = crate::group::ended(|| self.child.try_wait().ok().flatten());
+        // Killed under a task that comes back from it, this process goes too.
+        #[cfg(unix)]
+        crate::detached::backend_ended(status);
+        let status = status.map(|s| format!(" ({s})")).unwrap_or_default();
         let said = tail(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
         let said = if said.is_empty() { String::new() } else { format!(": {said}") };
         EngineError::new("backend_exited", format!("codex app-server exited{status} {while_doing}{said}. The session is kept. Continue it with --resume"))

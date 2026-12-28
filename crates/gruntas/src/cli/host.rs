@@ -174,10 +174,15 @@ pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     let beside = Beside { introductions: Some(introductions.clone()), joins: Some(joins), announced: Some(announced.clone()), upgrade: shown, tasks: tasks.clone() };
     let auto = gruntas_harness::sync::auto::Supervisor::spawn(auto_sync(ctx, &socket, sessions.clone(), bridged.clone(), trusted, &permissions, beside), turns_rx);
     // Those an earlier daemon left running, and this one's, followed: one
-    // whose process is gone is said lost where it was asked.
+    // that was killed is started again once, then said lost where it was
+    // asked.
     if let (Some(s), Some(dir)) = (tasks, socket.parent()) {
         let flags = ctx.f.clone();
-        gruntas_harness::detached::follow(s.home, dir.to_path_buf(), Box::new(move || own_ctx(&flags, super::backlog::settle)));
+        gruntas_harness::detached::follow(s.clone(), dir.to_path_buf(), Box::new(move || own_ctx(&flags, super::backlog::settle)));
+        // What sessions here delegated, followed when the gruntas-mcp that did
+        // is gone, and each end said to the session that asked (OC08).
+        let post = gruntas_harness::handles::Post::new(s.home.clone(), dir.to_path_buf(), sessions.clone(), super::running_version());
+        gruntas_harness::handles::follow(s, post, Box::new(super::backlog::ends));
     }
     // The store's lists (central state D4): this daemon's handle on them,
     // connected at the first list change that needs it, off its thread.
@@ -331,11 +336,18 @@ pub(super) fn task(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let home = gruntas_api::home::dir(ctx.io.env)?;
     let dir = detached::dir(&home, id).ok_or_else(|| fail("bad_args", format!("{id:?} is no task id")))?;
     let live = detached::claim(&dir).map_err(|e| fail("host_failed", e))?;
-    detached::yield_memory();
+    // It was killed, and this process goes on with it (OC08).
+    let back = detached::read(&dir).is_some_and(|r| r.back.is_some());
+    detached::mine(&dir);
     let ran = match detached::take_work(&dir).map_err(|e| fail("host_failed", e))? {
         Work::Local(l) => super::delegate::run_task(ctx, &dir, l),
-        work => hosted(ctx, &dir, work),
+        work => hosted(ctx, &dir, work, back),
     };
+    detached::winding_up();
+    if let (true, Err(e)) = (back, &ran) {
+        // The machine that sent it asks here what became of it.
+        detached::lose(&dir, &format!("it was killed, and could not go on: {}", e.fix()));
+    }
     live.end();
     ran
 }
@@ -348,9 +360,20 @@ const BRIDGE_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
 /// A task another machine sent, run to its end in this process: a daemon of
 /// its own for the child's one session, on a socket of its own, the bridge
 /// that syncs it, and the host's side of the task (`commands::run_detached`).
-/// The server is not in it: it may stop, and another take its place.
-fn hosted(ctx: &mut Ctx, dir: &std::path::Path, work: gruntas_harness::detached::Work) -> Result<(), Error> {
-    use gruntas_harness::{detached, sync::{auto, commands}};
+/// The server is not in it: it may stop, and another take its place. One
+/// that was killed (`back`) goes on in the child's session, once there is
+/// room for it, or is ended as another machine ended it (`comeback::sent`).
+fn hosted(ctx: &mut Ctx, dir: &std::path::Path, work: gruntas_harness::detached::Work, back: bool) -> Result<(), Error> {
+    use super::comeback::Sent;
+    use gruntas_harness::{detached, detached::Work, sync::{auto, commands}};
+    let lost = |e: String| fail("host_failed", e);
+    let goes_on = match &work {
+        Work::Run { task, .. } if back => Some(super::comeback::sent(dir, task, &log::sessions_dir(ctx.io.env)?).map_err(lost)?),
+        _ => {
+            detached::yield_memory();
+            None
+        }
+    };
     let config = prompt::config_json()?;
     let server_dir = daemon::dir(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
     let socket = detached::socket(&server_dir, dir).map_err(|e| fail("host_unavailable", e))?;
@@ -359,6 +382,12 @@ fn hosted(ctx: &mut Ctx, dir: &std::path::Path, work: gruntas_harness::detached:
     let (turns_tx, turns_rx) = auto::turn_hook();
     let bridged = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
     let sync = |ctx: &Ctx| auto_sync(ctx, &socket, sessions.clone(), bridged.clone(), trusted.clone(), &permissions, Beside::default());
+    if let Some(Sent::Away(stopped, done)) = &goes_on {
+        let c = sync(ctx);
+        let ended = c.announce.as_ref().ok_or_else(|| "this machine takes no tasks".to_string()).and_then(|o| commands::finish_away(&c, o, stopped, done));
+        detached::drop_socket(&socket);
+        return ended.map_err(lost);
+    }
     // The bridge's side announces nothing: the server does.
     let bridges = auto::Supervisor::spawn(auto::Config { announce: None, ..sync(ctx) }, turns_rx);
     let usage = gruntas_harness::usage::Usage::in_home(sessions.parent().unwrap_or(&sessions));
@@ -373,8 +402,13 @@ fn hosted(ctx: &mut Ctx, dir: &std::path::Path, work: gruntas_harness::detached:
     }
     let _ = detached::update(dir, |r| r.socket = Some(socket.clone()));
     let c = sync(ctx);
+    let mut ran = Ok(());
     if let Some(o) = &c.announce {
-        commands::run_detached(&c, o, &server_dir, work, &|a| detached::keep_answer(dir, &a));
+        match (goes_on, work) {
+            // Its memory stays booked until its turn is over.
+            (Some(Sent::Here(stopped, _room, prompt)), Work::Run { task, .. }) => ran = commands::resume_run(&c, o, &stopped, task, prompt).map_err(lost),
+            (_, work) => commands::run_detached(&c, o, &server_dir, work, &|a| detached::keep_answer(dir, &a)),
+        }
     }
     // The child's bridge stores its result once its turn is over, and its
     // worktree goes when that is done.
@@ -387,13 +421,14 @@ fn hosted(ctx: &mut Ctx, dir: &std::path::Path, work: gruntas_harness::detached:
     }
     bridges.stop(BRIDGE_WAIT);
     // Its daemon ends as the server's does on a signal, its backends with it.
+    detached::winding_up();
     if !served.is_finished() {
         // SAFETY: a signal to this very process, which its daemon handles.
         unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
     }
     let _ = served.join();
     detached::drop_socket(&socket);
-    Ok(())
+    ran
 }
 
 /// What the server's announcement has beside the sync itself, and a task's

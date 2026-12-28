@@ -99,6 +99,21 @@ pub const SILENT_VERSION: &str = "GRUNTAS_TEST_SILENT_VERSION";
 /// load and memory read as room whatever the runner is doing (`capacity`).
 pub const IDLE_ROOM: &str = "GRUNTAS_TEST_ROOM";
 
+/// What a debug build's test pins this machine's room to: whether it has
+/// some. `idle` does; `file:<path>` does while that file does not say
+/// `pressed`, so a test puts a machine under memory pressure and takes it
+/// off again.
+fn pinned_room() -> Option<bool> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let pin = std::env::var(IDLE_ROOM).ok()?;
+    match pin.strip_prefix("file:") {
+        Some(path) => Some(std::fs::read_to_string(path).map_or(true, |s| s.trim() != "pressed")),
+        None => (pin == "idle").then_some(true),
+    }
+}
+
 /// How soon a tick is tried again when the daemon did not answer: one
 /// starting has not bound its socket yet.
 const DAEMON_WAIT: Duration = Duration::from_secs(1);
@@ -317,12 +332,13 @@ pub(crate) fn tests_instance(name: &str) -> AnnouncedInstance {
 /// A release build reads the machine alone.
 pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool, daemon: Option<&Path>) -> presence::Capacity {
     let running = crate::builds::RUNNING.lock().unwrap_or_else(|e| e.into_inner()).count(Instant::now());
-    let idle = cfg!(debug_assertions) && std::env::var(IDLE_ROOM).is_ok_and(|v| v == "idle");
+    let pinned = pinned_room();
+    let idle = pinned.is_some();
     presence::Capacity {
         cores: u32::try_from(crate::builds::cores()).unwrap_or(u32::MAX).max(1),
         load_1m: if idle { 0.0 } else { load_1m() },
         free_memory: if idle { 16 << 30 } else { crate::builds::available_memory().unwrap_or(0) },
-        memory_pressure: if idle { None } else { crate::builds::memory_pressure() },
+        memory_pressure: if idle { pinned.filter(|room| !room).map(|_| 60.0) } else { crate::builds::memory_pressure() },
         build_slots: slots(builds.size(), builds.in_use().ok(), running),
         agent_slots: slots(agents.size(), agents.in_use().ok(), sessions_in_use(agents, daemon)),
     }
@@ -331,8 +347,8 @@ pub fn capacity(builds: &crate::slots::Pool, agents: &crate::slots::Pool, daemon
 /// This machine's memory now, as a task is admitted by it (OC07): the OS's,
 /// or a debug build's pinned one (`IDLE_ROOM`), as `capacity` reads it.
 pub fn memory() -> crate::builds::Memory {
-    if cfg!(debug_assertions) && std::env::var(IDLE_ROOM).is_ok_and(|v| v == "idle") {
-        return crate::builds::Memory { available: Some(16 << 30), ..Default::default() };
+    if let Some(room) = pinned_room() {
+        return crate::builds::Memory { available: Some(16 << 30), pressure: (!room).then_some(60.0), ..Default::default() };
     }
     crate::builds::Memory::now()
 }

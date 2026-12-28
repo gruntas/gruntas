@@ -109,6 +109,10 @@ mod project;
 #[cfg(all(feature = "harness", unix))]
 mod projects;
 #[cfg(all(feature = "harness", unix))]
+mod comeback;
+#[cfg(all(feature = "harness", unix))]
+pub(crate) mod handles;
+#[cfg(all(feature = "harness", unix))]
 mod placed;
 #[cfg(all(feature = "harness", unix))]
 pub(crate) mod backlog;
@@ -655,6 +659,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["server", "commands", ..] => accept::commands(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["host", "task", ..] => host::task(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["host", "handle", ..] => handles::run(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["server", "install", ..] | ["host", "enable", ..] => server::install(ctx),
         #[cfg(all(feature = "harness", unix))]

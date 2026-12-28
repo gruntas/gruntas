@@ -1329,6 +1329,7 @@ fn host_command() -> Command {
                 ..cmd("trial", "gruntas host trial <dir> <started> [start]", "Watch a new version's first start (auto-upgrade)")
             },
             Command { hidden: true, args: vec![arg("id", "The task's id", true)], ..cmd("task", "gruntas host task <id>", "Run one delegated task in a process of its own") },
+            Command { hidden: true, args: vec![arg("id", "The task's id", true)], ..cmd("handle", "gruntas host handle <id>", "Follow one delegated task to its end") },
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],

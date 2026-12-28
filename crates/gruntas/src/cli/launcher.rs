@@ -456,6 +456,12 @@ fn model_of(args: &[String]) -> Option<String> {
 /// (`--no-plugin`), gruntas becomes the harness (exec), so the program that
 /// started it has Claude Code's own stdio, signals and exit status: a
 /// session that never registers is not one the daemon moves.
+///
+/// A harness that was killed (SIGKILL: the machine ran out of memory, or
+/// what it ran under went) is not one the person left (OC08): its session is
+/// resumed here, on the same account, and a turn that was under way goes on.
+/// One line says so, and Ctrl-C within `STOP` leaves it ended, as for a
+/// person who killed it. Killed again within `KILLED_AGAIN`, it stays so.
 fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: String) -> Result<i32, Error> {
     use gruntas_harness::attended;
     if !req.plugin {
@@ -474,6 +480,7 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
     // bring it back (`blocked_until`), as it was when last left.
     let mut left: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut last = 0;
+    let mut came_back: Option<std::time::Instant> = None;
     loop {
         if plan.harness == Harness::Claude {
             claude_ready(ctx, &mut plan, true)?;
@@ -481,9 +488,11 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         let _ = ctx.io.stdout.flush();
         let _ = ctx.io.stderr.flush();
         let launched = attended::Launched { account: account.clone(), model: model.clone() };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
         let mark = |pid: u32| {
             if let Some(d) = daemon.as_ref().filter(|_| req.plugin) {
                 let _ = attended::mark(d, pid, &launched);
+                watch_session(d.clone(), pid, &seen);
             }
         };
         let Some(code) = child::run(&plan, mark).map_err(|e| fail("no_binary", format!("{} could not be started: {e}. Is it installed? gruntas providers list --check checks", plan.program.display())))? else {
@@ -495,6 +504,11 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
             return Ok(code.code);
         }
         let next = daemon.as_ref().and_then(|d| attended::take(d, code.pid));
+        let killed = code.signal == Some(libc::SIGKILL) && !code.ending && came_back.is_none_or(|at| at.elapsed() >= KILLED_AGAIN);
+        let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Killed, with no account queued: the same session, here.
+        let goes_on = seen.filter(|_| killed && next.is_none());
+        let next = next.or_else(|| goes_on.as_ref().map(|s| attended::Next { session: s.session.clone(), account: account.clone(), model: model.clone(), rung: gruntas_harness::ladder::Rung::SameHarness, transcript: s.transcript.clone(), picked: true }));
         // Told to end (a closed terminal, a kill): no harness starts again.
         let Some(next) = next.filter(|_| !code.ending) else { return Ok(code.code) };
         let now = gruntas_store::now_ms();
@@ -504,7 +518,13 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         }
         // Claude Code reads Ctrl-C as a key, never a signal: gruntas, which
         // has the terminal back, gives the person a moment to stop here.
-        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        if goes_on.is_some() {
+            came_back = Some(std::time::Instant::now());
+            let _ = writeln!(ctx.io.stderr, "gruntas: {} was killed, so session {} goes on here in {}s. Press Ctrl-C to stop here", plan.harness.name(), next.session, STOP.as_secs());
+            if child::stopped_within(STOP) {
+                return Ok(code.code);
+            }
+        } else if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             let _ = writeln!(ctx.io.stderr, "gruntas: session {} continues on {} in {}s. Press Ctrl-C to stop here", next.session, next.account, STOP.as_secs());
             if child::stopped_within(STOP) {
                 let _ = writeln!(ctx.io.stderr, "gruntas: stopped; session {} is not continued on {}", next.session, next.account);
@@ -539,16 +559,20 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         if !next.model.is_empty() {
             args.extend(["--model".to_string(), next.model.clone()]);
         }
+        if goes_on.as_ref().is_some_and(|s| s.working) && !empty {
+            args.push(GOES_ON.into());
+        }
         let r = launch::Request { harness: req.harness, mode: Mode::Attended, instance: to, hidden: req.hidden.clone(), plugin_dir: req.plugin_dir.clone(), gruntas: req.gruntas.clone(), sandbox: req.sandbox, plugin: req.plugin, egress: req.egress, args };
         let next_plan = launch::plan(&r, &|p| std::fs::read_to_string(p)).map_err(|e| fail("bad_flag", e))?;
         // Into the home the next run runs in, worked out the same way.
-        if let Some(t) = &found
+        if let Some(t) = found.as_ref().filter(|_| goes_on.is_none())
             && let Err(e) = carry(t, from_home.as_deref(), runs_in(&next_plan, to, ctx.io.env).as_deref(), plan.harness, &next.session)
         {
             ctx.warn(&format!("session {} was not continued on {}: {e}", next.session, to.name));
             return Ok(code.code);
         }
         let _ = match empty {
+            _ if goes_on.is_some() => Ok(()),
             true => writeln!(ctx.io.stderr, "gruntas: session {} had nothing said yet, so a new one starts on {}", next.session, to.name),
             false => writeln!(ctx.io.stderr, "gruntas: continuing session {} on {}", next.session, to.name),
         };
@@ -561,6 +585,41 @@ fn attended(ctx: &mut Ctx, req: &launch::Request, mut plan: Plan, mut model: Str
         left.insert(std::mem::replace(&mut account, next.account), until);
         model = next.model;
     }
+}
+
+/// How soon after a harness that was killed came back a second kill ends it.
+const KILLED_AGAIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What a session whose turn was under way as its harness was killed is
+/// sent as it comes back.
+const GOES_ON: &str = "You were stopped in the middle of this turn: the process you ran in was killed, and gruntas started you again. Commands you had running are gone. Check where things stand, then go on with what you were doing.";
+
+/// The session a running harness has, as the daemon knows it.
+struct Seen {
+    session: String,
+    transcript: Option<String>,
+    /// A turn was under way.
+    working: bool,
+}
+
+/// Keeps `seen` as the session of the harness `pid` for as long as it runs
+/// and `seen` is wanted: the daemon forgets a session whose harness is gone.
+fn watch_session(daemon: std::path::PathBuf, pid: u32, seen: &std::sync::Arc<std::sync::Mutex<Option<Seen>>>) {
+    use gruntas_harness::daemon::{registry::{alive, Registry as Sessions}, tasks::Tasks};
+    let seen = std::sync::Arc::downgrade(seen);
+    std::thread::spawn(move || loop {
+        let now = Sessions::read(&daemon).sessions().find(|r| r.harness_pid == Some(pid)).cloned();
+        let Some(keep) = seen.upgrade() else { return };
+        if let Some(r) = now {
+            let working = Tasks::read(&daemon).get(&r.session_id).is_some_and(|t| t.status.state == gruntas_client::status::TaskState::Working);
+            *keep.lock().unwrap_or_else(|e| e.into_inner()) = Some(Seen { session: r.session_id, transcript: r.transcript_path, working });
+        }
+        if !alive(pid) {
+            return;
+        }
+        drop(keep);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    });
 }
 
 /// How long gruntas waits, between one harness and the next, for a Ctrl-C.
@@ -716,10 +775,12 @@ mod child {
     use gruntas_harness::launch::Plan;
 
     /// How a harness ended: its pid, its exit code (128 + the signal that
-    /// ended it), and whether gruntas was told to end (SIGTERM, SIGHUP).
+    /// ended it, which is beside it), and whether gruntas was told to end
+    /// (SIGTERM, SIGHUP).
     pub(super) struct Ended {
         pub pid: u32,
         pub code: i32,
+        pub signal: Option<i32>,
         pub ending: bool,
     }
 
@@ -776,7 +837,7 @@ mod child {
         let status = child.wait();
         relay::CHILD.store(0, SeqCst);
         let status = status?;
-        Ok(Some(Ended { pid: child.id(), code: status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1), ending: relay::TOLD.load(SeqCst) != 0 }))
+        Ok(Some(Ended { pid: child.id(), code: status.code().or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1), signal: status.signal(), ending: relay::TOLD.load(SeqCst) != 0 }))
     }
 
     pub(super) fn command(plan: &Plan) -> std::process::Command {

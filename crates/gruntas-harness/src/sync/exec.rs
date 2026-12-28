@@ -400,6 +400,8 @@ pub struct Log {
     pub id: String,
     token: std::sync::Arc<std::sync::Mutex<String>>,
     writer: super::store::Writer,
+    /// The session's log on this machine, when it has one.
+    local: Option<crate::log::SessionLog>,
     /// The last event logged, which the next names as its parent.
     last: Option<String>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -415,10 +417,41 @@ impl Log {
         let me = a.device.to_string();
         let lease = a.api.acquire_lease(&made.id, &me, LEASE, relay).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
         let writer = super::store::Writer::take_up(a.api.clone(), made.keys, &made.id, made.wrapped, made.index, lease.fence)?;
-        let token = std::sync::Arc::new(std::sync::Mutex::new(lease.token));
+        let mut log = Log::held(a, made.id, lease.token, writer, None);
+        log.push(LogBody::SessionStarted { cwd: cwd.display().to_string(), gruntas_version: env!("CARGO_PKG_VERSION").into(), protocol_version: crate::protocol::PROTOCOL_VERSION, parent_session_id: None, agent: None, attendance: Some(crate::protocol::Attendance::Unattended), started_by_session_id: None, fenced: false });
+        log.flush()?;
+        Ok(log)
+    }
+
+    /// The log of the session `id`, which a process of this machine's was
+    /// killed in (OC08), taken up again to say how it ended: what it had
+    /// logged here and not yet stored goes first.
+    pub fn again(a: &super::announce::Announcer, sessions: &Path, id: &str) -> Result<Log, String> {
+        let s = a.api.show_sync_session(id).map_err(|e| e.fix())?;
+        let keys = super::store::open_session_key(&s, id, &a.keys, &a.chain, gruntas_client::session_record::Signer::EverHeld)?;
+        let index = super::store::open_index(&keys, id, &s.sealed_index)?;
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let lease = a.api.acquire_lease(id, &a.device.to_string(), LEASE, gruntas_api::relay_env(&a.api.base_url, &env)).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
+        let writer = super::store::Writer::take_up(a.api.clone(), keys, id, s.wrapped_key, index, lease.fence)?;
+        let (local, events) = crate::log::SessionLog::open(sessions, id).map_err(|e| e.message().to_string())?;
+        let stored = writer.stored_ids();
+        let mut log = Log::held(a, id.to_string(), lease.token, writer, Some(local));
+        for e in events.iter().filter(|e| !stored.contains(&e.id)) {
+            log.writer.push(serde_json::to_value(e).map_err(|e| e.to_string())?);
+        }
+        Ok(log)
+    }
+
+    /// The session `id`, whose lease `token` is held, and renewed, until
+    /// this is dropped.
+    fn held(a: &super::announce::Announcer, id: String, token: String, writer: super::store::Writer, local: Option<crate::log::SessionLog>) -> Log {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        let relay = gruntas_api::relay_env(&a.api.base_url, &env);
+        let me = a.device.to_string();
+        let token = std::sync::Arc::new(std::sync::Mutex::new(token));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Renewed while the command runs, which may be hours.
-        let (api, id, t, s) = (a.api.clone(), made.id.clone(), token.clone(), stop.clone());
+        let (api, session, t, s) = (a.api.clone(), id.clone(), token.clone(), stop.clone());
         let _ = std::thread::Builder::new().name("gruntas-run-lease".into()).spawn(move || {
             let mut since = Instant::now();
             while !s.load(std::sync::atomic::Ordering::SeqCst) {
@@ -428,15 +461,12 @@ impl Log {
                 }
                 since = Instant::now();
                 let held = t.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Ok(l) = api.renew_lease(&id, &me, &held, LEASE, relay) {
+                if let Ok(l) = api.renew_lease(&session, &me, &held, LEASE, relay) {
                     *t.lock().unwrap_or_else(|e| e.into_inner()) = l.token;
                 }
             }
         });
-        let mut log = Log { api: a.api.clone(), id: made.id, token, writer, last: None, stop };
-        log.push(LogBody::SessionStarted { cwd: cwd.display().to_string(), gruntas_version: env!("CARGO_PKG_VERSION").into(), protocol_version: crate::protocol::PROTOCOL_VERSION, parent_session_id: None, agent: None, attendance: Some(crate::protocol::Attendance::Unattended), started_by_session_id: None, fenced: false });
-        log.flush()?;
-        Ok(log)
+        Log { api: a.api.clone(), id, token, writer, local, last: None, stop }
     }
 
     fn token(&self) -> String {
@@ -444,6 +474,13 @@ impl Log {
     }
 
     fn push(&mut self, body: LogBody) {
+        if let Some(local) = &mut self.local {
+            match local.append(body) {
+                Ok(e) => self.writer.push(serde_json::to_value(e).unwrap_or_default()),
+                Err(e) => eprintln!("gruntas: a task's end was not logged here: {}", e.message()),
+            }
+            return;
+        }
         let id = gruntas_store::new_id();
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let ev = LogEvent { id: id.clone(), parent_id: self.last.replace(id), session_id: self.id.clone(), time_ms: at, body };
@@ -461,7 +498,7 @@ impl Log {
     /// and peak memory, and its artifacts' transport, stored under this
     /// session, when there are any. Artifacts that cannot be stored are
     /// said in the text; the answer still comes back.
-    pub fn finish(mut self, ran: &Ran, artifacts: Result<Vec<Untracked>, String>) -> Result<(), String> {
+    pub fn finish(self, ran: &Ran, artifacts: Result<Vec<Untracked>, String>) -> Result<(), String> {
         let mut summary = ran.summary.clone();
         let stored = match artifacts {
             Ok(files) if files.is_empty() => None,
@@ -481,11 +518,37 @@ impl Log {
                 None
             }
         };
+        let (transport, key) = stored.unzip();
+        self.over(summary, (Usage::default(), ran.took, ran.peak_memory_bytes), |turn_id| LogBody::TaskResult { turn_id, transport, key, against: String::new(), denied: Vec::new(), error: None })
+    }
+
+    /// The end of a task that went on elsewhere (OC08), logged as its
+    /// child's bridge logs one that ended here: `done`'s answer, and what
+    /// its worktree now holds against the job's state.
+    pub fn finish_task(self, task: &super::commands::TaskRun, done: &super::placement::Outcome) -> Result<(), String> {
+        let stored = || -> Result<Option<(String, String)>, String> {
+            let b = handoff::pack_result(Path::new(&task.worktree), &task.snapshot, &self.id)?;
+            if b.diff.is_empty() && b.untracked.is_empty() {
+                return Ok(None);
+            }
+            let key: [u8; 32] = gruntas_client::e2e::random();
+            let sealed = gruntas_client::e2e::seal_transport(&key, &crate::daemon::ws::uuid(&self.id), &b.encode());
+            let t = self.api.put_transport(&self.id, &sealed, &self.token()).map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
+            Ok(Some((t.slug, handoff::key_hex(&key))))
+        };
+        let (transport, key) = stored()?.unzip();
+        let denied = task.denied.iter().chain(&done.denied).cloned().collect();
+        let against = task.snapshot.clone();
+        self.over(done.summary.clone(), (done.usage, Duration::ZERO, done.peak_memory_bytes), |turn_id| LogBody::TaskResult { turn_id, transport, key, against, denied, error: None })
+    }
+
+    /// A turn that ended logged: its answer `summary`, what it took, and
+    /// its `result`.
+    fn over(mut self, summary: String, (usage, took, peak): (Usage, Duration, Option<u64>), result: impl FnOnce(String) -> LogBody) -> Result<(), String> {
         let turn_id = gruntas_store::new_id();
         self.push(LogBody::ItemCompleted { turn_id: turn_id.clone(), item_id: gruntas_store::new_id(), item: Item::AssistantText { text: summary } });
-        self.push(LogBody::TurnCompleted { turn_id: turn_id.clone(), status: TurnStatus::Completed, usage: Usage::default(), duration_ms: ran.took.as_millis() as u64, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: ran.peak_memory_bytes });
-        let (transport, key) = stored.unzip();
-        self.push(LogBody::TaskResult { turn_id, transport, key, against: String::new(), denied: Vec::new(), error: None });
+        self.push(LogBody::TurnCompleted { turn_id: turn_id.clone(), status: TurnStatus::Completed, usage, duration_ms: took.as_millis() as u64, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: peak });
+        self.push(result(turn_id));
         // Tried again for a while: the answer is what the run was for.
         let mut tries = 0;
         loop {

@@ -157,16 +157,28 @@ fn named(registry: &Registry, name: &str) -> Result<ModelRef, String> {
 /// itself.
 pub fn run_local() -> RunLocal {
     Box::new(|spec, model, w| {
-        let mode = mode(CLONE.get().unwrap_or(&spec.cwd), &spec.cwd, spec.permission_mode.or(spec.session_mode), spec.commands)?;
-        let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: Some(mode), budget: spec.budget, cwd: spec.cwd.clone(), state: spec.state.clone() };
+        let local = || -> Result<Local, String> {
+            let asked = spec.permission_mode.or(spec.session_mode);
+            let mode = mode(CLONE.get().unwrap_or(&spec.cwd), &spec.cwd, asked, spec.commands)?;
+            Ok(Local { prompt: spec.prompt.clone(), model: model.clone(), mode: Some(mode), asked, budget: spec.budget, cwd: spec.cwd.clone(), state: spec.state.clone(), commands: spec.commands, needs: spec.needs.clone() })
+        };
         if OWN_PROCESS.load(std::sync::atomic::Ordering::SeqCst) {
-            let _room = admitted(&l.cwd, w.waiting);
-            return Ok(landed(turn(&l)?)?);
+            return Ok(landed(super::comeback::run(&local()?, w.waiting)?)?);
         }
         let home = gruntas_api::home::get().map_err(|e| e.fix())?;
         let rec = Record { asked_by: spec.asked_by.clone(), ..Record::new(w.id, Kind::Local, &spec.description) };
-        let (dir, _) = detached::create(&home, &rec, Some(&Work::Local(l)))?;
-        detached::Starter::new(gruntas_exe()?, home).start(&dir, &["host", "task", w.id], &spec.cwd)?;
+        // One that runs has its mode: only one to be started can be refused.
+        let there = detached::dir(&home, w.id).filter(|d| detached::read(d).is_some());
+        let (dir, fresh) = match there {
+            Some(dir) => (dir, false),
+            None => detached::create(&home, &rec, Some(&Work::Local(local()?)))?,
+        };
+        let starter = detached::Starter::new(gruntas_exe()?, home);
+        // One that was there is waited for: the asker's process went, and
+        // this one took its place (OC08).
+        if fresh {
+            starter.start(&dir, &["host", "task", w.id], &spec.cwd)?;
+        }
         let mut said = None;
         loop {
             if (w.cancelled)() {
@@ -182,7 +194,9 @@ pub fn run_local() -> RunLocal {
             match &now.ended {
                 Some(e) if e.how == How::Over => return Err(format!("its process ended and kept no result: its output is in {}", dir.join("log").display()).into()),
                 Some(_) => return Err(NotRun::Lost),
-                None if detached::gone(&dir, &now, jiff::Timestamp::now().as_millisecond()) => return Err(NotRun::Lost),
+                // Killed, it comes back once, whether or not a server looks
+                // after it here.
+                None if matches!(detached::tend(&starter, &dir, jiff::Timestamp::now().as_millisecond()), Some(detached::Tended::Lost(_))) => return Err(NotRun::Lost),
                 None => {}
             }
             if now.waiting != said {
@@ -309,17 +323,17 @@ pub(super) struct Kept {
 }
 
 /// `gruntas host task`'s work for a task of this machine's own: it waits
-/// for the memory the task needs, runs its turn, and keeps what it came to.
+/// for the memory the task needs, runs its turn, from where it stopped when
+/// it was killed (`comeback`), and keeps what it came to.
 pub(super) fn run_task(_: &mut Ctx, dir: &std::path::Path, l: Local) -> Result<(), Error> {
     OWN_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(state) = &l.state {
         let _ = super::own_worktree::STATE.set(state.clone());
     }
     let kept = std::env::set_current_dir(&l.cwd).map_err(|e| format!("{} could not be entered: {e}", l.cwd.display())).and_then(|()| {
-        let _room = admitted(&l.cwd, &|why| {
+        super::comeback::run(&l, &|why| {
             let _ = detached::update(dir, |r| r.waiting = why);
-        });
-        turn(&l)
+        })
     });
     let kept = kept.unwrap_or_else(|why| Kept { failed: Some(why), summary: String::new(), usage: Default::default(), worktree: None, denied: Vec::new(), acted: false, peak_memory_bytes: None });
     detached::keep_result(dir, &kept).map_err(|e| gruntas_api::fail("host_failed", e))
@@ -328,7 +342,7 @@ pub(super) fn run_task(_: &mut Ctx, dir: &std::path::Path, l: Local) -> Result<(
 /// The memory a task of `cwd`'s repository is learned to need, booked on
 /// this machine once it has it (OC07, `sizes::admit`), held while the task
 /// runs. Why it waits is told `waiting`, then none as it goes on.
-fn admitted(cwd: &std::path::Path, waiting: &dyn Fn(Option<String>)) -> Option<gruntas_harness::sizes::Running> {
+pub(super) fn admitted(cwd: &std::path::Path, waiting: &dyn Fn(Option<String>)) -> Option<gruntas_harness::sizes::Running> {
     use gruntas_harness::sizes;
     let home = gruntas_api::home::get().ok()?;
     let kind = gruntas_client::project::remote_url(cwd).map(|(origin, _)| sizes::task_kind(&origin));
@@ -354,10 +368,16 @@ fn admitted(cwd: &std::path::Path, waiting: &dyn Fn(Option<String>)) -> Option<g
 /// How often a task that found no memory looks again.
 const ROOM_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The task's one turn, in this process and its working directory: what
+/// The task's one turn, in this process and its working directory, or, with
+/// `resume`, that session's next one in the worktree it has (OC08): what
 /// came of it, its peak memory kept for the next task's size (FL16).
-fn turn(l: &Local) -> Result<Kept, String> {
-    let mut args: Vec<String> = ["-p", "--worktree", "--output-format", "json", "--model"].map(String::from).into();
+pub(super) fn turn(l: &Local, resume: Option<&str>) -> Result<Kept, String> {
+    let mut args: Vec<String> = vec!["-p".into()];
+    match resume {
+        Some(session) => args.extend(["--resume".to_string(), session.into()]),
+        None => args.push("--worktree".into()),
+    }
+    args.extend(["--output-format", "json", "--model"].map(String::from));
     args.push(l.model.to_string());
     if let Some(mode) = l.mode {
         args.extend(["--permission-mode".to_string(), mode.name().to_string()]);

@@ -53,6 +53,19 @@ impl Drop for Interrupts {
     }
 }
 
+/// What is kept of where the task of this id runs, the job it was sent
+/// included, let go with this: once this command returns, landed, failed or
+/// detached, nobody follows it.
+struct Kept(String);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Ok(home) = gruntas_api::home::get() {
+            gruntas_harness::handles::unplaced(&home, &self.0);
+        }
+    }
+}
+
 /// Whether the working tree around `cwd` has changes not yet committed.
 fn uncommitted(cwd: &std::path::Path) -> bool {
     gruntas_api::git::query(cwd).ok().and_then(|mut c| c.args(["status", "--porcelain"]).output().ok()).is_some_and(|o| o.status.success() && !o.stdout.is_empty())
@@ -103,6 +116,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     }
     let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, session_mode: None, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None, commands, state, asked_by };
     let h = placer.start(spec, Here::Worktree);
+    let _kept = Kept(h.id.clone());
     // Waiting for room (FL09): said once for each reason, until it is
     // placed or runs here anyway.
     let mut said = String::new();

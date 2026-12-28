@@ -7,7 +7,7 @@ import type { Query, query, SDKMessage, SDKUserMessage } from "@anthropic-ai/cla
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Tool, ToolResultMessage } from "@earendil-works/pi-ai";
-import { type Account, childEnv, gruntasPath, spawnOnAccount } from "./launch.ts";
+import { type Account, bySignal, childEnv, gruntasPath, spawnOnAccount } from "./launch.ts";
 import { MCP_PREFIX, MCP_SERVER, toolUseId } from "./transcript.ts";
 import { ToolCheck } from "./check.ts";
 import { AsyncQueue, errorText } from "./util.ts";
@@ -37,6 +37,9 @@ export interface SessionSpec {
 
 type CallToolResult = { content: any[]; isError?: boolean };
 
+/** How long a Claude Code whose stream ended has to be seen to exit. */
+const KILLED_WAIT_MS = 2_000;
+
 
 /** What the provider needs from a Claude Code session; LiveSession is the real one. */
 export interface ClaudeSession {
@@ -55,6 +58,8 @@ export interface ClaudeSession {
 	readonly events: AsyncQueue<SDKMessage>;
 	readonly exited: Promise<void>;
 	readonly stderr: string;
+	/** Whether its process was killed, with nobody here asking: known a moment after its stream ends. */
+	killed(): Promise<boolean>;
 	send(content: any[], priority?: "now" | "next" | "later"): void;
 	deliver(result: ToolResultMessage): void;
 	/** Transcript-entry uuid streamed for an API assistant message; waits briefly for its final SDK frame. */
@@ -97,6 +102,11 @@ export class LiveSession implements ClaudeSession {
 	private readonly assistantEntries = new Map<string, string>();
 	private readonly entryWaiters = new Map<string, Set<(uuid: string | undefined) => void>>();
 	private stderrTail = "";
+	/** How its process ended: true, by a signal. */
+	private readonly signalled: Promise<boolean>;
+	private markSignalled!: (killed: boolean) => void;
+	/** `close` was called: what ends it from then on is pi's own doing. */
+	private closing = false;
 	/** The tools Claude Code reports, against pi's. */
 	private readonly check: ToolCheck;
 
@@ -110,6 +120,9 @@ export class LiveSession implements ClaudeSession {
 		this.check = new ToolCheck(spec.tools);
 		this.exited = new Promise((r) => {
 			this.markExited = r;
+		});
+		this.signalled = new Promise((r) => {
+			this.markSignalled = r;
 		});
 
 		const persist = spec.tools.length > 0 && !spec.restricted;
@@ -140,10 +153,14 @@ export class LiveSession implements ClaudeSession {
 				// The account's own Claude Code, started by gruntas (`gruntas run claude --account <name>
 				// --no-plugin`), which keeps the account's login or key: none passes through here.
 				pathToClaudeCodeExecutable: gruntasPath(process.env.PATH),
-				spawnClaudeCodeProcess: (o) =>
-					spawnOnAccount(spec.account.name, o, (d) => {
+				spawnClaudeCodeProcess: (o) => {
+					const child = spawnOnAccount(spec.account.name, o, (d) => {
 						this.stderrTail = (this.stderrTail + d).slice(-2000);
-					}),
+					});
+					child.once("exit", (code, signal) => this.markSignalled(bySignal(code, signal)));
+					child.once("error", () => this.markSignalled(false));
+					return child;
+				},
 				// pi's tools are an in-process server, which this does not touch; "argv" keeps any account's
 				// Claude Code version working, where "initialize" needs the SDK's own or newer.
 				mcpServersDelivery: "argv",
@@ -283,7 +300,15 @@ export class LiveSession implements ClaudeSession {
 		} catch {}
 	}
 
+	async killed(): Promise<boolean> {
+		if (this.closing) return false;
+		let timer: NodeJS.Timeout | undefined;
+		const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), KILLED_WAIT_MS)));
+		return Promise.race([this.signalled, late]).finally(() => clearTimeout(timer));
+	}
+
 	close(): void {
+		this.closing = true;
 		if (this.dead) return;
 		this.dead = true;
 		this.input.close();

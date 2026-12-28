@@ -72,6 +72,13 @@ const QUIET_SECS: u64 = 60;
 /// A task that ends its turn to go on later, having done nothing.
 const GOES_ON_LATER: &str = "a-task-that-stops-to-wait-77e1";
 
+/// A task that makes `half.txt`, and would be a minute more at it: one to
+/// kill part way. Going on, it is told so in words that hold `GOES_ON`, and
+/// makes `rest.txt` in `REST_SECS`.
+const HALF_TASK: &str = "a-task-killed-half-way-51d3";
+const GOES_ON: &str = "ended part way";
+const REST_SECS: u64 = 4;
+
 /// The model each machine's fake `claude` plays: a section a prompt
 /// matches (`@when`), the marker for any other. A prompt to make a file
 /// asks for a Bash call (an approval) and makes it once allowed; a long
@@ -98,6 +105,9 @@ fn scenario_text() -> String {
 {"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parent_tool_use_id":null,"session_id":"{{SESSION}}"}
 {"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","errors":[],"session_id":"{{SESSION}}"}"#;
     let sections = [
+        // First: a task that goes on elsewhere is told what it was, too.
+        format!("@when {GOES_ON}\n@touch rest.txt\n@sleep {REST_SECS}\n{}", fake::answer("went on, and made rest.txt")),
+        format!("@when {HALF_TASK}\n@touch half.txt\n@sleep 60\n@touch whole.txt\n{}", fake::answer("made whole.txt")),
         format!("@when make the allowed file\n{}\n@touch allowed.txt\n{}", fake::asks_bash("toolu_allowed", "touch allowed.txt"), fake::answer("made it")),
         format!("@when make the denied file\n{}\n{}", fake::asks_bash("toolu_denied", "touch denied.txt"), "@touch denied.txt\n".to_string() + &fake::answer("did not")),
         format!("@when a long answer\n{long}\n@await-interrupt\n{interrupted}"),
@@ -303,6 +313,12 @@ impl Machine {
     /// The tasks in processes of their own here (OC07), oldest first.
     fn tasks(&self) -> Vec<gruntas_harness::detached::Record> {
         gruntas_harness::detached::all(&self.home.join(".gruntas")).into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The agent of the task `t` killed, and not the `gruntas` that runs it:
+    /// as the kernel does, which takes the largest process.
+    fn kill_agent(&self, t: &gruntas_harness::detached::Record) {
+        assert!(Command::new("pkill").args(["-9", "-P", &t.pid.unwrap().to_string()]).status().unwrap().success(), "{t:?} runs no agent");
     }
 
     /// Every one of those processes killed, with what it started: as the
@@ -1774,7 +1790,8 @@ fn machines_row(m: &Machine, name: &str, want: impl Fn(&serde_json::Value) -> bo
 /// gruntas-mcp on `m`, in its repository, spoken to a line at a time.
 struct Mcp {
     child: Child,
-    stdin: std::process::ChildStdin,
+    /// None once closed, as by a client that went.
+    stdin: Option<std::process::ChildStdin>,
     out: mpsc::Receiver<serde_json::Value>,
     next: u64,
 }
@@ -1786,7 +1803,7 @@ impl Mcp {
 
     fn start_in(m: &Machine, env: &[(&str, &str)]) -> Mcp {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(m.env.iter().map(|(k, v)| (k, v))).envs(env.iter().copied()).current_dir(&m.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, out) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1800,9 +1817,39 @@ impl Mcp {
     }
 
     fn ask(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        self.next += 1;
-        writeln!(self.stdin, "{}", serde_json::json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
+        self.send(method, params);
         self.out.recv_timeout(Duration::from_secs(400)).expect("gruntas-mcp answered")
+    }
+
+    /// A request, its answer not waited for: its id.
+    fn send(&mut self, method: &str, params: serde_json::Value) -> u64 {
+        self.next += 1;
+        writeln!(self.stdin.as_mut().unwrap(), "{}", serde_json::json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
+        self.next
+    }
+
+    /// A tool called and, once it is under way, cancelled, as by Esc in the
+    /// client: gruntas-mcp answers the next request at once, and not that one.
+    fn cancelled(&mut self, tool: &str, arguments: serde_json::Value) {
+        let id = self.send("tools/call", serde_json::json!({"name": tool, "arguments": arguments}));
+        assert!(self.out.recv_timeout(Duration::from_secs(2)).is_err(), "{tool} waits");
+        writeln!(self.stdin.as_mut().unwrap(), "{}", serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})).unwrap();
+        let ping = self.send("ping", serde_json::json!({}));
+        let next = self.out.recv_timeout(Duration::from_secs(5)).expect("answered while the task goes on");
+        assert_eq!(next["id"], ping, "{next}");
+    }
+
+    /// Its client gone: whether it ends by itself, soon.
+    fn left(&mut self) -> bool {
+        self.stdin = None;
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(5) {
+            if self.child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
 
     /// A tool's result: its text, and whether it is an error.
@@ -2301,27 +2348,87 @@ fn oc07_a_task_here_that_could_not_run_its_commands_is_not_started() {
     assert!(!err && b.repo.join("ran.txt").exists(), "{said}");
 }
 
-/// OC07: a task whose process on A is killed, A still there, is an error
-/// that says it was lost, within a minute.
+/// Waits for the task `id` of `m` to pass `want`.
+fn task_is(m: &Machine, id: &str, what: &str, want: impl Fn(&gruntas_harness::detached::Record) -> bool) -> gruntas_harness::detached::Record {
+    let deadline = Instant::now() + Duration::from_secs(150);
+    loop {
+        if let Some(t) = m.tasks().into_iter().find(|t| t.id == id).filter(|t| want(t)) {
+            return t;
+        }
+        assert!(Instant::now() < deadline, "task {id} is not {what}: {:#?}", m.tasks());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the agent of `t`, a task that was killed, went on.
+fn went_on(t: &gruntas_harness::detached::Record) -> bool {
+    t.back.as_ref().is_some_and(|b| b.begun_ms.is_some()) && t.pid.is_some()
+}
+
+/// Waits for `file` in the worktree the task `t` of `m` works in, which its
+/// session's log names.
+fn in_its_worktree(m: &Machine, t: &gruntas_harness::detached::Record, file: &str) {
+    let log = m.home.join(".gruntas/sessions").join(t.session.as_ref().unwrap()).join("events.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let cwd = std::fs::read_to_string(&log).ok().and_then(|l| serde_json::from_str::<serde_json::Value>(l.lines().next()?).ok()).and_then(|e| e["cwd"].as_str().map(PathBuf::from));
+        if cwd.is_some_and(|d| d.join(file).exists()) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {file} in the worktree of {t:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// OC08, OC07: a task whose process on A is killed, A still there, goes on
+/// by itself, in its own worktree and session, and its result lands where
+/// it was asked for with what it had made before. Another, killed again
+/// once it had gone on, is an error that says it was lost, within a minute.
 #[test]
-fn oc07_a_killed_task_reads_as_lost_within_a_minute() {
-    let w = World::new("oc07-lost");
+fn oc08_a_killed_task_on_another_machine_goes_on_once() {
+    let w = World::new("oc08-remote");
     let (a, b, _serve) = allocating(&w);
     let mut mcp = Mcp::start(&b);
-    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": TEN_MINUTE_TASK, "host": "a"}));
-    assert!(!err, "{said}");
-    let _ = tasks_running(&a, 1);
-    running_on_a(&mut mcp, &started["task_id"]);
+    let mut delegate = |n: usize| {
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": format!("{HALF_TASK} {n}"), "host": "a"}));
+        assert!(!err, "{said}");
+        let task = tasks_running(&a, n).pop().unwrap();
+        in_its_worktree(&a, &task, "half.txt");
+        (started, task)
+    };
+    let (started, one) = delegate(1);
+    // Its agent alone: the process that ran it goes with it.
+    a.kill_agent(&a.tasks()[0]);
+    let went = task_is(&a, &one.id, "gone on", went_on);
+    assert_eq!(went.session, one.session, "in the session it had");
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+    assert!(!err && done["status"] == "done" && done["machine"] == "a" && said.contains("went on, and made rest.txt"), "{said}");
+    assert!(b.repo.join("half.txt").exists() && b.repo.join("rest.txt").exists() && !b.repo.join("whole.txt").exists(), "{said}");
+
+    let mut delegate = |n: usize| {
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": format!("{HALF_TASK} {n}"), "host": "a"}));
+        assert!(!err, "{said}");
+        let task = tasks_running(&a, n).pop().unwrap();
+        in_its_worktree(&a, &task, "half.txt");
+        (started, task)
+    };
+    let (started, two) = delegate(2);
+    a.kill_tasks();
+    task_is(&a, &two.id, "gone on", went_on);
+    in_its_worktree(&a, &two, "rest.txt");
     a.kill_tasks();
     let killed = Instant::now();
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
     assert!(err && said.contains("lost on a after ") && said.contains("The task was lost on a: its process is gone"), "{said}");
     assert!(killed.elapsed() < Duration::from_secs(60), "{:?}", killed.elapsed());
+    let lost = task_is(&a, &two.id, "ended", |t| t.ended.is_some()).ended.unwrap();
+    assert!(lost.why.contains("a second time: it was resumed once"), "{lost:?}");
 }
 
-/// OC07: a task that runs on this machine outlives the gruntas-mcp that
-/// started it, killed under it: the next one says it runs, then that it is
-/// done and where its changes are. Another, its process killed, is lost.
+/// OC07, OC08: a task that runs on this machine outlives the gruntas-mcp
+/// that started it, killed under it: the next one says it runs, waits for it
+/// as for its own, and its changes land. With no server here, one whose
+/// process is killed goes on all the same, and one killed again is lost.
 #[test]
 fn oc07_a_task_here_outlives_the_session_that_asked_for_it() {
     let w = World::new("oc07-here");
@@ -2342,34 +2449,40 @@ fn oc07_a_task_here_outlives_the_session_that_asked_for_it() {
     mcp.child.kill().unwrap();
     let _ = mcp.child.wait();
     let mut mcp = Mcp::start(&b);
-    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 0}));
     assert!(!err && now["status"] == "running", "{said}");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let said = loop {
-        let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
-        assert!(!err, "{said}");
-        if now["status"] != "running" {
-            assert_eq!(now["status"], "done", "{said}");
-            break said;
-        }
-        assert!(Instant::now() < deadline, "{said}");
-        std::thread::sleep(Duration::from_millis(500));
-    };
-    assert!(said.contains("gruntas worktrees apply ") && !b.repo.join("survived.txt").exists(), "{said}");
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err && now["status"] == "done" && now["machine"] == "b", "{said}");
+    assert!(b.repo.join("survived.txt").exists(), "{said}");
 
-    let (_, _, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": TEN_MINUTE_TASK, "host": "b", "commands": false}));
-    let _ = tasks_running(&b, 2);
+    let (_, _, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": HALF_TASK, "host": "b", "commands": false}));
+    let id = started["task_id"].as_str().unwrap().to_string();
+    let task = task_is(&b, &id, "at work", |t| t.session.is_some());
+    in_its_worktree(&b, &task, "half.txt");
+    b.kill_agent(&task);
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err && now["status"] == "done" && said.contains("It was stopped once (its process is gone") && said.contains("and went on where it was."), "{said}");
+    assert!(b.repo.join("half.txt").exists() && b.repo.join("rest.txt").exists() && !b.repo.join("whole.txt").exists(), "{said}");
+
+    let (_, _, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": HALF_TASK, "host": "b", "commands": false}));
+    let id = started["task_id"].as_str().unwrap().to_string();
+    let task = task_is(&b, &id, "at work", |t| t.session.is_some());
+    in_its_worktree(&b, &task, "half.txt");
     b.kill_tasks();
-    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
-    assert!(err && said.contains("The task was lost on b"), "{said}");
+    task_is(&b, &id, "gone on", went_on);
+    in_its_worktree(&b, &task, "rest.txt");
+    b.kill_tasks();
+    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(err && said.contains("The task was lost on b") && said.contains("is not started a third time. It did not finish") && said.contains("What it had done is in the worktree "), "{said}");
 }
 
 /// OC07: two backlog tasks queued one after the other, each in a process of
 /// its own that outlives the gruntas-mcp that queued it, keep their results
-/// on branches of their own; and one whose process is killed reads as lost
-/// within a minute, in the backlog, from another machine too. With no server
-/// to write so, it is lost where it ran, and unreachable, not lost, from
-/// another machine, which cannot tell it from one asleep.
+/// on branches of their own; and one whose process is killed goes on with
+/// what it had made (OC08), while another, killed again, reads as lost within
+/// a minute, in the backlog, from another machine too. With no server to
+/// write so, it is lost where it ran, and unreachable, not lost, from another
+/// machine, which cannot tell it from one asleep.
 #[test]
 fn oc07_backlog_tasks_keep_their_own_branches_and_a_killed_one_is_lost() {
     let w = World::new("oc07-backlog");
@@ -2387,9 +2500,9 @@ fn oc07_backlog_tasks_keep_their_own_branches_and_a_killed_one_is_lost() {
         queued["task_id"].as_str().unwrap().to_string()
     };
     let (one, two) = (queue(DELEGATED), queue(DELEGATED));
-    let long = queue(TEN_MINUTE_TASK);
+    let (half, long) = (queue(HALF_TASK), queue(HALF_TASK));
     assert_eq!(one[..8], two[..8], "queued within the minute");
-    let _ = tasks_running(&b, 3);
+    let _ = tasks_running(&b, 4);
     mcp.child.kill().unwrap();
     let _ = mcp.child.wait();
     let shown = |m: &Machine, id: &str| serde_json::from_slice::<serde_json::Value>(&m.command(&["backlog", "show", id, "--json"]).stdin(Stdio::null()).output().unwrap().stdout).unwrap_or_default()["data"].clone();
@@ -2406,17 +2519,528 @@ fn oc07_backlog_tasks_keep_their_own_branches_and_a_killed_one_is_lost() {
     };
     let (first, second) = (until(&b, &one, "done", 120), until(&b, &two, "done", 120));
     assert_eq!((first["detail"]["branch"].as_str(), second["detail"]["branch"].as_str()), (Some(format!("gruntas/backlog/{one}").as_str()), Some(format!("gruntas/backlog/{two}").as_str())));
-    let _ = until(&b, &long, "running", 60);
-    drop(here);
+    for id in [&half, &long] {
+        let task = task_is(&b, id, "at work", |t| t.session.is_some());
+        in_its_worktree(&b, &task, "half.txt");
+    }
     b.kill_tasks();
+    assert_eq!(shown(&b, &long)["state"], "running", "it is not lost meanwhile");
+    task_is(&b, &half, "gone on", went_on);
+    let task = task_is(&b, &long, "gone on", went_on);
+    in_its_worktree(&b, &task, "rest.txt");
+    // The server, then it alone.
+    drop(here);
+    let _ = Command::new("kill").args(["-9", &task.pid.unwrap().to_string()]).status();
     let lost = until(&b, &long, "lost", 20);
     assert!(lost["detail"]["reason"].as_str().unwrap().contains("its process is gone"), "{lost}");
+    let went = until(&b, &half, "done", 120);
+    let made = Command::new("git").args(["show", "--name-only", "--format=", went["detail"]["branch"].as_str().unwrap()]).current_dir(&b.repo).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&made.stdout).lines().collect::<Vec<_>>(), ["half.txt", "rest.txt"], "{went}");
     let away = until(&a, &long, "unreachable", 120);
     assert_eq!(away["detail"]["unreachable"], true, "{away}");
     let _here = Running::spawn(b.command(&["host", "serve"]));
     let killed = Instant::now();
     let lost = until(&a, &long, "lost", 60);
     assert!(lost["detail"]["reason"].as_str().unwrap().contains("its process is gone") && killed.elapsed() < Duration::from_secs(60), "{lost}");
+}
+
+/// The session on `m` that this test plays, as pi's extension does: it is
+/// registered with `m`'s server, reads its inbox and says what it took.
+struct Hearing {
+    heard: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    away: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+const SESSION: &str = "01a0ec7b-0000-7000-8000-0000000000e5";
+
+/// `SESSION`, one of `harness`, registered with `m`'s server as this test's:
+/// the server's directory.
+fn registered(m: &Machine, harness: gruntas_harness::protocol::PluginHarness) -> PathBuf {
+    use gruntas_harness::protocol::{Activity, Attendance, Registration};
+    let env = m.env.clone();
+    let socket = gruntas_harness::daemon::socket(&|k| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < deadline, "no server on {}", m.home.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let me = Registration { session_id: SESSION.into(), harness, harness_pid: Some(std::process::id()), config_home: None, cwd: Some(m.repo.display().to_string()), repository: None, transcript_path: None, attendance: Some(Attendance::Attended) };
+    gruntas_harness::hook::send(&socket, "/", "test", Activity::Register(me)).unwrap();
+    let daemon = socket.parent().unwrap().to_path_buf();
+    while gruntas_harness::daemon::registry::Registry::read(&daemon).get(SESSION).is_none() {
+        assert!(Instant::now() < deadline, "the session is not registered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    daemon
+}
+
+impl Hearing {
+    fn on(m: &Machine) -> Hearing {
+        use gruntas_harness::sync::god::inbox;
+        let daemon = registered(m, gruntas_harness::protocol::PluginHarness::Pi);
+        let h = Hearing { heard: Default::default(), away: Default::default() };
+        let (heard, away) = (h.heard.clone(), h.away.clone());
+        std::thread::spawn(move || {
+            let mut acks = String::new();
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                if away.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                for l in std::fs::read_to_string(inbox::path(&daemon, SESSION)).unwrap_or_default().lines() {
+                    let Ok(inbox::Steer::Message { id, text, .. }) = serde_json::from_str(l) else { continue };
+                    if !acks.contains(&id) {
+                        heard.lock().unwrap().push(text);
+                        acks.push_str(&format!("{{\"id\":\"{id}\",\"outcome\":\"delivered\"}}\n"));
+                        let _ = std::fs::write(inbox::acks_path(&daemon, SESSION), &acks);
+                    }
+                }
+            }
+        });
+        h
+    }
+
+    /// What it has heard of the task `id`.
+    fn of(&self, id: &str) -> Vec<String> {
+        self.heard.lock().unwrap().iter().filter(|t| t.contains(id)).cloned().collect()
+    }
+
+    fn hears(&self, id: &str, within: u64) -> String {
+        let deadline = Instant::now() + Duration::from_secs(within);
+        loop {
+            if let Some(t) = self.of(id).pop() {
+                return t;
+            }
+            assert!(Instant::now() < deadline, "nothing was heard of {id}: {:?}", self.heard.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// B with a server of its own, which stays up, and room whatever the runner
+/// does until `file` says `pressed`.
+fn serves(b: &mut Machine) -> PathBuf {
+    let file = b.home.join("room");
+    b.env.retain(|(k, _)| k != "GRUNTAS_HOST_IDLE" && k != "GRUNTAS_TEST_ATTENDED" && k != gruntas_harness::sync::announce::IDLE_ROOM);
+    b.env.extend([("GRUNTAS_HOST_IDLE".into(), "0".into()), ("GRUNTAS_TEST_ATTENDED".into(), "no".into()), (gruntas_harness::sync::announce::IDLE_ROOM.into(), format!("file:{}", file.display()))]);
+    std::fs::write(b.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [b.repo]}).to_string()).unwrap();
+    std::fs::write(b.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}, "sync": {"commands": true}}).to_string()).unwrap();
+    file
+}
+
+/// OC08: the session that delegated a task is woken with its end, whether
+/// or not the gruntas-mcp it asked still runs, and once: not when it
+/// collected the end itself, and later when it was away. What it started
+/// before its gruntas-mcp was restarted it collects and cancels as before.
+#[test]
+fn oc08_a_restarted_session_keeps_its_tasks_and_hears_each_end_once() {
+    let w = World::new("oc08-hears");
+    let (a, mut b, _serve) = allocating(&w);
+    serves(&mut b);
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let start = |mcp: &mut Mcp, task: &str, host: &str| {
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": task, "host": host}));
+        assert!(!err && said.contains("You are told when it ends"), "{said}");
+        started["task_id"].as_str().unwrap().to_string()
+    };
+    // One it waits for itself; one that ends as it does nothing.
+    let collected = start(&mut mcp, DELEGATED, "a");
+    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": collected}));
+    assert!(!err, "{said}");
+    let told = start(&mut mcp, DELEGATED, "a");
+    let heard = me.hears(&told, 60);
+    assert!(heard.starts_with("<steer from an agent on a>\nThe task you delegated, ") && heard.contains("is done.") && heard.contains("made delegated.txt"), "{heard}");
+    // Three under way, on A and here, as the gruntas-mcp is killed.
+    let there = start(&mut mcp, SLOW_TASK, "a");
+    let here = start(&mut mcp, SLOW_TASK, "b");
+    let stopped = start(&mut mcp, TEN_MINUTE_TASK, "a");
+    let _ = (tasks_running(&a, 4), tasks_running(&b, 1));
+    let since = Instant::now();
+    while !mcp.call("gruntas_collect", serde_json::json!({"task_id": stopped, "wait_seconds": 1})).0.contains("running on a") {
+        assert!(since.elapsed() < Duration::from_secs(60));
+    }
+    mcp.child.kill().unwrap();
+    let _ = mcp.child.wait();
+    me.away.store(true, std::sync::atomic::Ordering::SeqCst);
+    // What runs here already is not refused for a mode set since (OC07).
+    std::fs::write(b.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "plan"}, "sync": {"commands": true}}).to_string()).unwrap();
+    let mut mcp = Mcp::start(&b);
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": stopped, "cancel": true}));
+    assert!(!err && now["status"] == "canceled", "{said}");
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": there}));
+    assert!(!err && now["status"] == "done" && now["machine"] == "a", "{said}");
+    assert!(b.repo.join("survived.txt").exists(), "landed where it was asked for: {said}");
+    // The other ends with nobody asking, and its session away.
+    task_is(&b, &here, "over", |t| t.ended.is_some());
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(me.of(&here).is_empty());
+    me.away.store(false, std::sync::atomic::Ordering::SeqCst);
+    let heard = me.hears(&here, 60);
+    assert!(heard.contains("is done.") && heard.contains("made survived.txt"), "{heard}");
+    std::thread::sleep(Duration::from_secs(12));
+    let times = |id: &str| me.of(id).len();
+    assert_eq!((times(&collected), times(&told), times(&there), times(&here), times(&stopped)), (0, 1, 0, 1, 0), "{:?}", me.heard.lock().unwrap());
+}
+
+/// OC08: a session that collects a task from before its gruntas-mcp was
+/// restarted hears its end from that alone, though another process drives
+/// the task by then.
+#[test]
+fn oc08_a_collect_after_a_restart_is_the_only_word_of_the_end() {
+    let w = World::new("oc08-collects");
+    let (a, mut b, _serve) = allocating(&w);
+    serves(&mut b);
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": SLOW_TASK, "host": "a"}));
+    assert!(!err, "{said}");
+    let id = started["task_id"].as_str().unwrap().to_string();
+    let _ = tasks_running(&a, 1);
+    let since = Instant::now();
+    while !mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 1})).0.contains("running on a") {
+        assert!(since.elapsed() < Duration::from_secs(60));
+    }
+    mcp.child.kill().unwrap();
+    let _ = mcp.child.wait();
+    let mut mcp = Mcp::start(&b);
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err && now["status"] == "done", "{said}");
+    // As long as whoever would tell it goes on trying.
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(me.of(&id), Vec::<String>::new(), "it collected the end itself");
+}
+
+/// OC08: an end is not heard from a collect nobody waits for any more: its
+/// session is told it, once, when it cancelled the collect, or the command
+/// it waited for, and when it went while it waited, and came back.
+#[test]
+fn oc08_an_end_a_collect_was_cut_off_from_is_told() {
+    let w = World::new("oc08-cutoff");
+    let (_a, mut b, _serve) = allocating(&w);
+    serves(&mut b);
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let start = |mcp: &mut Mcp| {
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": SLOW_TASK, "host": "a"}));
+        assert!(!err && said.contains("You are told when it ends"), "{said}");
+        started["task_id"].as_str().unwrap().to_string()
+    };
+    let cancelled = start(&mut mcp);
+    mcp.cancelled("gruntas_collect", serde_json::json!({"task_id": cancelled}));
+    let heard = me.hears(&cancelled, 90);
+    assert!(heard.contains("is done.") && heard.contains("made survived.txt"), "{heard}");
+    mcp.cancelled("gruntas_run", serde_json::json!({"command": "sleep 6; echo ran", "host": "a"}));
+    let ran = me.hears("(run: sleep 6; echo ran)", 90);
+    assert!(ran.contains("is done."), "{ran}");
+    let gone = start(&mut mcp);
+    while !mcp.call("gruntas_collect", serde_json::json!({"task_id": gone, "wait_seconds": 1})).0.contains("running on a") {}
+    mcp.send("tools/call", serde_json::json!({"name": "gruntas_collect", "arguments": {"task_id": gone}}));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(mcp.left(), "it waits for nobody");
+    let heard = me.hears(&gone, 90);
+    assert!(heard.contains("is done."), "{heard}");
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!((me.of(&cancelled).len(), me.of("(run: sleep 6; echo ran)").len(), me.of(&gone).len()), (1, 1, 1), "{:?}", me.heard.lock().unwrap());
+}
+
+/// OC08: a collect of a task from before its gruntas-mcp has its session
+/// hear the end once its answer is written, and not when it was cancelled,
+/// its client went, or nobody reads what it writes; and one asked for as the
+/// end is being sent waits for that.
+#[test]
+fn oc08_an_end_is_heard_once_its_answer_is_read() {
+    use gruntas_harness::handles::{self, End, Handle, Kind};
+    let w = World::new("oc08-heard");
+    let b = w.machine("b");
+    let home = b.home.join(".gruntas");
+    // One this test drives, as another process would.
+    let driven = || {
+        let h = Handle::new(&gruntas_store::new_id(), Kind::Task, "tidy the docs", Some(SESSION.into()));
+        let dir = handles::create(&home, &h, None).unwrap();
+        let mine = handles::drive(&dir).unwrap();
+        (h.id, dir, mine)
+    };
+    let end = |dir: &std::path::Path| handles::end(dir, End::new("done", "tidied", serde_json::json!({"status": "done"})));
+    let heard = |dir: &std::path::Path| {
+        // Marked just after the answer is written.
+        std::thread::sleep(Duration::from_millis(500));
+        handles::read(dir).unwrap().heard_ms.is_some()
+    };
+    let alone = |dir: &std::path::Path| {
+        let f = std::fs::File::create(dir.join("tell.lock")).unwrap();
+        f.try_lock().map(|()| f)
+    };
+    let collect = |id: &str| serde_json::json!({"name": "gruntas_collect", "arguments": {"task_id": id}});
+
+    let mut mcp = Mcp::start(&b);
+    let (id, dir, _mine) = driven();
+    mcp.cancelled("gruntas_collect", serde_json::json!({"task_id": id}));
+    end(&dir);
+    assert!(!heard(&dir), "cancelled");
+    drop(alone(&dir).expect("whoever tells it can"));
+    // Being sent as it is asked for.
+    let sending = alone(&dir).unwrap();
+    mcp.send("tools/call", collect(&id));
+    assert!(mcp.out.recv_timeout(Duration::from_secs(2)).is_err(), "answered while it is being sent");
+    drop(sending);
+    let answer = mcp.out.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(answer["result"]["content"][0]["text"] == "tidied" && heard(&dir), "{answer}");
+
+    let (id, dir, _mine) = driven();
+    mcp.send("tools/call", collect(&id));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(mcp.left(), "it waits for nobody");
+    end(&dir);
+    assert!(!heard(&dir) && alone(&dir).is_ok(), "its client went");
+
+    let (id, dir, _mine) = driven();
+    end(&dir);
+    let mut unread = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(b.env.iter().map(|(k, v)| (k, v))).current_dir(&b.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    drop(unread.stdout.take());
+    writeln!(unread.stdin.as_mut().unwrap(), "{}", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": collect(&id)})).unwrap();
+    // Its stdin stays open: `wait` would close it.
+    let since = Instant::now();
+    while unread.try_wait().unwrap().is_none() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it goes on with nobody reading");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!heard(&dir) && alone(&dir).is_ok(), "nobody read it");
+}
+
+/// OC08: a session nothing can be sent to is not promised word of a task's
+/// end, but told to collect it.
+#[test]
+fn oc08_a_session_that_cannot_be_woken_is_told_to_collect() {
+    let w = World::new("oc08-codex");
+    let (_a, mut b, _serve) = allocating(&w);
+    serves(&mut b);
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    registered(&b, gruntas_harness::protocol::PluginHarness::Codex);
+    let mut mcp = Mcp::start(&b);
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": DELEGATED, "host": "a"}));
+    assert!(!err && !said.contains("You are told when it ends") && said.contains("only gruntas_collect says what came of it"), "{said}");
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+    assert!(!err && now["status"] == "done", "{said}");
+}
+
+/// OC08: what `gruntas -p --on` keeps of the task it placed, the prompt and
+/// the changes it was sent, is gone once it has landed, failed or been
+/// detached from.
+#[test]
+fn oc08_a_placed_job_is_not_kept_once_nobody_follows_it() {
+    let w = World::new("oc08-let-go");
+    let (_a, b, _serve) = allocating(&w);
+    let left = || std::fs::read_dir(b.home.join(".gruntas/handles")).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>());
+    let (ok, out, err) = placed_on_a(&b, &[DELEGATED]);
+    assert!(ok && b.repo.join("delegated.txt").exists(), "{out}{err}");
+    assert_eq!(left().expect("it was kept while it ran"), Vec::<PathBuf>::new(), "landed");
+    let (ok, out, err) = placed_on_a(&b, &["--permission-mode", "default", WRITES]);
+    assert!(!ok && err.contains("task_unfinished"), "{out}{err}");
+    assert_eq!(left().unwrap(), Vec::<PathBuf>::new(), "not done");
+    let (ok, out, err) = placed_on_a(&b, &["-d", SLOW_TASK]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(left().unwrap(), Vec::<PathBuf>::new(), "detached");
+}
+
+/// OC08: so for a backlog task no session asked for, whose runner here
+/// placed it on another machine: its job is kept while it runs there, for a
+/// runner that comes back, and gone once its end is said.
+#[test]
+fn oc08_a_backlog_tasks_placed_job_goes_with_its_end() {
+    let w = World::new("oc08-backlog-job");
+    let (a, mut b, _serve) = allocating(&w);
+    let room = serves(&mut b);
+    std::fs::write(&room, "pressed").unwrap();
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    let mut mcp = Mcp::start(&b);
+    let (said, err, queued) = mcp.call("gruntas_delegate", serde_json::json!({"task": SLOW_TASK, "detach": true}));
+    assert!(!err, "{said}");
+    let id = queued["task_id"].as_str().unwrap().to_string();
+    let kept = b.home.join(".gruntas/handles").join(&id);
+    let until = |what: &str, is: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !is() {
+            assert!(Instant::now() < deadline, "never {what}: {:?} {:?}", a.tasks(), b.tasks());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    until("placed on a", &|| kept.join("job").exists() && kept.join("placed.json").exists());
+    assert!(!kept.join("handle.json").exists(), "nobody's handle is of it");
+    let state = || serde_json::from_slice::<serde_json::Value>(&b.command(&["backlog", "show", &id, "--json"]).stdin(Stdio::null()).output().unwrap().stdout).unwrap_or_default()["data"]["state"].clone();
+    until("done", &|| state() == "done");
+    until("let go", &|| !kept.exists());
+}
+
+/// OC08: a killed task is not started into the pressure that killed it: it
+/// waits, saying so, and goes on once that is over; or, when it is not over
+/// in time, on another machine with room, from what it had made, and its
+/// result lands as if it had never left. So for one of this machine's own,
+/// and for one another machine sent.
+#[test]
+fn oc08_a_killed_task_waits_for_room_or_goes_on_elsewhere() {
+    let w = World::new("oc08-room");
+    let (mut a, mut b, serve) = allocating(&w);
+    drop(serve);
+    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let (room_a, room_b) = (serves(&mut a), serves(&mut b));
+    a.env.push(("GRUNTAS_TEST_ELSEWHERE_SECS".into(), "5".into()));
+    let _there = Running::spawn(a.command(&["host", "serve"]));
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    for (m, name) in [(&b, "a"), (&a, "b")] {
+        let _ = machines_row(m, name, |m| m["online"] == true && m["accepting"] == true && m["runsCommands"] == true && m["repositories"].as_array().is_some_and(|r| !r.is_empty()));
+    }
+    let mut mcp = Mcp::start(&b);
+    let mut start = |host: &str, on: &Machine, n: usize| {
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": HALF_TASK, "host": host}));
+        assert!(!err, "{said}");
+        let task = tasks_running(on, n).pop().unwrap();
+        let task = task_is(on, &task.id, "at work", |t| t.session.is_some());
+        in_its_worktree(on, &task, "half.txt");
+        (started["task_id"].as_str().unwrap().to_string(), task)
+    };
+    // Here, with two minutes before another is asked: it waits.
+    let (waits, task) = start("b", &b, 1);
+    std::fs::write(&room_b, "pressed").unwrap();
+    b.kill_tasks();
+    let t = task_is(&b, &task.id, "waiting for room", |t| t.waiting.as_ref().is_some_and(|w| w.contains("this one has none now (its memory is under pressure")));
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(t.back.unwrap().begun_ms.is_none() && !went_on(&b.tasks().pop().unwrap()), "not into the pressure");
+    std::fs::write(&room_b, "").unwrap();
+    task_is(&b, &task.id, "gone on", went_on);
+    // On A, which stays pressed: it goes on here.
+    let (moves, task) = start("a", &a, 1);
+    std::fs::write(&room_a, "pressed").unwrap();
+    a.kill_tasks();
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": waits}));
+    assert!(!err && done["status"] == "done", "{said}");
+    for f in ["half.txt", "rest.txt"] {
+        std::fs::remove_file(b.repo.join(f)).unwrap();
+    }
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": moves}));
+    assert!(!err && done["status"] == "done" && done["machine"] == "a" && said.contains("went on, and made rest.txt"), "{said}");
+    assert!(b.repo.join("half.txt").exists() && b.repo.join("rest.txt").exists() && !b.repo.join("whole.txt").exists(), "{said}");
+    let went = a.tasks().into_iter().find(|t| t.id == task.id).unwrap();
+    assert!(went.back.unwrap().away.is_some(), "on another machine");
+    assert_eq!(b.tasks().iter().filter(|t| t.kind == gruntas_harness::detached::Kind::Run).count(), 1, "on B");
+}
+
+/// OC08, on Linux with a systemd user manager: a task's scope killed whole,
+/// as systemd-oomd kills one, is a task that comes back, in a scope of its
+/// own again; and both are gone once it is done. Skipped where there is no
+/// user manager to make a scope.
+#[cfg(target_os = "linux")]
+#[test]
+fn oc08_a_task_whose_scope_is_killed_comes_back_in_another() {
+    let w = World::new("oc08-scope");
+    let (_a, b, _serve) = allocating(&w);
+    let runtime = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default();
+    let systemctl = |args: &[&str]| Command::new("systemctl").arg("--user").args(args).output();
+    if !runtime.join("bus").exists() || !systemctl(&["show", "-p", "Version"]).is_ok_and(|o| o.status.success()) || !gruntas_harness::detached::scoped(&gruntas_harness::memcap::seen()) {
+        eprintln!("skipped: no systemd user manager here");
+        return;
+    }
+    // The person's manager, reached from the machine's own runtime directory.
+    for f in ["bus", "systemd"] {
+        std::os::unix::fs::symlink(runtime.join(f), b.run.join(f)).unwrap();
+    }
+    std::fs::write(b.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [b.repo]}).to_string()).unwrap();
+    let mut mcp = Mcp::start(&b);
+    let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": HALF_TASK, "host": "b", "commands": false}));
+    assert!(!err, "{said}");
+    let id = started["task_id"].as_str().unwrap().to_string();
+    let task = task_is(&b, &id, "at work", |t| t.session.is_some());
+    in_its_worktree(&b, &task, "half.txt");
+    let scope = |t: &gruntas_harness::detached::Record| std::fs::read_to_string(format!("/proc/{}/cgroup", t.pid.unwrap())).unwrap().trim().rsplit('/').next().unwrap().to_string();
+    let first = format!("gruntas-task-{id}.scope");
+    assert_eq!(scope(&task), first);
+    assert!(systemctl(&["kill", "--signal=KILL", &first]).unwrap().status.success());
+    let task = task_is(&b, &id, "gone on", went_on);
+    assert_eq!(scope(&task), format!("gruntas-task-{id}-1.scope"));
+    let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err && done["status"] == "done", "{said}");
+    assert!(b.repo.join("half.txt").exists() && b.repo.join("rest.txt").exists(), "{said}");
+    let left = || String::from_utf8_lossy(&systemctl(&["list-units", "--all", "--plain", "--no-legend", &format!("gruntas-task-{id}*")]).unwrap().stdout).into_owned();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !left().trim().is_empty() {
+        assert!(Instant::now() < until, "{}", left());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// OC08: 2026-12-27 again. Five tasks, on two machines and in the backlog;
+/// both servers killed twice, the gruntas-mcp that delegated them with them,
+/// and the tasks killed for memory, the machine pressed for a while after.
+/// Every one is done, none is lost without a word, and the session that
+/// delegated them hears each end once.
+#[test]
+fn oc08_the_day_every_agent_was_killed() {
+    let w = World::new("oc08-day");
+    let (mut a, mut b, serve) = allocating(&w);
+    drop(serve);
+    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let (room_a, room_b) = (serves(&mut a), serves(&mut b));
+    let up = |m: &Machine| Running::spawn(m.command(&["host", "serve"]));
+    let mut servers = [up(&a), up(&b)];
+    let _ = machines_row(&b, "a", |m| m["online"] == true && m["accepting"] == true && m["runsCommands"] == true && m["repositories"].as_array().is_some_and(|r| !r.is_empty()));
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let mut ids = Vec::new();
+    for asked in [serde_json::json!({"host": "a"}), serde_json::json!({"host": "a"}), serde_json::json!({"host": "b"}), serde_json::json!({"host": "b"}), serde_json::json!({"detach": true})] {
+        let mut args = asked;
+        args["task"] = serde_json::json!(HALF_TASK);
+        let (said, err, started) = mcp.call("gruntas_delegate", args);
+        assert!(!err, "{said}");
+        ids.push(started["task_id"].as_str().unwrap().to_string());
+    }
+    let restart = |servers: &mut [Running; 2]| {
+        for (s, m) in servers.iter_mut().zip([&a, &b]) {
+            s.child.kill().unwrap();
+            let _ = s.child.wait();
+            *s = up(m);
+        }
+    };
+    for (m, n) in [(&a, 2), (&b, 3)] {
+        for t in tasks_running(m, n) {
+            let t = task_is(m, &t.id, "at work", |t| t.session.is_some());
+            in_its_worktree(m, &t, "half.txt");
+        }
+    }
+    let since = Instant::now();
+    for id in &ids[..2] {
+        while !mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 1})).0.contains("running on a") {
+            assert!(since.elapsed() < Duration::from_secs(60));
+        }
+    }
+    restart(&mut servers);
+    mcp.child.kill().unwrap();
+    let _ = mcp.child.wait();
+    let _mcp = Mcp::start(&b);
+    // Memory runs out: the tasks go, and the servers again.
+    for room in [&room_a, &room_b] {
+        std::fs::write(room, "pressed").unwrap();
+    }
+    a.kill_tasks();
+    b.kill_tasks();
+    restart(&mut servers);
+    std::thread::sleep(Duration::from_secs(25));
+    for t in a.tasks().iter().chain(&b.tasks()) {
+        assert!(!went_on(t) && t.ended.is_none(), "neither into the pressure nor lost: {t:?}");
+    }
+    for room in [&room_a, &room_b] {
+        std::fs::write(room, "").unwrap();
+    }
+    for id in &ids {
+        let heard = me.hears(id, 240);
+        assert!(heard.contains("is done.") && heard.contains("went on, and made rest.txt"), "{heard}");
+    }
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(ids.iter().map(|id| me.of(id).len()).collect::<Vec<_>>(), [1; 5], "{:#?}", me.heard.lock().unwrap());
+    assert!(b.repo.join("half.txt").exists() && b.repo.join("rest.txt").exists());
+    assert!(a.tasks().iter().chain(&b.tasks()).all(|t| t.ended.as_ref().is_some_and(|e| e.how == gruntas_harness::detached::How::Over)), "{:#?} {:#?}", a.tasks(), b.tasks());
 }
 
 /// OC07: a task that ends its turn saying it will go on later is not done.
@@ -2518,25 +3142,14 @@ fn oc07_a_task_that_waits_carries_nothing_changed_meanwhile() {
     let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
     assert!(!err && b.repo.join("survived.txt").exists(), "{said}");
 
-    // Here, its session gone once it runs, so that its worktree is kept.
+    // Here, in its worktree while it works: that goes once its result lands,
+    // whether or not its session was restarted meanwhile (OC08).
     std::fs::remove_file(b.repo.join("survived.txt")).unwrap();
     let id = asked(&mut mcp, 2, serde_json::json!({"task": SLOW_TASK, "host": "b", "commands": false}), book(&b));
-    let _ = tasks_running(&b, 1);
-    mcp.child.kill().unwrap();
-    let _ = mcp.child.wait();
-    let mut mcp = Mcp::start(&b);
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let said = loop {
-        let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
-        assert!(!err && Instant::now() < deadline, "{said}");
-        if now["status"] == "done" {
-            break said;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    let at = std::path::PathBuf::from(said.split("in the worktree ").nth(1).and_then(|s| s.split(". gruntas worktrees").next()).unwrap_or_else(|| panic!("{said}")));
-    carried(&at, 2, &said);
-    assert!(at.join("survived.txt").exists());
+    let task = task_is(&b, id.as_str().unwrap(), "at work", |t| t.worktree.is_some());
+    carried(std::path::Path::new(task.worktree.as_ref().unwrap()), 2, &format!("{task:?}"));
+    let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err && now["status"] == "done" && b.repo.join("survived.txt").exists(), "{said}");
 }
 
 /// A17: with no flag, the mode of where the task comes from goes with it:

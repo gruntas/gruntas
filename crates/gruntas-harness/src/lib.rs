@@ -109,6 +109,8 @@ pub mod features;
 #[cfg(unix)]
 pub mod wake;
 pub mod group;
+#[cfg(unix)]
+pub mod handles;
 pub mod handoff;
 pub mod headless;
 #[cfg(unix)]

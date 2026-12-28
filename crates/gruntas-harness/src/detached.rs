@@ -32,10 +32,24 @@
 //! than starting a second (`hand_over`).
 //!
 //! **Followed.** The server reads the records as it starts and every
-//! `EVERY` (`follow`): a task whose process is gone with no end recorded is
-//! `Lost`, said to the session that asked for it and, for a backlog task,
-//! in the backlog. What is asked of the task's own session (`ping`, an
-//! interrupt, a message) goes to the task's own socket (`socket_of`).
+//! `EVERY` (`follow`): a task whose process is gone with no end recorded was
+//! killed. What is asked of the task's own session (`ping`, an interrupt, a
+//! message) goes to the task's own socket (`socket_of`).
+//!
+//! **It comes back once** (OC08, `tend`). A killed task whose agent can go on
+//! (`resumable`: its work is kept beside its record, and what it was doing is
+//! in its worktree and its session's log) is `Back`: after `COOL` a new
+//! process is started for it, which waits for the room any task waits for
+//! and only then starts the agent again (`begin`), where it stopped. A
+//! process killed before that lost nothing and is started again, `STARTS`
+//! times at most; killed after it, the task is `Lost`, for good, said to
+//! the session that asked and, for a backlog task, in the backlog. A
+//! command (`Kind::Exec`) has no agent to go on, and is lost at once.
+//!
+//! **A backend killed takes its task's process with it** (`go_too`). The
+//! kernel kills the largest process, which is the agent's and not the
+//! `gruntas` that runs it: that one then ends as if killed too, saying
+//! nothing, so the task comes back the one way.
 
 use crate::protocol::{BudgetLimits, ModelRef, PermissionMode};
 use gruntas_client::host_command::{session_id_shaped, ExecTask, HostAnswer, RunTask};
@@ -48,6 +62,8 @@ pub const DIR: &str = "tasks";
 const RECORD: &str = "record.json";
 const LIVE: &str = "live";
 const REQUEST: &str = "request.json";
+/// The request again, less any key, for as long as the task may come back.
+const WORK: &str = "work.json";
 const ANSWER: &str = "answer.json";
 const RESULT: &str = "result.json";
 const LOG: &str = "log";
@@ -57,6 +73,11 @@ const LOG: &str = "log";
 pub const EVERY: Duration = Duration::from_secs(10);
 /// How long a process just started has to take its record up.
 pub const START_WAIT: Duration = Duration::from_secs(30);
+/// How long a killed task waits before a process is started for it again
+/// (OC08): what killed it was the machine as it was then.
+pub const COOL: Duration = Duration::from_secs(10);
+/// How many processes a killed task is given to begin again in.
+const STARTS: u32 = 5;
 /// How long an ended task's record is kept, and how many at most.
 const KEPT_MS: i64 = 7 * 24 * 3_600_000;
 const MOST_KEPT: usize = 200;
@@ -101,6 +122,27 @@ pub struct Ended {
     pub why: String,
 }
 
+/// A killed task on its way back, or back (OC08).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Back {
+    /// When its process was found gone, and why it was.
+    pub at_ms: i64,
+    pub why: String,
+    /// The processes started for it since, and when the last was.
+    #[serde(default)]
+    pub starts: u32,
+    #[serde(default)]
+    pub started_ms: i64,
+    /// When its agent went on: killed after this, it is lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub begun_ms: Option<i64>,
+    /// The task it goes on as on another machine, where this one had no room
+    /// for it: found by it again (`placement::Placer::start_as`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<String>,
+}
+
 /// One task, as its directory keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +162,15 @@ pub struct Record {
     /// The session the task runs in, once it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The worktree its agent works in, once it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The worktree a backlog task's result lands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<Landing>,
+    /// It was killed, and comes or came back (OC08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Back>,
     /// The socket its process answers for that session on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<PathBuf>,
@@ -130,10 +181,30 @@ pub struct Record {
     pub ended: Option<Ended>,
 }
 
+/// Where a backlog task's result lands: the worktree, and the directory in
+/// it the task was asked for in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Landing {
+    pub worktree: PathBuf,
+    pub cwd: PathBuf,
+}
+
 impl Record {
     pub fn new(id: &str, kind: Kind, description: &str) -> Record {
         let description = description.lines().next().unwrap_or_default().chars().take(80).collect();
-        Record { id: id.into(), kind, description, started_ms: now_ms(), pid: None, asked_by: None, session: None, socket: None, waiting: None, ended: None }
+        Record { id: id.into(), kind, description, started_ms: now_ms(), pid: None, asked_by: None, session: None, worktree: None, landing: None, back: None, socket: None, waiting: None, ended: None }
+    }
+
+    /// Whether a process started for it may still be on its way.
+    fn starting(&self, now_ms: i64) -> bool {
+        let since = self.back.as_ref().map_or(self.started_ms, |b| b.started_ms);
+        self.pid.is_none() && now_ms.saturating_sub(since) < START_WAIT.as_millis() as i64
+    }
+
+    /// Its agent went on after a kill (OC08): the next is its last.
+    pub fn resumed(&self) -> bool {
+        self.back.as_ref().is_some_and(|b| b.begun_ms.is_some())
     }
 }
 
@@ -145,6 +216,35 @@ pub enum Work {
     Run { host: String, task: RunTask },
     Exec { host: String, task: ExecTask },
     Local(Local),
+    /// A backlog task's runner, on this account when it was released onto
+    /// one, started in `cwd`.
+    Backlog { instance: Option<String>, cwd: PathBuf },
+}
+
+impl Work {
+    /// As it is kept for the task to come back with: with no key in it. The
+    /// job was read before there was anything to come back to.
+    fn kept(&self) -> Option<Work> {
+        match self {
+            Work::Run { host, task } => {
+                let mut task = task.clone();
+                task.job.key = String::new();
+                task.history = None;
+                Some(Work::Run { host: host.clone(), task })
+            }
+            Work::Exec { .. } => None,
+            w => Some(w.clone()),
+        }
+    }
+
+    /// The arguments its process is started with, and where.
+    fn command<'a>(&'a self, id: &'a str) -> (Vec<&'a str>, &'a Path) {
+        match self {
+            Work::Backlog { instance, cwd } => (["backlog", "run", id].into_iter().chain(instance.as_deref()).collect(), cwd),
+            Work::Local(l) => (vec!["host", "task", id], &l.cwd),
+            Work::Run { .. } | Work::Exec { .. } => (vec!["host", "task", id], Path::new("/")),
+        }
+    }
 }
 
 /// A delegated task placed here, as its process runs it.
@@ -155,10 +255,22 @@ pub struct Local {
     pub model: ModelRef,
     /// The mode it was asked to run in; none: this machine's own.
     pub mode: Option<PermissionMode>,
+    /// The mode what asked for it named or was in, which another machine it
+    /// goes on on holds it to, as one sent there at first is.
+    #[serde(default)]
+    pub asked: Option<PermissionMode>,
     pub budget: BudgetLimits,
     pub cwd: PathBuf,
     /// The checkout as it starts from it (`TaskSpec::state`).
     pub state: Option<crate::worktree::frozen::Frozen>,
+    /// It will run commands (`placement::TaskSpec::commands`), wherever it
+    /// goes on.
+    #[serde(default)]
+    pub commands: bool,
+    /// What it needs of its machine (`placement::TaskSpec::needs`), wherever
+    /// it goes on.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 fn now_ms() -> i64 {
@@ -193,12 +305,12 @@ pub fn create(home: &Path, rec: &Record, work: Option<&Work>) -> Result<(PathBuf
     Ok((dir, true))
 }
 
-fn write<T: Serialize>(dir: &Path, file: &str, v: &T) -> Result<(), String> {
+pub(crate) fn write<T: Serialize>(dir: &Path, file: &str, v: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec(v).map_err(|e| e.to_string())?;
     crate::daemon::registry::write_private(dir, file, &bytes).map_err(|e| format!("{} could not be written: {e}", dir.join(file).display()))
 }
 
-fn load<T: serde::de::DeserializeOwned>(dir: &Path, file: &str) -> Option<T> {
+pub(crate) fn load<T: serde::de::DeserializeOwned>(dir: &Path, file: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(dir.join(file)).ok()?).ok()
 }
 
@@ -227,7 +339,7 @@ pub fn all(home: &Path) -> Vec<(PathBuf, Record)> {
 /// A task's record held by the process that runs it, for as long as this
 /// lives: the kernel lets the lock go with the process, however it ends.
 pub struct Live {
-    _lock: std::fs::File,
+    _lock: Lock,
     dir: PathBuf,
 }
 
@@ -244,54 +356,140 @@ impl Live {
             r.waiting = None;
             r.ended.get_or_insert(Ended { at_ms: now_ms(), how: How::Over, why: String::new() });
         });
+        forget_work(&self.dir);
         let dir = self.dir.clone();
+        let unit = read(&dir).map(|r| unit_now(&r));
         drop(self);
         // Not waited for: this process is in that scope too.
-        end_unit(&dir, &["--no-block"]);
+        if let Some(unit) = unit {
+            end_unit(&dir, &unit, &["--no-block"]);
+        }
+    }
+}
+
+/// What an ended task was asked is not kept: nothing comes back to it. The
+/// request, there still when the task ended before its process read it,
+/// names the key its job is sealed with, and the record is kept for days.
+fn forget_work(dir: &Path) {
+    for f in [REQUEST, WORK] {
+        let _ = std::fs::remove_file(dir.join(f));
     }
 }
 
 /// This process takes the record in `dir` up; refused when another has it.
 pub fn claim(dir: &Path) -> Result<Live, String> {
+    let file = hold(dir)?;
+    update(dir, |r| r.pid = Some(std::process::id()))?;
+    Ok(Live { _lock: file, dir: dir.to_path_buf() })
+}
+
+/// A file's lock, let go as this is dropped, or with the process. Unlocked,
+/// not only closed: a child another thread is forking has a copy of the
+/// descriptor until it execs, and would keep the lock that long.
+pub struct Lock(std::fs::File);
+
+impl Lock {
+    /// The lock of `file`, at once or not at all.
+    pub(crate) fn of(file: std::fs::File) -> Result<Lock, (std::fs::File, std::fs::TryLockError)> {
+        match file.try_lock() {
+            Ok(()) => Ok(Lock(file)),
+            Err(e) => Err((file, e)),
+        }
+    }
+
+    /// The lock of `file` shared with others that have it so: none while one
+    /// has it alone.
+    pub(crate) fn shared(file: std::fs::File) -> Option<Lock> {
+        file.try_lock_shared().ok().map(|()| Lock(file))
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// The lock that says a process lives for what `dir` keeps, held for as
+/// long as this is; refused when another holds it.
+pub(crate) fn hold(dir: &Path) -> Result<Lock, String> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let path = dir.join(LIVE);
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Tried for a moment: `alive` holds the lock for an instant as it looks.
     let mut tries = 0;
-    while let Err(e) = file.try_lock() {
+    loop {
+        let e = match Lock::of(file) {
+            Ok(lock) => return Ok(lock),
+            Err((f, e)) => {
+                file = f;
+                e
+            }
+        };
         tries += 1;
         if tries > 20 {
             return Err(format!("another process runs the task in {}: {e}", dir.display()));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    update(dir, |r| r.pid = Some(std::process::id()))?;
-    Ok(Live { _lock: file, dir: dir.to_path_buf() })
 }
 
 /// The request in `dir`, read once: it names the key its job is sealed
-/// with, which nothing needs again.
+/// with, which nothing needs again. What the task needs to come back with is
+/// kept without it (`Work::kept`), and is what a later process reads.
 pub fn take_work(dir: &Path) -> Result<Work, String> {
-    let work = load(dir, REQUEST).ok_or_else(|| format!("{} holds no request a task's process can read", dir.display()))?;
+    let Some(work) = load::<Work>(dir, REQUEST) else {
+        return load(dir, WORK).ok_or_else(|| format!("{} holds no request a task's process can read", dir.display()));
+    };
+    if let Some(kept) = work.kept() {
+        write(dir, WORK, &kept)?;
+    }
     let _ = std::fs::remove_file(dir.join(REQUEST));
     Ok(work)
 }
 
 /// Whether a process runs the task in `dir` now.
 pub fn alive(dir: &Path) -> bool {
+    held(dir)
+}
+
+/// Whether a process holds the lock of `dir` (`hold`).
+pub(crate) fn held(dir: &Path) -> bool {
     match std::fs::OpenOptions::new().write(true).open(dir.join(LIVE)) {
-        Ok(f) => matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        Ok(f) => matches!(Lock::of(f), Err((_, std::fs::TryLockError::WouldBlock))),
         Err(_) => false,
     }
 }
 
-/// Whether the task of `rec`, in `dir`, has no process any more and said no
-/// end: one just started has `START_WAIT` to take its record up.
+/// Whether the task of `rec`, in `dir`, has no process any more, said no end
+/// and does not come back: one just started has `START_WAIT` to take its
+/// record up.
 pub fn gone(dir: &Path, rec: &Record, now_ms: i64) -> bool {
-    let starting = rec.pid.is_none() && now_ms.saturating_sub(rec.started_ms) < START_WAIT.as_millis() as i64;
+    fell(dir, rec, now_ms) && !comes_back(dir, rec)
+}
+
+/// Whether the task of `rec`, in `dir`, has no process and said no end.
+fn fell(dir: &Path, rec: &Record, now_ms: i64) -> bool {
     // Read again once the lock is seen free: a process says its end before
     // it lets go.
-    rec.ended.is_none() && !starting && !alive(dir) && read(dir).is_some_and(|r| r.ended.is_none())
+    rec.ended.is_none() && !rec.starting(now_ms) && !alive(dir) && read(dir).is_some_and(|r| r.ended.is_none())
+}
+
+/// Whether the task of `rec`, in `dir`, killed now, comes back (OC08): its
+/// agent did not go on after a kill before, and has something to go on from.
+fn comes_back(dir: &Path, rec: &Record) -> bool {
+    !rec.resumed() && rec.back.as_ref().is_none_or(|b| b.starts < STARTS) && resumable(dir, rec)
+}
+
+/// Whether what the task of `rec`, in `dir`, was asked is kept for it to go
+/// on with. One from another machine goes on in the session it answered
+/// with: before that its sender took it elsewhere.
+fn resumable(dir: &Path, rec: &Record) -> bool {
+    match rec.kind {
+        Kind::Run => rec.session.is_some() && dir.join(WORK).is_file(),
+        Kind::Local | Kind::Backlog => dir.join(WORK).is_file() || dir.join(REQUEST).is_file(),
+        Kind::Exec => false,
+    }
 }
 
 /// The task that runs `session` in `home`, and where it is.
@@ -334,9 +532,10 @@ pub fn drop_socket(path: &Path) {
 }
 
 /// What another machine that follows `session` is told of its process: that
-/// it serves, or that it is gone. None when no task's process ran it.
+/// it serves, or that it is gone. One that was killed and comes back (OC08)
+/// serves. None when no task's process ran it.
 pub fn serving(home: Option<&Path>, session: &str) -> Option<bool> {
-    of_session(home?, session).map(|(dir, _)| alive(&dir))
+    of_session(home?, session).map(|(dir, r)| alive(&dir) || r.ended.is_none() && (r.starting(now_ms()) || comes_back(&dir, &r)))
 }
 
 // ---- Starting one ----
@@ -354,6 +553,15 @@ pub fn unit(id: &str) -> String {
     format!("gruntas-task-{id}")
 }
 
+/// The scope the task of `rec` runs in now: one of its own for each process
+/// started for it, as a scope that was killed keeps its name for a while.
+fn unit_now(rec: &Record) -> String {
+    match rec.back.as_ref().map_or(0, |b| b.starts) {
+        0 => unit(&rec.id),
+        n => format!("{}-{n}", unit(&rec.id)),
+    }
+}
+
 /// How a task's process is started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -368,13 +576,13 @@ pub enum Scope {
     None,
 }
 
-/// The command line that runs `argv` for the task `id`, as `scope` says.
-pub fn command_line(argv: &[String], id: &str, scope: Scope) -> Vec<String> {
+/// The command line that runs `argv` in the scope `unit`, as `scope` says.
+pub fn command_line(argv: &[String], unit: &str, scope: Scope) -> Vec<String> {
     if scope == Scope::None {
         return argv.to_vec();
     }
     let mut v: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet"].iter().map(|s| s.to_string()).collect();
-    v.push(format!("--unit={}", unit(id)));
+    v.push(format!("--unit={unit}"));
     if scope == Scope::Kept {
         v.extend(["-p".to_string(), "OOMPolicy=continue".into()]);
     }
@@ -403,30 +611,37 @@ impl Starter {
     /// for until it took the record up. A scope that does not start is done
     /// without.
     pub fn start(&self, dir: &Path, args: &[&str], cwd: &Path) -> Result<(), String> {
-        if self.scope {
-            let tried = self.start_with(dir, args, cwd, Scope::Kept).or_else(|_| self.start_with(dir, args, cwd, Scope::Plain));
-            let Err(e) = tried else { return Ok(()) };
-            eprintln!("gruntas: task {} has no scope of its own ({e}): it is started without one, so stopping the server's service stops it too", dir.file_name().unwrap_or_default().to_string_lossy());
-        }
-        self.start_with(dir, args, cwd, Scope::None)
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let unit = read(dir).map_or_else(|| unit(&name), |r| unit_now(&r));
+        self.start_in(dir, &unit, args, cwd, &|| read(dir).is_some_and(|r| r.pid.is_some()))
     }
 
-    fn start_with(&self, dir: &Path, args: &[&str], cwd: &Path, scope: Scope) -> Result<(), String> {
-        let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    /// `start`, in the scope `unit`, with `dir` keeping its output, until it
+    /// has `begun`.
+    pub fn start_in(&self, dir: &Path, unit: &str, args: &[&str], cwd: &Path, begun: &dyn Fn() -> bool) -> Result<(), String> {
+        if self.scope {
+            let tried = self.start_with(dir, (unit, Scope::Kept), args, cwd, begun).or_else(|_| self.start_with(dir, (unit, Scope::Plain), args, cwd, begun));
+            let Err(e) = tried else { return Ok(()) };
+            eprintln!("gruntas: {unit} has no scope of its own ({e}): it is started without one, so stopping the server's service stops it too");
+        }
+        self.start_with(dir, (unit, Scope::None), args, cwd, begun)
+    }
+
+    fn start_with(&self, dir: &Path, (unit, scope): (&str, Scope), args: &[&str], cwd: &Path, begun: &dyn Fn() -> bool) -> Result<(), String> {
         let argv: Vec<String> = std::iter::once(self.exe.display().to_string()).chain(args.iter().map(|a| a.to_string())).collect();
-        let line = command_line(&argv, &id, scope);
+        let line = command_line(&argv, unit, scope);
         let rest: Vec<&str> = line[1..].iter().map(String::as_str).collect();
         let mut child = crate::daemon::spawn_detached_in(Path::new(&line[0]), &rest, cwd, &dir.join(LOG))?;
         let until = Instant::now() + START_WAIT;
         loop {
-            if read(dir).is_some_and(|r| r.pid.is_some()) {
+            if begun() {
                 // Reaped when it ends, which may be hours from now.
                 let _ = std::thread::Builder::new().name("gruntas-task".into()).spawn(move || child.wait());
                 return Ok(());
             }
             if let Ok(Some(status)) = child.try_wait() {
-                // It may have taken the record up and ended between the two.
-                if read(dir).is_some_and(|r| r.pid.is_some()) {
+                // It may have begun and ended between the two.
+                if begun() {
                     return Ok(());
                 }
                 return Err(format!("its process ended before it began ({status}): {}", last_said(dir)));
@@ -471,18 +686,87 @@ pub fn oom_score(now: i32) -> i32 {
 /// be started again.
 pub fn start_runner(s: &Starter, task: &str, description: &str, asked_by: Option<String>, instance: Option<&str>, cwd: &Path) -> Result<(), String> {
     let rec = Record { asked_by, ..Record::new(task, Kind::Backlog, description) };
-    let (mut dir, fresh) = create(&s.home, &rec, None)?;
+    let work = Work::Backlog { instance: instance.map(Into::into), cwd: cwd.into() };
+    let (mut dir, fresh) = create(&s.home, &rec, Some(&work))?;
     if !fresh {
-        if alive(&dir) {
+        if alive(&dir) || read(&dir).is_some_and(|r| r.ended.is_none() && comes_back(&dir, &r)) {
             return Err("it already runs on this machine".into());
         }
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        dir = create(&s.home, &rec, None)?.0;
+        dir = create(&s.home, &rec, Some(&work))?.0;
     }
-    let args: Vec<&str> = ["backlog", "run", task].into_iter().chain(instance).collect();
+    let (args, cwd) = work.command(task);
     s.start(&dir, &args, cwd).inspect_err(|e| {
         lose(&dir, &format!("it did not start: {e}"));
     })
+}
+
+// ---- This process, a task's own ----
+
+/// The directory of the task this process runs, while a kill of its backend
+/// is a kill of it.
+static MINE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// This process runs the task in `dir`, and goes with its backend
+/// (`go_too`).
+pub fn mine(dir: &Path) {
+    *MINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_path_buf());
+}
+
+/// The task this process runs.
+pub fn own() -> Option<PathBuf> {
+    MINE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// This process's task is over: what it stops now is its own doing.
+pub fn winding_up() {
+    MINE.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// The task in `dir`, where this process may start its agent now: there is
+/// room for it. From here a kill counts, and from here its processes offer
+/// themselves to the out-of-memory killer (`yield_memory`): one that only
+/// waits would be the first to go, and free nothing.
+pub fn begin(dir: &Path) {
+    let _ = update(dir, |r| {
+        r.waiting = None;
+        if let Some(b) = &mut r.back {
+            b.begun_ms.get_or_insert(now_ms());
+        }
+    });
+    yield_memory();
+}
+
+/// The session and worktree this process's task works in, kept for it to
+/// come back to: nothing in any other process.
+pub fn works_in(session: &str, worktree: &Path) {
+    if let Some(dir) = own() {
+        let _ = update(&dir, |r| (r.session, r.worktree) = (Some(session.into()), Some(worktree.display().to_string())));
+    }
+}
+
+/// `status` is how a backend of this process's ended with nobody asking it
+/// to: killed by a signal, in a process of a task that can come back, it
+/// takes this process with it (see the module's docs).
+pub fn backend_ended(status: Option<std::process::ExitStatus>) {
+    use std::os::unix::process::ExitStatusExt as _;
+    if status.and_then(|s| s.signal()).is_some() {
+        go_too();
+    }
+}
+
+/// This process ends as one that was killed does, with all it started and
+/// nothing said, when it runs a task that comes back from that; one that
+/// was stopped, or is over, goes on.
+pub fn go_too() {
+    let Some(dir) = own() else { return };
+    if read(&dir).is_none_or(|r| r.ended.is_some() || !resumable(&dir, &r)) {
+        return;
+    }
+    eprintln!("gruntas: this task's agent was killed, so its process ends with it");
+    crate::group::kill_all();
+    // SAFETY: ends the process at once, running nothing of it.
+    unsafe { libc::_exit(137) }
 }
 
 // ---- A task another machine sent ----
@@ -496,7 +780,7 @@ pub fn hand_over(s: &Starter, id: &str, work: &Work, tell: &dyn Fn(HostAnswer)) 
     let rec = match work {
         Work::Run { .. } => Record::new(id, Kind::Run, "a task from another machine"),
         Work::Exec { .. } => Record::new(id, Kind::Exec, "a command from another machine"),
-        Work::Local(_) => return failed("it is this machine's own".into()),
+        Work::Local(_) | Work::Backlog { .. } => return failed("it is this machine's own".into()),
     };
     let (dir, fresh) = match create(&s.home, &rec, Some(work)) {
         Ok(d) => d,
@@ -554,22 +838,17 @@ pub fn result<T: serde::de::DeserializeOwned>(dir: &Path) -> Option<T> {
 
 /// The task in `dir` ended lost, saying `why`; whether this said it, and
 /// not another before it.
-fn lose(dir: &Path, why: &str) -> bool {
+pub fn lose(dir: &Path, why: &str) -> bool {
     let mut said = false;
     let _ = update(dir, |r| {
         if r.ended.is_none() {
             r.ended = Some(Ended { at_ms: now_ms(), how: How::Lost, why: why.into() });
+            r.waiting = None;
             said = true;
         }
     });
-    drop_request(dir);
+    forget_work(dir);
     said
-}
-
-/// The request of a task that ended before its process read it, removed: it
-/// names the key its job is sealed with, and the record is kept for days.
-fn drop_request(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(REQUEST));
 }
 
 /// The task in `dir` stopped: its process and all it started asked to end,
@@ -579,11 +858,11 @@ pub fn stop(dir: &Path) {
     let _ = update(dir, |r| {
         r.ended.get_or_insert(Ended { at_ms: now_ms(), how: How::Canceled, why: String::new() });
     });
-    drop_request(dir);
+    forget_work(dir);
     if !alive(dir) {
         return;
     }
-    end_unit(dir, &[]);
+    end_unit(dir, &unit_now(&rec), &[]);
     if let Some(pid) = rec.pid.and_then(|p| libc::pid_t::try_from(p).ok()).filter(|p| *p > 1) {
         // SAFETY: signals the group of a process seen alive just now by the
         // lock it holds; it leads its own session, so the group is its own.
@@ -591,46 +870,115 @@ pub fn stop(dir: &Path) {
     }
 }
 
-/// What is left in the scope of the task in `dir` stopped (`systemctl
-/// --user stop`, with `how`): the backend a killed process leaves behind
-/// goes on working for nobody, and so does what a finished one's commands
-/// left in the background. Nothing where it had no scope, on macOS or with
-/// no user manager: there what they left runs on. Nor where the server is in
-/// it, started by a gruntas the task ran: it is every session's here.
-fn end_unit(dir: &Path, how: &[&str]) {
-    let (true, Some(id)) = (cfg!(target_os = "linux"), dir.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
-    let server = dir.ancestors().nth(2).and_then(crate::daemon::state::read).and_then(|s| s.pid);
-    if server.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()).is_some_and(|c| in_unit(&c, &id)) {
+/// What is left in `unit`, the scope of the task in `dir`, stopped
+/// (`systemctl --user stop`, with `how`): the backend a killed process
+/// leaves behind goes on working for nobody, and so does what a finished
+/// one's commands left in the background. Nothing where it had no scope, on
+/// macOS or with no user manager: there what they left runs on. Nor where
+/// the server is in it, started by a gruntas the task ran: it is every
+/// session's here.
+fn end_unit(dir: &Path, unit: &str, how: &[&str]) {
+    if !cfg!(target_os = "linux") {
         return;
     }
-    let _ = std::process::Command::new("systemctl").arg("--user").arg("stop").args(how).arg(format!("{}.scope", unit(&id))).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let server = dir.ancestors().nth(2).and_then(crate::daemon::state::read).and_then(|s| s.pid);
+    if server.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()).is_some_and(|c| in_unit(&c, unit)) {
+        return;
+    }
+    let _ = std::process::Command::new("systemctl").arg("--user").arg("stop").args(how).arg(format!("{unit}.scope")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
 
 /// Whether a process whose `/proc/<pid>/cgroup` reads `cgroup` is in the
-/// scope of the task `id`, or below it.
-fn in_unit(cgroup: &str, id: &str) -> bool {
-    let scope = format!("{}.scope", unit(id));
+/// scope `unit`, or below it.
+fn in_unit(cgroup: &str, unit: &str) -> bool {
+    let scope = format!("{unit}.scope");
     cgroup.lines().any(|l| l.split('/').any(|part| part == scope))
 }
 
-/// Why the process of the task `id` is gone, as well as can be told.
-fn why_gone(id: &str) -> String {
-    let oom = cfg!(target_os = "linux") && crate::memcap::was_capped(&unit(id));
+/// Why the process that ran in the scope `unit` is gone, as well as can be
+/// told.
+fn why_gone(unit: &str) -> String {
+    let oom = cfg!(target_os = "linux") && crate::memcap::was_capped(unit);
     if oom { "its process was killed when the machine's memory ran out".into() } else { "its process is gone: it was killed, or the machine restarted".into() }
 }
 
-/// One look at the tasks in `home`: each whose process is gone with no end
-/// said is recorded lost, and told `lost` once, whoever looks. Then the
-/// old ended ones are let go.
-pub fn sweep(home: &Path, now_ms: i64, lost: &dyn Fn(&Record)) {
-    let tasks = all(home);
-    for (dir, rec) in &tasks {
-        if gone(dir, rec, now_ms) && lose(dir, &why_gone(&rec.id)) {
-            end_unit(dir, &[]);
-            rec.socket.iter().for_each(|s| drop_socket(s));
-            if let Some(r) = read(dir) {
-                lost(&r);
-            }
+/// What one look at a task came to (`tend`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tended {
+    /// It was killed, and comes back.
+    Fell(Record),
+    /// A process was started for it again.
+    Back(Record),
+    /// It is lost, for good.
+    Lost(Record),
+}
+
+/// One look at the task in `dir`, by whoever looks: one that was killed is
+/// recorded so and, `COOL` later, given a process again; one that cannot
+/// come back, or was killed again once its agent had gone on, is recorded
+/// lost. Each is told once, to the one that did it.
+pub fn tend(s: &Starter, dir: &Path, now_ms: i64) -> Option<Tended> {
+    let falls = || read(dir).filter(|r| fell(dir, r, now_ms));
+    falls()?;
+    // One looks at a time, and one starts it.
+    let one = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tend.lock")).ok()?;
+    let _one = Lock::of(one).ok()?;
+    let rec = falls()?;
+    let tidy = |unit: &str| {
+        end_unit(dir, unit, &[]);
+        rec.socket.iter().for_each(|s| drop_socket(s));
+    };
+    let unit = unit_now(&rec);
+    let lost = |why: String| lose(dir, &why).then(|| read(dir).map(Tended::Lost)).flatten();
+    if !comes_back(dir, &rec) {
+        let why = why_gone(&unit);
+        tidy(&unit);
+        return lost(match &rec.back {
+            Some(b) if b.begun_ms.is_some() => format!("{why}, a second time: it was resumed once ({}), and is not started a third time", b.why),
+            Some(b) => format!("{why}, {} times before it could go on", b.starts),
+            None => why,
+        });
+    }
+    let Some(back) = rec.back.clone().filter(|_| rec.pid.is_none()) else {
+        // Found gone now: the first time, or while it waited for room.
+        let why = why_gone(&unit);
+        tidy(&unit);
+        let was = rec.back.clone().unwrap_or(Back { at_ms: 0, why: why.clone(), starts: 0, started_ms: 0, begun_ms: None, away: None });
+        update(dir, |r| {
+            r.back = Some(Back { at_ms: now_ms, started_ms: 0, ..was });
+            (r.pid, r.socket) = (None, None);
+            r.waiting = Some(format!("{why}. It goes on where it stopped once there is room for it"));
+        })
+        .ok()?;
+        return read(dir).filter(|_| rec.back.is_none()).map(Tended::Fell);
+    };
+    if now_ms.saturating_sub(back.at_ms) < COOL.as_millis() as i64 {
+        return None;
+    }
+    update(dir, |r| {
+        if let Some(b) = &mut r.back {
+            (b.starts, b.started_ms) = (b.starts + 1, now_ms);
+        }
+    })
+    .ok()?;
+    let work = load::<Work>(dir, WORK).or_else(|| load(dir, REQUEST)).ok_or_else(|| "what it was asked is gone".to_string());
+    let started = work.and_then(|w| {
+        let (args, cwd) = w.command(&rec.id);
+        s.start(dir, &args, cwd)
+    });
+    match started {
+        Ok(()) => read(dir).map(Tended::Back),
+        Err(e) => lost(format!("{}, and it could not be started again: {e}", back.why)),
+    }
+}
+
+/// One look at every task in `s`'s home (`tend`), each thing that came of it
+/// told to `said`. Then the old ended ones are let go.
+pub fn sweep(s: &Starter, now_ms: i64, said: &dyn Fn(&Tended)) {
+    let tasks = all(&s.home);
+    for (dir, _) in &tasks {
+        if let Some(t) = tend(s, dir, now_ms) {
+            said(&t);
         }
     }
     let ended: Vec<&(PathBuf, Record)> = tasks.iter().filter(|(_, r)| r.ended.is_some()).collect();
@@ -645,20 +993,22 @@ pub fn sweep(home: &Path, now_ms: i64, lost: &dyn Fn(&Record)) {
 /// How a lost task is said to the session that asked for it.
 pub fn lost_line(r: &Record) -> String {
     let why = r.ended.as_ref().map(|e| e.why.as_str()).filter(|w| !w.is_empty()).unwrap_or("its process is gone");
-    format!("Task {} ({}) was lost: {why}. It did not finish, and nothing of it landed here.", r.id, r.description)
+    let left = r.worktree.as_ref().map(|w| format!(" What it had done is in the worktree {w}.")).unwrap_or_default();
+    format!("Task {} ({}) was lost: {why}. It did not finish, and nothing of it landed here.{left}", r.id, r.description)
 }
 
-/// Follows the tasks in `home` for the server whose directory is `daemon`,
-/// on a thread of its own, until the process ends: those an earlier server
-/// left running are named, then every `EVERY` one whose process is gone is
-/// recorded lost and said to the session here that asked for it. The
+/// Follows the tasks in `s`'s home for the server whose directory is
+/// `daemon`, on a thread of its own, until the process ends: those an
+/// earlier server left running are named, then every `EVERY` each is looked
+/// at (`tend`). A lost one is said to the session here that asked for it,
+/// by its handle where it has one (`crate::handles`). The
 /// backlog is every machine's to read, so `settle` says there which of this
 /// machine's tasks have no process: once as the server starts, since they
 /// may have gone with the last one or with the machine, and whenever a
 /// runner is lost; again until it could (it answers whether it did).
-pub fn follow(home: PathBuf, daemon: PathBuf, settle: Box<dyn Fn() -> bool + Send>) {
+pub fn follow(s: Starter, daemon: PathBuf, settle: Box<dyn Fn() -> bool + Send>) {
     let run = move || {
-        let found: Vec<String> = all(&home).iter().filter(|(d, r)| r.ended.is_none() && alive(d)).map(|(_, r)| r.id.clone()).collect();
+        let found: Vec<String> = all(&s.home).iter().filter(|(d, r)| r.ended.is_none() && alive(d)).map(|(_, r)| r.id.clone()).collect();
         if !found.is_empty() {
             eprintln!("gruntas: following {} task{} started before this server: {}", found.len(), if found.len() == 1 { "" } else { "s" }, found.join(", "));
         }
@@ -666,12 +1016,16 @@ pub fn follow(home: PathBuf, daemon: PathBuf, settle: Box<dyn Fn() -> bool + Sen
         let mut wait = EVERY;
         let mut next = Instant::now();
         loop {
-            sweep(&home, now_ms(), &|r| {
-                eprintln!("gruntas: {}", lost_line(r));
-                if let Some(s) = &r.asked_by {
-                    let _ = crate::sync::god::inbox::notify(&daemon, s, &lost_line(r));
+            sweep(&s, now_ms(), &|t| match t {
+                Tended::Fell(r) => eprintln!("gruntas: task {} ({}) was killed: {}", r.id, r.description, r.waiting.as_deref().unwrap_or_default()),
+                Tended::Back(r) => eprintln!("gruntas: task {} ({}) is started again", r.id, r.description),
+                Tended::Lost(r) => {
+                    eprintln!("gruntas: {}", lost_line(r));
+                    if let Some(to) = r.asked_by.as_ref().filter(|_| crate::handles::find(&s.home, &r.id).is_none()) {
+                        let _ = crate::sync::god::inbox::notify(&daemon, to, &lost_line(r));
+                    }
+                    owed.set(owed.get() || r.kind == Kind::Backlog);
                 }
-                owed.set(owed.get() || r.kind == Kind::Backlog);
             });
             if owed.get() && Instant::now() >= next {
                 // A registry not reached is asked again, less and less often.
@@ -702,6 +1056,21 @@ mod tests {
         d
     }
 
+    /// OC08: a lock let go is free at once, even while a child being forked
+    /// has a copy of its descriptor.
+    #[test]
+    fn oc08_a_lock_let_go_is_free_whoever_has_a_copy() {
+        let home = home("copy");
+        let lock = hold(&home).unwrap();
+        // What a fork makes of it: another descriptor of the same open file.
+        let copy = lock.0.try_clone().unwrap();
+        assert!(held(&home));
+        drop(lock);
+        assert!(!held(&home));
+        drop(copy);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// The process that held `live` gone, its lock with it. Another test's
     /// child, forked while it was held, has the lock too until it execs.
     fn killed(live: Live) {
@@ -723,9 +1092,12 @@ mod tests {
             assert!(!scoped(&no), "{no:?}");
         }
         let argv = vec!["/bin/gruntas".to_string(), "host".into(), "task".into(), "t".into()];
-        assert_eq!(command_line(&argv, "t", Scope::Kept).join(" "), "systemd-run --user --scope --quiet --unit=gruntas-task-t -p OOMPolicy=continue -- /bin/gruntas host task t");
-        assert_eq!(command_line(&argv, "t", Scope::Plain).join(" "), "systemd-run --user --scope --quiet --unit=gruntas-task-t -- /bin/gruntas host task t");
-        assert_eq!(command_line(&argv, "t", Scope::None), argv);
+        assert_eq!(command_line(&argv, &unit("t"), Scope::Kept).join(" "), "systemd-run --user --scope --quiet --unit=gruntas-task-t -p OOMPolicy=continue -- /bin/gruntas host task t");
+        assert_eq!(command_line(&argv, &unit("t"), Scope::Plain).join(" "), "systemd-run --user --scope --quiet --unit=gruntas-task-t -- /bin/gruntas host task t");
+        assert_eq!(command_line(&argv, &unit("t"), Scope::None), argv);
+        // One started again has a scope of its own: the first keeps its name.
+        let back = Back { at_ms: 1, why: "killed".into(), starts: 1, started_ms: 1, begun_ms: None, away: None };
+        assert_eq!(unit_now(&Record { back: Some(back), ..Record::new("t", Kind::Local, "x") }), "gruntas-task-t-1");
     }
 
     /// OC07: a task's processes are offered to the out-of-memory killer
@@ -735,9 +1107,9 @@ mod tests {
         assert_eq!((oom_score(0), oom_score(200), oom_score(900)), (500, 500, 900));
     }
 
-    /// OC07: a task whose process is killed reads as lost at the next look,
-    /// once, saying why; one that runs, one just started and one that said
-    /// its end do not.
+    /// OC07: a task whose process is killed, with nothing kept to come back
+    /// with, reads as lost at the next look, once, saying why; one that runs,
+    /// one just started and one that said its end do not.
     #[test]
     fn oc07_a_task_whose_process_is_gone_is_lost_once() {
         let home = home("lost");
@@ -752,7 +1124,11 @@ mod tests {
         assert!(alive(&running) && claim(&running).is_err(), "one process a task");
         claim(&over).unwrap().end();
         let lost = std::cell::RefCell::new(Vec::new());
-        let look = |at: i64| sweep(&home, at, &|r| lost.borrow_mut().push(r.id.clone()));
+        let s = Starter { exe: "/nonexistent".into(), home: home.clone(), scope: false };
+        let look = |at: i64| sweep(&s, at, &|t| match t {
+            Tended::Lost(r) => lost.borrow_mut().push(r.id.clone()),
+            t => panic!("{t:?}"),
+        });
         look(now);
         let id = |d: &Path| read(d).unwrap().id;
         assert_eq!(*lost.borrow(), [id(&never)], "the one that never began");
@@ -767,6 +1143,121 @@ mod tests {
         assert_eq!(read(&starting).unwrap().ended, None, "one just started has time to");
         assert_eq!(read(&over).unwrap().ended.map(|e| e.how), Some(How::Over));
         const { assert!(EVERY.as_secs() < 60) };
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A starter whose `gruntas` takes a task's record up, as its process
+    /// does, and lives for as long as `alive` is there.
+    fn starter(home: &Path) -> Starter {
+        let script = home.join("fake");
+        // perl, for its flock: macOS has no command of that name.
+        std::fs::write(&script, r#"#!/usr/bin/env perl
+use Fcntl ":flock";
+(my $home = $0) =~ s{/[^/]*$}{};
+my $dir = "$home/tasks/$ARGV[2]";
+open(my $s, ">>", "$home/started"); print $s "@ARGV\n"; close $s;
+open(my $live, ">", "$dir/live"); flock($live, LOCK_EX);
+open(my $r, "<", "$dir/record.json"); my $rec = <$r>; close $r;
+$rec =~ s/"startedMs"/"pid":$$,"startedMs"/;
+open(my $w, ">", "$dir/record.new"); print $w $rec; close $w; rename("$dir/record.new", "$dir/record.json");
+while (-e "$home/alive") { select(undef, undef, undef, 0.05); }
+"#).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(home.join("alive"), "").unwrap();
+        Starter { exe: script, home: home.into(), scope: false }
+    }
+
+    fn local(home: &Path) -> Work {
+        Work::Local(Local { prompt: "p".into(), model: ModelRef { instance: "claude".into(), model: "sonnet".into() }, mode: None, asked: None, budget: Default::default(), cwd: home.into(), state: None, commands: false, needs: Vec::new() })
+    }
+
+    /// Waits for the lock of `dir` to be let go, as it is a moment after its
+    /// process was killed.
+    fn dies(dir: &Path) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while alive(dir) {
+            assert!(Instant::now() < until, "its process lives");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// OC08: a killed task falls, is given a process again once the machine
+    /// has cooled, and is lost for good at its second kill, said once; one
+    /// killed before its agent went on is only started again; and nothing
+    /// asks after it as gone meanwhile.
+    #[test]
+    fn oc08_a_killed_task_comes_back_once() {
+        let home = home("back");
+        let s = starter(&home);
+        let id = gruntas_store::new_id();
+        let work = local(&home);
+        let (dir, _) = create(&home, &Record::new(&id, Kind::Local, "tidy the docs"), Some(&work)).unwrap();
+        let live = claim(&dir).unwrap();
+        assert_eq!(take_work(&dir), Ok(work.clone()));
+        update(&dir, |r| (r.session, r.worktree) = (Some("s-1".into()), Some("/w/1".into()))).unwrap();
+        let cool = COOL.as_millis() as i64;
+        let now = now_ms();
+        assert_eq!(tend(&s, &dir, now), None, "it runs");
+        drop(live);
+        dies(&dir);
+        let rec = read(&dir).unwrap();
+        assert!(!gone(&dir, &rec, now) && serving(Some(&home), "s-1") == Some(true), "it comes back: nobody takes it for lost");
+        let Some(Tended::Fell(fell)) = tend(&s, &dir, now) else { panic!("it fell") };
+        assert!(fell.waiting.unwrap().contains("was killed") && !gone(&dir, &read(&dir).unwrap(), now));
+        assert_eq!(tend(&s, &dir, now + cool - 1), None, "the machine cools first");
+        assert!(matches!(tend(&s, &dir, now + cool), Some(Tended::Back(_))));
+        assert!(alive(&dir) && std::fs::read_to_string(home.join("started")).unwrap() == format!("host task {id}\n"));
+        assert_eq!(take_work(&dir), Ok(work), "with what it was asked");
+        let kill = |dir: &Path| {
+            let pid = read(dir).unwrap().pid.unwrap();
+            // SAFETY: a signal to the process this test started.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            dies(dir);
+        };
+        // Killed as it waited for room: nothing was lost by it.
+        kill(&dir);
+        assert_eq!(tend(&s, &dir, now + cool), None);
+        assert!(matches!(tend(&s, &dir, now + 2 * cool), Some(Tended::Back(_))));
+        // Its agent goes on now: the next kill is the last.
+        update(&dir, |r| r.back.as_mut().unwrap().begun_ms = Some(now)).unwrap();
+        kill(&dir);
+        assert!(gone(&dir, &read(&dir).unwrap(), now + 2 * cool));
+        let Some(Tended::Lost(lost)) = tend(&s, &dir, now + 2 * cool + START_WAIT.as_millis() as i64) else { panic!("it is lost") };
+        let said = lost_line(&lost);
+        assert!(said.contains("a second time: it was resumed once") && said.contains("is not started a third time") && said.ends_with("What it had done is in the worktree /w/1."), "{said}");
+        assert_eq!(tend(&s, &dir, now + 9 * cool), None, "said once");
+        assert_eq!(serving(Some(&home), "s-1"), Some(false));
+        assert!(!dir.join(WORK).exists(), "nothing comes back to it");
+        assert_eq!(std::fs::read_to_string(home.join("started")).unwrap().lines().count(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC08: what a task comes back with names no key; a task from another
+    /// machine comes back only once it answered with its session, a command
+    /// never, and one that was stopped not at all.
+    #[test]
+    fn oc08_only_an_agents_task_comes_back_and_with_no_key() {
+        let home = home("which");
+        let s = Starter { exe: "/nonexistent".into(), home: home.clone(), scope: false };
+        let key = "ab".repeat(32);
+        let run = Work::Run { host: "desk".into(), task: serde_json::from_value(serde_json::json!({"origin": "o", "model": {"instance": "claude", "model": "sonnet"}, "job": {"session": "s", "transport": "t", "key": key}, "requestedBy": "d", "notAfterMs": 1})).unwrap() };
+        let exec = Work::Exec { host: "desk".into(), task: serde_json::from_value(serde_json::json!({"origin": "o", "job": {"session": "s", "transport": "t", "key": key}, "requestedBy": "d", "notAfterMs": 1})).unwrap() };
+        let after = |kind: Kind, work: &Work, then: &dyn Fn(&Path)| {
+            let (dir, _) = create(&home, &Record::new(&gruntas_store::new_id(), kind, "x"), Some(work)).unwrap();
+            let live = claim(&dir).unwrap();
+            assert_eq!(take_work(&dir).as_ref(), Ok(work), "read whole, once");
+            assert!(!dir.join(REQUEST).exists() && !std::fs::read_to_string(dir.join(WORK)).unwrap_or_default().contains(&key));
+            then(&dir);
+            drop(live);
+            dies(&dir);
+            tend(&s, &dir, now_ms())
+        };
+        let started = |dir: &Path| keep_answer(dir, &HostAnswer::Started { session_id: "s-1".into() });
+        assert!(matches!(after(Kind::Run, &run, &started), Some(Tended::Fell(_))));
+        assert!(matches!(after(Kind::Run, &run, &|_| {}), Some(Tended::Lost(_))), "its sender took it elsewhere");
+        assert!(matches!(after(Kind::Exec, &exec, &started), Some(Tended::Lost(_))));
+        assert_eq!(after(Kind::Local, &local(&home), &|dir| update(dir, |r| r.ended = Some(Ended { at_ms: 1, how: How::Canceled, why: String::new() })).unwrap()), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -820,8 +1311,9 @@ mod tests {
     #[test]
     fn oc07_a_scope_that_holds_the_server_is_told() {
         let at = |scope: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{scope}\n");
-        assert!(in_unit(&at("gruntas-task-t-1.scope"), "t-1") && in_unit(&at("gruntas-task-t-1.scope/build"), "t-1"));
-        assert!(!in_unit(&at("gruntas-task-t-12.scope"), "t-1") && !in_unit(&at("gruntas-host.service"), "t-1"));
+        let own = unit("t-1");
+        assert!(in_unit(&at("gruntas-task-t-1.scope"), &own) && in_unit(&at("gruntas-task-t-1.scope/build"), &own));
+        assert!(!in_unit(&at("gruntas-task-t-12.scope"), &own) && !in_unit(&at("gruntas-host.service"), &own));
     }
 
     /// OC07: what a finished task left running in its scope goes with it
@@ -837,7 +1329,7 @@ mod tests {
         let id = gruntas_store::new_id();
         let dir = create(&home, &Record::new(&id, Kind::Local, "x"), None).unwrap().0;
         let live = claim(&dir).unwrap();
-        let line = command_line(&["/bin/sleep".to_string(), "300".into()], &id, Scope::Plain);
+        let line = command_line(&["/bin/sleep".to_string(), "300".into()], &unit(&id), Scope::Plain);
         let mut left = std::process::Command::new(&line[0]).args(&line[1..]).spawn().unwrap();
         let cgroup = format!("/proc/{}/cgroup", left.id());
         let within = |what: &str, mut is: Box<dyn FnMut() -> bool + '_>| {
@@ -847,7 +1339,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        within("no scope", Box::new(|| std::fs::read_to_string(&cgroup).is_ok_and(|c| in_unit(&c, &id))));
+        within("no scope", Box::new(|| std::fs::read_to_string(&cgroup).is_ok_and(|c| in_unit(&c, &unit(&id)))));
         live.end();
         within("it runs on", Box::new(|| left.try_wait().unwrap().is_some()));
         let _ = std::fs::remove_dir_all(&home);

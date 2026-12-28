@@ -116,12 +116,44 @@ pub async fn deliver_on(socket: &Path, version: &str, session: &str, s: &Steer) 
     }
 }
 
+/// `text`, gruntas's own word to `session`, a session gruntas runs, given to
+/// its running turn, or to a turn of its own when none runs, in the mode its
+/// last one ran in: it goes on with its own work (OC08, `crate::handles`).
+/// Nobody steers it, so the command names no origin.
+pub fn wake(socket: &Path, version: &str, sessions: &Path, session: &str, text: &str) -> HostAnswer {
+    let mode = crate::log::read_events(&sessions.join(session).join(crate::log::EVENTS_FILE)).ok().and_then(|events| events.iter().rev().find_map(|e| match &e.body {
+        LogBody::TurnStarted { permission_mode, .. } => Some(*permission_mode),
+        _ => None,
+    }));
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return HostAnswer::refused("host_failed", "this machine has no async runtime for the message");
+    };
+    let woken = async {
+        let d = match Client::connect_as(socket, Path::new("/"), version, false, true).await {
+            Ok(d) => d,
+            Err(ConnectError::Failed(e)) => return refused(e),
+            Err(ConnectError::Absent) => return HostAnswer::refused("host_unavailable", "gruntas is not running in the background here"),
+        };
+        match d.execute(Command::Steer { session_id: session.to_string(), text: text.to_string(), images: Vec::new(), origin: None }, tokio::sync::mpsc::channel(1).0).await {
+            Ok(_) => HostAnswer::Delivered { session: session.to_string() },
+            Err(e) if e.code == "no_running_turn" => send(&d, session, text.to_string(), mode.unwrap_or(PermissionMode::Default), None).await,
+            Err(e) => refused(e),
+        }
+    };
+    rt.block_on(async { tokio::time::timeout(WAIT, woken).await }).unwrap_or_else(|_| HostAnswer::refused("host_failed", format!("session {session} did not take the message within {} s", WAIT.as_secs())))
+}
+
 /// `text` sent to the idle `session` as its next prompt, framed with
 /// `origin`: delivered once its turn has started.
 async fn prompt(d: &Client, session: &str, text: &str, origin: &Origin) -> HostAnswer {
+    send(d, session, crate::neutral::steer_framed(text, origin), PermissionMode::Default, Some(Box::new(origin.clone()))).await
+}
+
+/// `text` as the idle `session`'s next prompt: delivered once its turn has
+/// started.
+async fn send(d: &Client, session: &str, text: String, permission_mode: PermissionMode, origin: Option<Box<Origin>>) -> HostAnswer {
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
-    let framed = crate::neutral::steer_framed(text, origin);
-    let cmd = Command::Prompt { session_id: Some(session.to_string()), text: framed, images: Vec::new(), model: None, permission_mode: PermissionMode::Default, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin: Some(Box::new(origin.clone())) };
+    let cmd = Command::Prompt { session_id: Some(session.to_string()), text, images: Vec::new(), model: None, permission_mode, toolset: None, effort: None, rollover: None, budget: None, attendance: None, fenced: false, origin };
     let run = d.execute(cmd, tx);
     tokio::pin!(run);
     let started = |l: &StreamLine| matches!(l, StreamLine::Log(ev) if matches!(ev.body, LogBody::TurnStarted { .. }));
