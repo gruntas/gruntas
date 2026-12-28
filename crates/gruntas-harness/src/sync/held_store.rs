@@ -11,8 +11,10 @@
 //! nothing begun, never left looking queued forever. One running a turn,
 //! or waiting on a question, had that turn ended with the daemon: it is
 //! read back idle, so it takes a message as its next turn and never counts
-//! as a slot taken; one held before its harness's session existed (no
-//! worktree named yet) has none to take a message, and is read back failed.
+//! as a slot taken (one the daemon ended as it went is written idle
+//! already, `start_engine::daemon_going`); one held before its harness's
+//! session existed (no worktree named yet) has none to take a message, and
+//! is read back failed.
 //! A session read back idle has no chat-held message unread (the unread
 //! ones were in memory), so its chat mark is cleared, as U01 says of an
 //! idle session (`HeldSession::chat_turn`).

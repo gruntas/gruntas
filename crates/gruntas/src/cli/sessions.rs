@@ -453,7 +453,7 @@ pub fn list(ctx: &mut Ctx) -> Result<(), Error> {
     let groups = if ids.is_empty() { HashMap::new() } else { gruntas_store::cost_groups(&conn, &ids).map_err(|e| store_fail(&e, &db_path_string(ctx)))? };
     let priced: Vec<Priced> = rows.iter().map(|r| price_session(ctx, r, groups.get(&r.id))).collect();
     let bases: BTreeSet<pricing::Basis> = priced.iter().flat_map(|p| p.bases.iter().copied()).collect();
-    let now = now_ms();
+    let now = gruntas_store::now_ms();
     let other = elsewhere(ctx, &conn, limit);
     if ctx.format != Format::Human {
         let mut sessions: Vec<Value> = rows
@@ -1245,7 +1245,7 @@ pub fn show(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return emit_data(ctx, data, summary);
     }
     #[allow(unused_mut)]
-    let mut text = human_session_show(ctx, &d, ctx.f.thinking, now_ms());
+    let mut text = human_session_show(ctx, &d, ctx.f.thinking, gruntas_store::now_ms());
     #[cfg(all(feature = "harness", unix))]
     if let Some((stub, e)) = &stub_only {
         if !stub.summary.is_empty() {

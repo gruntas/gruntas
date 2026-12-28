@@ -1038,8 +1038,10 @@ pub fn judges_with(shared: &Shared, scope: impl FnOnce(&str) -> Option<Arc<Share
     let live = shared.session_ids().session(&holder).to_string();
     // Before heads, a list this device wrote last, its holder hosted
     // nowhere this daemon knows, is taken as its own too, as before the
-    // store.
-    !read.live.contains(&live) && (hosted(&holder) || held.signer == shared.device())
+    // store. This device's own head only lags what the daemon knows
+    // (`Round::holds`): naming a session just ended here, it does not make
+    // the list another machine's.
+    !read.elsewhere.contains(&live) && (hosted(&holder) || held.signer == shared.device())
 }
 
 /// Whose a list is to tell the person about: every machine that writes in

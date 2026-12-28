@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn a_session_ends_pr_first_then_outcomes() {
         let held = held_session();
-        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end, reason: None };
+        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end, reason: None, id: None };
         let (pr, outcomes) = (FakePrOpener::opened(), FakeOutcomes::default());
         let done = end_session(&ended(End::Done, true), &held, &pr, &outcomes);
         assert!(matches!(done.pr, Pr::Opened { .. }));

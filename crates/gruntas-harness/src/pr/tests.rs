@@ -195,6 +195,7 @@ fn done(changed: bool) -> SessionEnded {
         changed,
         end: End::Done,
         reason: None,
+        id: None,
     }
 }
 
