@@ -1214,6 +1214,7 @@ fn server_command() -> Command {
             cmd("uninstall", "gruntas server uninstall", "Stop the server and no longer start it on its own"),
             Command { args: vec![arg("state", "on or off", true)], ..cmd("accept", "gruntas server accept on|off", "Take work from your other machines, or not") },
             Command { args: vec![arg("state", "on or off", true)], ..cmd("chats", "gruntas server chats on|off", "Route your chat while the assistant's machine is away, or not") },
+            Command { args: vec![arg("state", "on or off", true)], ..cmd("commands", "gruntas server commands on|off", "Let tasks from your machines run commands here unasked, or not") },
             cmd("start", "gruntas server start", "Keep it running now, with no idle exit, until stopped"),
             Command {
                 flags: vec![
@@ -1327,6 +1328,8 @@ fn host_command() -> Command {
                 args: vec![arg("dir", "The directory of the binaries on trial", true), arg("started", "When the trial started, as the record says", true), arg("start", "start: start the daemon first", false)],
                 ..cmd("trial", "gruntas host trial <dir> <started> [start]", "Watch a new version's first start (auto-upgrade)")
             },
+            Command { hidden: true, args: vec![arg("id", "The task's id", true)], ..cmd("task", "gruntas host task <id>", "Run one delegated task in a process of its own") },
+            Command { hidden: true, args: vec![arg("id", "The task's id", true)], ..cmd("handle", "gruntas host handle <id>", "Follow one delegated task to its end") },
             Command { hidden: true, ..cmd("enable", "gruntas host enable", "The same as gruntas server install") },
             Command { hidden: true, ..cmd("disable", "gruntas host disable", "The same as gruntas server uninstall") },
         ],

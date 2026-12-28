@@ -6,7 +6,7 @@
 
 use super::announce::{self, Announcer};
 use super::handoff::{self, Bundle};
-use super::placement::{Fleet, JobStore, LocalRun, TaskSpec};
+use super::placement::{Fleet, JobAt, JobStore, LocalRun, NotRun, TaskSpec, Watched};
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
 use gruntas_client::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask};
@@ -26,7 +26,12 @@ use std::time::{Duration, Instant};
 pub type Resolver = Box<dyn Fn(&ModelChoice) -> Result<ModelRef, String> + Send + Sync>;
 
 /// Runs a child in a local worktree (`Here::Worktree`).
-pub type RunLocal = Box<dyn Fn(&TaskSpec, &ModelRef) -> Result<LocalRun, String> + Send + Sync>;
+pub type RunLocal = Box<dyn Fn(&TaskSpec, &ModelRef, &Watched<'_>) -> Result<LocalRun, NotRun> + Send + Sync>;
+
+/// Whether a task that will run commands can run any here (OC07): in the
+/// mode this machine's own settings give a child, or because the person let
+/// tasks run them.
+pub type RunsCommands = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Stops a child through its session's interrupt, as a follower does
 /// (needs the relay, which the caller knows).
@@ -65,6 +70,7 @@ pub struct Registry {
     worktrees: Option<PathBuf>,
     resolve: Resolver,
     local: Option<RunLocal>,
+    runs_commands: Option<RunsCommands>,
     stop: Option<Stop>,
     /// This device's signing key: a job's session record is signed with it,
     /// as every session's is, or the registry refuses to make it.
@@ -74,9 +80,50 @@ pub struct Registry {
     home: Option<PathBuf>,
     /// The keys of each child session read, opened once.
     keys: Mutex<HashMap<String, SessionKeys>>,
+    /// Each child's log as far as it was read, so the next look reads only
+    /// the chunks after it.
+    logs: Mutex<HashMap<String, Followed>>,
+    /// The presence list last read and when: following a child looks at
+    /// its machine's presence twice a poll, and it moves only once an
+    /// announcement (`announce::EVERY`).
+    presences: Mutex<Option<(Instant, Vec<gruntas_api::sync::Presence>)>>,
+    /// This machine takes none of what is placed: it is what the task has no
+    /// room on (OC08).
+    away: bool,
 }
 
+/// How long a presence list read stays the one `seen` and `asleep` answer
+/// from: half an announcement's period, so each announcement is seen
+/// within it, and a followed child's machine costs one read where it cost
+/// five.
+const PRESENCES_FRESH: Duration = Duration::from_secs(announce::EVERY.as_secs() / 2);
+
+/// A followed child's log as far as `watch` read it.
+struct Followed {
+    events: Vec<Value>,
+    reader: e2e::ChunkReader,
+    head: Option<store::Head>,
+    /// When it was last looked at: a child no longer followed is dropped
+    /// `FOLLOWED_FOR` on (`watch`).
+    at: Instant,
+}
+
+/// How long a child's log is kept with no look at it.
+const FOLLOWED_FOR: Duration = Duration::from_secs(10 * 60);
+
 impl Registry {
+    /// The person's presences, read at most once every `PRESENCES_FRESH`;
+    /// none when the registry did not answer.
+    fn presences_now(&self) -> Option<Vec<gruntas_api::sync::Presence>> {
+        let mut held = self.presences.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, list)) = held.as_ref().filter(|(at, _)| at.elapsed() < PRESENCES_FRESH) {
+            return Some(list.clone());
+        }
+        let list = self.announcer.api.list_presences().ok()?;
+        *held = Some((Instant::now(), list.clone()));
+        Some(list)
+    }
+
     /// The default pools of this machine and the models a call names whole
     /// (or by a model id alone, as a subagent's `--model` is read): what a
     /// caller with no config of its own gets.
@@ -95,7 +142,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default(), logs: Mutex::default(), presences: Mutex::default(), away: false }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -120,6 +167,20 @@ impl Registry {
 
     pub fn with_local(mut self, run: RunLocal) -> Registry {
         self.local = Some(run);
+        self
+    }
+
+    /// How it is told whether a task here can run commands (OC07); without
+    /// it, none is refused for them.
+    pub fn with_runs_commands(mut self, runs: RunsCommands) -> Registry {
+        self.runs_commands = Some(runs);
+        self
+    }
+
+    /// Every machine of the person's but this one: for a task that cannot go
+    /// on here (OC08).
+    pub fn away(mut self) -> Registry {
+        self.away = true;
         self
     }
 
@@ -212,6 +273,30 @@ impl Registry {
 }
 
 impl Fleet for Registry {
+    fn started(&self, id: &str, at: &JobAt, job: &Bundle) {
+        if let Some(home) = &self.home {
+            crate::handles::placed(home, id, at, job);
+        }
+    }
+
+    fn started_before(&self, id: &str) -> Option<(JobAt, Bundle)> {
+        crate::handles::placed_at(self.home.as_deref()?, id)
+    }
+
+    fn let_go(&self, id: &str) {
+        if let Some(home) = &self.home {
+            crate::handles::unplaced(home, id);
+        }
+    }
+
+    fn runs_here(&self, id: &str) -> bool {
+        use crate::detached::{self, Kind};
+        let kept = || detached::read(&detached::dir(self.home.as_deref()?, id)?);
+        // A backlog task's runner is that once its agent began in it and was
+        // killed: it goes on there, or finds another machine itself (OC08).
+        kept().is_some_and(|r| r.kind == Kind::Local || r.kind == Kind::Backlog && r.back.is_some() && r.session.is_some())
+    }
+
     fn device(&self) -> String {
         self.me()
     }
@@ -228,7 +313,7 @@ impl Fleet for Registry {
         let capacity = Some(announce::capacity(&self.builds, &self.agents, daemon.as_deref().and_then(Path::parent))).map(|c| if attended { crate::keyboard::reserved(c) } else { c });
         // What a task can book here now (FL17), as the daemon announces it.
         let bookable_memory = self.home.as_deref().map(|h| crate::sizes::booked(h, &crate::daemon::registry::alive)).zip(capacity).map(|(booked, c)| c.free_memory.saturating_sub(booked));
-        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: true, state: "ready".into(), fix: None, models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
+        let instance = AnnouncedInstance { name: model.instance.clone(), kind: String::new(), ready: !self.away, state: if self.away { "no_room".into() } else { "ready".into() }, fix: self.away.then(|| "it has no room for the task".into()), models: vec![model.model.clone()], limit: None, login: None, windows: Vec::new() };
         let announcement = Announcement {
             device: self.me(),
             name,
@@ -252,6 +337,7 @@ impl Fleet for Registry {
             features: crate::features::here(),
             attended,
             bookable_memory,
+            commands: self.runs_commands.as_ref().map(|r| r()),
             ..Default::default()
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None, chain_name: None }
@@ -328,8 +414,8 @@ impl Fleet for Registry {
         let _ = self.announcer.api.release_lease(&store.session, &store.lease_token);
     }
 
-    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
-        let mut b = handoff::pack_job_for(cwd, session, prompt, direct)?;
+    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<Bundle, String> {
+        let mut b = handoff::pack_own_job(cwd, session, prompt, direct, state)?;
         // What this machine trusts there travels with the task (FL21).
         b.trust = self.home.as_ref().and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
         Ok(b)
@@ -366,7 +452,9 @@ impl Fleet for Registry {
     /// A teammate's machine hosts the task it admits, as the teammate's
     /// session (CL04b): unpinned placement sends to one too.
     fn sends_to_teammates(&self) -> bool {
-        true
+        // Never what a task had come to, which it carries as it moves on
+        // (OC08): that stays on the person's own.
+        !self.away
     }
 
     fn send_teammate_run(&self, to: &super::placement::Candidate, task: &RunTask, wait: Duration) -> Result<Option<HostAnswer>, String> {
@@ -420,12 +508,50 @@ impl Fleet for Registry {
     }
 
     fn watch(&self, child: &str) -> Result<Vec<Value>, String> {
-        let keys = self.session_keys(child)?;
-        store::read_all(&self.announcer.api, &keys, child, None).map(|(events, _, _)| events)
+        // Taken out while read, so no other child's look waits on this one.
+        let held = {
+            let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+            logs.retain(|_, log| log.at.elapsed() < FOLLOWED_FOR);
+            logs.remove(child)
+        };
+        let log = match held {
+            Some(mut log) => {
+                let events = &mut log.events;
+                let read = store::read_from(&self.announcer.api, child, &mut log.reader, log.head, &mut |c, _| {
+                    match c {
+                        store::Chunk::Events { events: e } => events.extend(e),
+                        store::Chunk::Checkpoint(cp) => *events = cp.events,
+                    }
+                    Ok(())
+                });
+                match read {
+                    Ok(head) => {
+                        log.head = head.or(log.head);
+                        Some(log)
+                    }
+                    // Read from the start again, as a first look does.
+                    Err(_) => None,
+                }
+            }
+            None => None,
+        };
+        let log = match log {
+            Some(log) => log,
+            None => {
+                let keys = self.session_keys(child)?;
+                let (events, reader, head) = store::read_all(&self.announcer.api, &keys, child, None)?;
+                Followed { events, reader, head, at: Instant::now() }
+            }
+        };
+        let mut log = log;
+        log.at = Instant::now();
+        let events = log.events.clone();
+        self.logs.lock().unwrap_or_else(|e| e.into_inner()).insert(child.to_string(), log);
+        Ok(events)
     }
 
     fn seen(&self, device: &str) -> Option<i64> {
-        let presences = self.announcer.api.list_presences().ok()?;
+        let presences = self.presences_now()?;
         let p = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device))?;
         crate::http::rfc3339_ms(&p.updated_at)
     }
@@ -436,9 +562,17 @@ impl Fleet for Registry {
 
     fn asleep(&self, device: &str) -> bool {
         let a = &self.announcer;
-        let Ok(presences) = a.api.list_presences() else { return false };
+        let Some(presences) = self.presences_now() else { return false };
         let Some(p) = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device)) else { return false };
         DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
+    }
+
+    fn child_gone(&self, device: &str, child: &str) -> bool {
+        let a = &self.announcer;
+        let Some(to) = DeviceId::parse(device) else { return false };
+        let ping = HostCommand::Ping { session: Some(child.to_string()) };
+        let said = super::god::ask_with(&a.api, &a.keys, &a.chain, &a.device, &to, "it", &ping, super::placement::ASK_WAIT);
+        matches!(said, Ok(HostAnswer::Pong { session: Some(s), .. }) if s.health == gruntas_client::status::Health::NotServing)
     }
 
     fn wake(&self, target: &Announcement, all: &[super::placement::Candidate]) -> Result<String, String> {
@@ -450,6 +584,11 @@ impl Fleet for Registry {
         let route = super::wake::route(target, &here, &peers).map_err(|e| e.says(&target.name))?;
         let reach = super::wake::Reach { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
         super::wake::send(&reach, &crate::wake::System, &route).map_err(|(_, message)| message)
+    }
+
+    fn child_lease(&self, device: &str, child: &str) -> Option<i64> {
+        let lease = self.announcer.api.show_sync_session(child).ok()?.lease?;
+        lease.device.eq_ignore_ascii_case(device).then(|| crate::http::rfc3339_ms(&lease.expires_at))?
     }
 
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {
@@ -471,17 +610,17 @@ impl Fleet for Registry {
         }
     }
 
-    fn run_local(&self, spec: &TaskSpec, model: &ModelRef) -> Result<LocalRun, String> {
+    fn run_local(&self, spec: &TaskSpec, model: &ModelRef, w: &Watched<'_>) -> Result<LocalRun, NotRun> {
         match &self.local {
-            Some(run) => run(spec, model),
-            None => Err("this machine has no way to run a child of its own here".into()),
+            Some(run) => run(spec, model, w),
+            None => Err("this machine has no way to run a child of its own here".to_string().into()),
         }
     }
 
     fn run_exec_local(&self, spec: &TaskSpec) -> Result<super::exec::Local, String> {
         let root = self.worktrees.as_deref().ok_or("gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")?;
         let artifacts = spec.exec.as_ref().map(|e| e.artifacts.clone()).unwrap_or_default();
-        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref())
+        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref(), spec.state.as_ref())
     }
 }
 

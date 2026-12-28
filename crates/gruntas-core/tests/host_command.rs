@@ -279,6 +279,7 @@ fn run(from: &DeviceId) -> HostCommand {
         not_after_ms: 1_790_000_030_000,
         clone_url: Some("https://github.com/someone/secret-project.git".into()),
         history: Some(HistoryOffer { addresses: vec!["100.64.0.7:41234".into()], key: "cd".repeat(32) }),
+        commands: false,
     })
 }
 
@@ -314,11 +315,32 @@ fn r_alloc_3_a_run_and_its_answers_open_on_the_other_side() {
 #[test]
 fn r_alloc_3_the_refusal_codes_are_the_specs() {
     let codes: Vec<&str> = RunRefusal::ALL.iter().map(|r| r.code()).collect();
-    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job", "untrusted"]);
+    assert_eq!(codes, ["no_clone", "no_model", "no_slot", "not_accepting", "on_battery", "machine_limit", "bad_job", "untrusted", "no_room", "no_commands"]);
     for r in RunRefusal::ALL {
         assert_eq!(RunRefusal::of(r.code()), Some(r));
     }
     assert_eq!(RunRefusal::of("unknown_command"), None);
+}
+
+/// OC07: a `run` says it will run commands only when it does, so an older
+/// machine opens it as before; one that does not say reads as running none,
+/// and is held to edits as it always was. A lost task's record reads on an
+/// older machine as failed, and an older one's here as not lost.
+#[test]
+fn oc07_what_a_run_and_a_lost_task_say_reads_both_ways() {
+    let w = world();
+    let HostCommand::Run(task) = run(&w.phone.id()) else { unreachable!() };
+    assert!(serde_json::to_value(HostCommand::Run(task.clone())).unwrap().get("commands").is_none());
+    let says = serde_json::to_value(HostCommand::Run(host_command::RunTask { commands: true, ..task })).unwrap();
+    assert_eq!(says["commands"], true);
+    assert!(matches!(serde_json::from_value(says).unwrap(), HostCommand::Run(t) if t.commands));
+
+    use gruntas_core::store::backlog::{branch, TaskState};
+    let lost = serde_json::to_value(TaskState::lost("d", 1, "gone")).unwrap();
+    assert_eq!(lost, serde_json::json!({"state": "failed", "by": "d", "atMs": 1, "reason": "gone", "lost": true}));
+    let old: TaskState = serde_json::from_value(serde_json::json!({"state": "failed", "by": "d", "atMs": 1, "reason": "r"})).unwrap();
+    assert_eq!((old.word(), old), ("failed", TaskState::failed("d", 1, "r")));
+    assert_ne!(branch("0190f3c2-0000-7000-8000-000000000001"), branch("0190f3c2-0000-7000-8000-000000000002"), "alike in their first digits");
 }
 
 /// R-ALLOC-3: a job named as no stored job is is answered `bad_job`, and a

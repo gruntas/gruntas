@@ -529,6 +529,23 @@ impl Memory {
             _ => None,
         }
     }
+
+    /// Why a whole task that needs `size` has no room on it (OC07), when
+    /// what runs here has `booked` of it: the rule placement weighs a
+    /// machine by, held to by the machine itself. Under pressure it has
+    /// none, whatever is free.
+    pub fn no_room(&self, booked: u64, size: u64) -> Option<String> {
+        let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+        if let Some(p) = self.pressure.filter(|p| *p >= MAX_PRESSURE) {
+            return Some(format!("its memory is under pressure ({p:.0}% stalled)"));
+        }
+        let free = self.available?;
+        let left = free.saturating_sub(booked);
+        if free < crate::sizes::LEAST_FREE {
+            return Some(format!("it has {:.1} GiB of memory free", gib(free)));
+        }
+        (left < size).then(|| format!("it has {:.1} GiB of memory to give, and the task needs {:.1} GiB", gib(left), gib(size)))
+    }
 }
 
 /// A build slot for a heavy command, once the memory has room for it too

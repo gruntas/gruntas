@@ -3,7 +3,11 @@
 //! machine by name, `any`, `any:<os>`, or a cluster's machine,
 //! `cluster:<name>` or `cluster:<workspace>/<name>`, a teammate's shared
 //! one included — with this working tree's exact state, and its result
-//! landed here. It prints where it runs and how to follow it, then waits:
+//! landed here (run by an agent, the agent's own changes alone, OC07).
+//! A task may run commands, so it goes only where the person let tasks run
+//! them (`gruntas server commands on` there); `--permission-mode
+//! acceptEdits` says it only edits. It prints where it runs and how to
+//! follow it, then waits:
 //! `-d` returns at once, and Ctrl-C while it waits detaches, the task still
 //! running there. A full cluster runs here and says so; `--strict` refuses.
 
@@ -11,7 +15,7 @@ use crate::output::problem::Problem;
 use super::Ctx;
 use gruntas_api::{fail, Error};
 use gruntas_harness::protocol::{BudgetLimits, PermissionMode};
-use gruntas_harness::sync::placement::{lines, stream_line, told, Failure, Here, HostPin, Progress, TaskSpec};
+use gruntas_harness::sync::placement::{lines, stream_line, told, Failure, Here, HostPin, Outcome, Progress, TaskSpec};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -49,6 +53,19 @@ impl Drop for Interrupts {
     }
 }
 
+/// What is kept of where the task of this id runs, the job it was sent
+/// included, let go with this: once this command returns, landed, failed or
+/// detached, nobody follows it.
+struct Kept(String);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Ok(home) = gruntas_api::home::get() {
+            gruntas_harness::handles::unplaced(&home, &self.0);
+        }
+    }
+}
+
 /// Whether the working tree around `cwd` has changes not yet committed.
 fn uncommitted(cwd: &std::path::Path) -> bool {
     gruntas_api::git::query(cwd).ok().and_then(|mut c| c.args(["status", "--porcelain"]).output().ok()).is_some_and(|o| o.status.success() && !o.stdout.is_empty())
@@ -59,7 +76,18 @@ fn failed(f: Failure) -> Error {
         Failure::NoMachine(why) => fail("no_machine", why),
         Failure::Limited { machine, until } => crate::output::errors::accounts_limited(&super::sync::printable(&machine), until.map(gruntas_harness::host::clock).as_deref()),
         Failure::MachineLimit => fail("sync_machine_limit", f.to_string()),
+        Failure::Lost { .. } => fail("task_lost", f.to_string()),
         f => fail("task_failed", f.to_string()),
+    }
+}
+
+/// What the task came to, printed; an error when its turn ended with the
+/// work not done (OC07), so a script never takes it for done.
+fn ended(ctx: &mut Ctx, o: &Outcome) -> Result<(), Error> {
+    let _ = writeln!(ctx.io.stdout, "{}", told(o));
+    match &o.unfinished {
+        Some(why) => Err(fail("task_unfinished", format!("the task ended on {} and is not done: {why}", super::sync::printable(&o.machine)))),
+        None => Ok(()),
     }
 }
 
@@ -77,8 +105,18 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let changes = uncommitted(&cwd);
     let model = gruntas_client::host_command::ModelChoice { instance: None, model: Some(ctx.f.model.trim().to_string()).filter(|m| !m.is_empty()) };
     let description: String = prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, session_mode: None, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None };
+    // A flag that holds it to edits says it runs no commands; anything else
+    // may, and goes only where the person let tasks run them (OC07).
+    let commands = !ctx.f.given.contains("permission-mode") || mode.is_some_and(PermissionMode::asks_nothing);
+    // Run by an agent, it carries that session's changes alone (OC07).
+    let person = !super::origin::of(ctx).is_agent();
+    let (own, state, asked_by) = super::delegate::own_changes(&cwd, person).map_err(|e| fail("mixed_changes", e))?;
+    if let Some(left) = own.note() {
+        ctx.warn(&left);
+    }
+    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, session_mode: None, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None, commands, state, asked_by };
     let h = placer.start(spec, Here::Worktree);
+    let _kept = Kept(h.id.clone());
     // Waiting for room (FL09): said once for each reason, until it is
     // placed or runs here anyway.
     let mut said = String::new();
@@ -103,7 +141,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             let _ = writeln!(ctx.io.stderr, "{}", lines::placed(&super::sync::printable(&on), whose, &super::sync::printable(&why), changes));
             // Said for a flag alone: settings start every session in theirs.
             if whose.is_none() && ctx.f.given.contains("permission-mode") && mode.is_some_and(PermissionMode::asks_nothing) {
-                let _ = writeln!(ctx.io.stderr, "{}", lines::held_to_edits(&super::sync::printable(&machine)));
+                let _ = writeln!(ctx.io.stderr, "{}", lines::runs_commands(&super::sync::printable(&machine)));
             }
             // A teammate's machine new to the person's 30-day set (R-CLU-23).
             if let Some(notice) = placer.notice(&h) {
@@ -120,8 +158,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
             if let Some(notice) = placer.notice(&h) {
                 let _ = writeln!(ctx.io.stderr, "{}", super::sync::printable(&notice));
             }
-            let _ = writeln!(ctx.io.stdout, "{}", told(&o));
-            return Ok(());
+            return ended(ctx, &o);
         }
         Progress::Placing | Progress::Waiting { .. } => return Err(Problem::new("no_answer", "No machine took the task in time").why("Try again, or pin a machine").fix("See your machines", "gruntas machines").into()),
     };
@@ -132,10 +169,7 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let _caught = machine.as_ref().map(|_| Interrupts::catch());
     loop {
         match placer.wait(&h, Duration::from_millis(500)).map_err(failed)? {
-            Progress::Done(o) => {
-                let _ = writeln!(ctx.io.stdout, "{}", told(&o));
-                return Ok(());
-            }
+            Progress::Done(o) => return ended(ctx, &o),
             _ if INTERRUPTED.load(Ordering::SeqCst) => {
                 if let Some(m) = &machine {
                     let _ = writeln!(ctx.io.stderr, "{}", lines::detached(&super::sync::printable(m)));

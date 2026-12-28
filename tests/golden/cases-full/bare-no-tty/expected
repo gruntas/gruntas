@@ -1842,6 +1842,19 @@ stdout:
           "hidden": false
         },
         {
+          "name": "commands",
+          "usage": "gruntas server commands on|off",
+          "summary": "Let tasks from your machines run commands here unasked, or not",
+          "args": [
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "start",
           "usage": "gruntas server start",
           "summary": "Keep it running now, with no idle exit, until stopped",
@@ -1996,6 +2009,32 @@ stdout:
               "name": "start",
               "summary": "start: start the daemon first",
               "required": false
+            }
+          ],
+          "hidden": true
+        },
+        {
+          "name": "task",
+          "usage": "gruntas host task <id>",
+          "summary": "Run one delegated task in a process of its own",
+          "args": [
+            {
+              "name": "id",
+              "summary": "The task's id",
+              "required": true
+            }
+          ],
+          "hidden": true
+        },
+        {
+          "name": "handle",
+          "usage": "gruntas host handle <id>",
+          "summary": "Follow one delegated task to its end",
+          "args": [
+            {
+              "name": "id",
+              "summary": "The task's id",
+              "required": true
             }
           ],
           "hidden": true
@@ -5831,6 +5870,19 @@ tty:
           "hidden": false
         },
         {
+          "name": "commands",
+          "usage": "gruntas server commands on|off",
+          "summary": "Let tasks from your machines run commands here unasked, or not",
+          "args": [
+            {
+              "name": "state",
+              "summary": "on or off",
+              "required": true
+            }
+          ],
+          "hidden": false
+        },
+        {
           "name": "start",
           "usage": "gruntas server start",
           "summary": "Keep it running now, with no idle exit, until stopped",
@@ -5985,6 +6037,32 @@ tty:
               "name": "start",
               "summary": "start: start the daemon first",
               "required": false
+            }
+          ],
+          "hidden": true
+        },
+        {
+          "name": "task",
+          "usage": "gruntas host task <id>",
+          "summary": "Run one delegated task in a process of its own",
+          "args": [
+            {
+              "name": "id",
+              "summary": "The task's id",
+              "required": true
+            }
+          ],
+          "hidden": true
+        },
+        {
+          "name": "handle",
+          "usage": "gruntas host handle <id>",
+          "summary": "Follow one delegated task to its end",
+          "args": [
+            {
+              "name": "id",
+              "summary": "The task's id",
+              "required": true
             }
           ],
           "hidden": true

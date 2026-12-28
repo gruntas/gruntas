@@ -269,6 +269,34 @@ pub(crate) mod cs03 {
         assert!(a.live.is_some() && !a.needs_update, "{a:?}");
     }
 
+    /// A daemon that starts again writes only the sessions that changed
+    /// while it was down, not every one it ever hosted: each restart
+    /// otherwise rewrote all of them, a burst of writes on the registry.
+    #[test]
+    fn cs03_a_restart_writes_only_the_sessions_that_changed() {
+        let mut p = person("restart");
+        let (kept, done, moved) = (task("kept", TaskState::Working), task("done", TaskState::Completed), task("moved", TaskState::Working));
+        p.alpha.publish(vec![kept.clone(), done.clone(), moved.clone()]);
+        let versions = |d: &Daemon| -> std::collections::BTreeMap<String, u64> {
+            let feed = d.a.api.state_feed(0, Duration::ZERO).unwrap();
+            feed.records.iter().filter(|r| r.kind == gruntas_api::state::Kind::Session).map(|r| (r.id.clone(), r.version)).collect()
+        };
+        let before = versions(&p.alpha);
+        assert_eq!(before.len(), 3, "{before:?}");
+
+        p.alpha.publisher = Publisher::signed_by(&p.alpha.signing);
+        let mut changed = moved;
+        changed.status.state = TaskState::InputRequired;
+        p.alpha.publish(vec![kept, done, changed]);
+        let after = versions(&p.alpha);
+        let rewritten: Vec<_> = before.iter().filter(|(id, v)| after.get(*id) != Some(v)).collect();
+        assert_eq!(rewritten.len(), 1, "only the changed session is written again: {before:?} {after:?}");
+        let reading = p.bravo.read_from(&p.cache, None);
+        let mut states = states(machine(&reading, &p.alpha));
+        states.sort();
+        assert_eq!(states, [("done".to_string(), TaskState::Completed), ("kept".to_string(), TaskState::Working), ("moved".to_string(), TaskState::InputRequired)]);
+    }
+
     /// Review round 1 (D3): a session taken to another machine keeps its
     /// record, now written by its new host only; the old host, still
     /// listing it, stops writing it, and its head naming the session is
@@ -1378,6 +1406,19 @@ mod cs06 {
         p.head(&p.laptop, &laptop, &[HOLDER], now());
         assert_eq!(p.rule_on(&p.laptop, &|s| s == HOLDER, &|s| s == HOLDER), vec![p.decision.clone()]);
         assert_eq!(p.status(&sent.answer).line(), "Accepted by laptop");
+    }
+
+    /// D12, D16: a session ended on the desk a moment ago is still named by
+    /// the desk's own head: the desk judges answers to its list all the
+    /// same. Once another machine's fresh head names it, it does not.
+    #[test]
+    fn cs06_a_machines_own_head_lagging_an_ended_session_does_not_stop_it_judging() {
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let judges = || shared_lists::judges_with(&desk, |_| None, &p.desk.dir, &p.decision, |_| false, |s| s == HOLDER, now());
+        assert!(judges(), "its own head only lags");
+        p.head(&p.laptop, &laptop, &[HOLDER], now());
+        assert!(!judges(), "the laptop has the holder now");
     }
 
     /// D13, D16: a refusal by an old host is not the new host's word: the

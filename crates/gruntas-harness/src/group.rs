@@ -29,6 +29,18 @@ pub fn release(pid: Option<u32>) {
     }
 }
 
+/// How a backend whose pipes closed ended, as `look` says it: looked for a
+/// moment, since the pipes go first.
+pub fn ended(mut look: impl FnMut() -> Option<std::process::ExitStatus>) -> Option<std::process::ExitStatus> {
+    for _ in 0..20 {
+        if let Some(status) = look() {
+            return Some(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
 /// The groups still running.
 pub fn running() -> Vec<i32> {
     groups().clone()
