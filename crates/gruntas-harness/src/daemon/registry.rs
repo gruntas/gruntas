@@ -112,6 +112,11 @@ impl Registry {
         stamped
     }
 
+    /// When a session registered here, RFC 3339, this machine's clock.
+    pub fn registered_at(&self, session_id: &str) -> Option<&str> {
+        self.registered_at.get(session_id).map(String::as_str)
+    }
+
     /// Writes it to `dir`, whole, in place of what was there.
     // blocking: the caller runs it off the daemon's thread.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {

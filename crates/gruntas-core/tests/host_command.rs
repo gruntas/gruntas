@@ -677,7 +677,7 @@ fn ld01_older_peers_decode_the_new_optional_fields() {
         at: "2026-11-28T10:00:00Z".into(),
         state: None,
         summary: None,
-        list: Some(ListChange { event: ListEvent::DecisionOpened, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists".into(), decision: Some(DECISION.into()) }),
+        list: Some(ListChange { event: ListEvent::DecisionOpened, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists".into(), decision: Some(DECISION.into()), resumed: None }),
         project: Some("github.com/acme/app".into()),
         upgrade: None,
     };

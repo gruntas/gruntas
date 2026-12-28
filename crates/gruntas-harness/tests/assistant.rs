@@ -1115,7 +1115,7 @@ mod as05 {
     /// A decision opened, as the machine that owns it logs it.
     pub fn opened_change(id: &str) -> Change {
         let d = gruntas_client::assistant::fake::decision(id, "github.com/acme/app", "billing", Some("pick-db"), &["Postgres", "SQLite"]);
-        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id) }), project: None, upgrade: None }
+        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id), resumed: None }), project: None, upgrade: None }
     }
 
     /// The person's machines, by name, each with its change log, and one
@@ -3684,6 +3684,10 @@ mod as05b {
     }
 
     impl Fleet for Machines {
+        fn board(&self, machine: &str) -> Option<Vec<gruntas_client::status::Task>> {
+            self.dirs.iter().find(|(d, dir)| d.to_string().eq_ignore_ascii_case(machine) && dir.join(gruntas_harness::daemon::tasks::FILE).exists()).map(|(_, dir)| gruntas_harness::sync::boards::tasks(dir))
+        }
+
         fn online(&self) -> Vec<String> {
             let down = self.down.lock().unwrap();
             self.dirs.iter().filter(|(d, _)| !down.contains(d)).map(|(d, _)| d.to_string()).collect()
@@ -4065,6 +4069,80 @@ mod as05b {
         };
         assert!(matches!(item(&sent[0].nonce), Item::Brief { .. }));
         assert_eq!(item(&sent[1].nonce), Item::PlanStep { plan: "p-1".into(), step: 0 });
+        let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
+    }
+
+    /// The chat's side of the registry: each message's text.
+    #[derive(Default)]
+    struct Chat(Mutex<Vec<String>>);
+
+    impl gruntas_harness::sync::rings::Ringer for Chat {
+        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            panic!("the chat takes it: {r:?}")
+        }
+        fn chat(&self, m: &gruntas_client::chat::ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            let gruntas_client::chat::ChatSend::Message { text, .. } = m else { panic!("{m:?}") };
+            self.0.lock().unwrap().push(text.clone());
+            Ok(())
+        }
+    }
+
+    /// OC06: the brief several screens long is one message of at most 600
+    /// characters in the chat, what needs the person first, a session that
+    /// has waited since the day before among it; the next day's lists none
+    /// of it again; the notebook keeps each whole.
+    #[test]
+    fn oc06_the_chat_gets_the_brief_in_short_and_the_notebook_keeps_it_whole() {
+        use gruntas_client::protocol::{Activity, PluginHarness, Registration};
+        use gruntas_client::status::TaskState;
+        use gruntas_harness::daemon::tasks::Tasks;
+        use gruntas_harness::sync::{brief_chat, rings};
+        let p = Person::new("person-1", &["laptop", "desktop"]);
+        let r = MemoryRegistry::new();
+        let mut on = p.designated("laptop", &["laptop", "desktop"], LEASE);
+        on.designation.as_mut().unwrap().brief = "10:01".into();
+        keeper(&p, "desktop", None).update_assistant(&store(&p, &r, "desktop"), &reader(&p), &p.device("desktop").signing, |rec| *rec = on.clone()).unwrap();
+        let (laptop_dir, desktop_dir) = (dir("oc06-laptop"), dir("oc06-desktop"));
+        let mut watch = Watch::default();
+        watch.observe(&desktop_dir, &[], t0());
+        desktop_lists(&desktop_dir, &mut watch, t0());
+        let ask = NewDecision { key: "vat".into(), question: "Round VAT per line?".into(), options: vec!["Yes".into(), "No".into()], ..NewDecision::default() };
+        Store::update(&desktop_dir, t0(), |s| s.ask(PROJECT, "billing", ask.clone(), HOLDER, t0(), || "dec-1".into()).map(|_| ())).unwrap().unwrap();
+        watch.observe(&desktop_dir, &[], t0());
+        // On the desktop's board, and in no change log.
+        let mut waiting = Tasks::default();
+        let long_ago = (t0() - SignedDuration::from_hours(30)).to_string();
+        let report = gruntas_client::status::Report { state: Some(TaskState::InputRequired), phase: None, blocked_on: None, pr: None, next: None, timestamp: long_ago.clone() };
+        waiting.apply(&Activity::Register(Registration { session_id: "waits".into(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: Some("https://github.com/acme/site".into()), transcript_path: None, attendance: None }), &long_ago);
+        waiting.apply(&Activity::Report { session_id: "waits".into(), summary: "Needs the key".into(), report }, &long_ago);
+        let mut said = waiting.get("waits").unwrap().clone();
+        said.status.message = Some(gruntas_client::status::Message::text("report-1", "Needs the key"));
+        waiting.take_reported(&said);
+        waiting.save(&desktop_dir).unwrap();
+        let fleet = Machines { dirs: vec![(p.device("laptop").id(), laptop_dir.clone()), (p.device("desktop").id(), desktop_dir.clone())], now: Mutex::new(t0()), steps: Mutex::default(), down: Mutex::default(), refusing: Mutex::default() };
+        let whole = "A long story of the night. ".repeat(200).trim().to_string();
+        let script = ScriptedRun::new().saying(&whole);
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let adapter = |_: &Designation| -> Result<Box<dyn Adapter>, RunError> { Ok(Box::new(Scripted { script: script.clone(), runs: runs.clone() })) };
+        let laptop_store = store(&p, &r, "laptop");
+        let w = World { me: p.device("laptop").id(), person: &p.id, keys: &p.keys, chain: &p.chain, signing: &p.device("laptop").signing, store: &laptop_store, fleet: &fleet, dir: &laptop_dir, adapter: &adapter };
+        let mut daemon = Designated::new(p.device("laptop").id(), None, TimeZone::UTC);
+        let chat = Chat::default();
+        for day in 0..2 {
+            let mut now = t0() + SignedDuration::from_hours(24 * day);
+            for _ in 0..18 {
+                *fleet.now.lock().unwrap() = now;
+                daemon.look(&w, now);
+                rings::flush(&laptop_dir, &chat, "laptop", &p.device("laptop").id(), now).unwrap();
+                now += SignedDuration::from_secs(10);
+            }
+        }
+        let sent = chat.0.lock().unwrap().clone();
+        let more = brief_chat::MORE;
+        assert_eq!(sent, [format!("**Needs you**\n- app: Round VAT per line?\n- site: Needs the key\n{more}"), format!("**Nothing new needs you.**\n2 things listed before still wait.\n{more}")]);
+        assert!(sent.iter().all(|t| t.chars().count() <= brief_chat::MOST));
+        let briefs = daemon.keeper().notebook().unwrap().record.briefs.clone();
+        assert_eq!(briefs.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), [whole.as_str(); 2]);
         let _ = (std::fs::remove_dir_all(laptop_dir), std::fs::remove_dir_all(desktop_dir));
     }
 

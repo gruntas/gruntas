@@ -13,6 +13,7 @@ pub mod answers;
 pub mod assistant;
 pub mod auto;
 pub mod boards;
+pub mod brief_chat;
 pub mod chat;
 pub mod chat_route;
 pub mod commands;

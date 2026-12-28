@@ -396,6 +396,7 @@ impl Store {
                             .cloned()
                             .collect(),
                         rulings: Vec::new(),
+                        host: None,
                     },
                 )
             })

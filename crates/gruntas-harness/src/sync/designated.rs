@@ -23,7 +23,8 @@
 //!   `Runner` with the designation's account's adapter (`adapter`), its
 //!   tools exactly the assistant's (`RunTools`), every call written to the
 //!   ledger (`Ledgered`); after it, the brief or wrap kept (`keep`) and,
-//!   when the schedule started it, rung (`sync::rings`), the follow-up
+//!   when the schedule started it, rung (`sync::rings`), the brief in short
+//!   (`sync::brief_chat`), the follow-up
 //!   that started it dropped, and the ledger's head written into the
 //!   notebook;
 //! - each plan the person approved with `gruntas ok`, in force, carried out
@@ -39,6 +40,7 @@
 //! The person's `/gruntas` requests (AS15, `sync::assistant`) take `TURN`
 //! too, so a request never runs beside one of these.
 
+use super::brief_chat;
 use super::records::{Keeper, Reader};
 use super::triggers::{Machines, Starter, Trigger, Triggers};
 use crate::assistant::ledger::{Ledger, Ledgered};
@@ -53,8 +55,9 @@ use gruntas_client::assistant::{plans, tool, AssistantRecord, Designation, Follo
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
 use gruntas_client::host_command::{ChangesSince, HostAnswer, HostCommand, ListsQuery};
-use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, ListsPage, MAX_NAME, MAX_NOTE};
+use gruntas_client::lists::{clean, kind_shaped, required, DecisionState, ListSummary, ListsPage, MAX_NAME, MAX_NOTE};
 use gruntas_client::ring::Class;
+use gruntas_client::status::Task;
 use gruntas_client::user_key::UserKeys;
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
@@ -155,6 +158,11 @@ pub trait Fleet: Sync {
     /// Every decision in the store's lists, each with the machine hosting
     /// its list's holder; none: the store's lists are not read.
     fn stored_decisions(&self) -> Option<Vec<OpenDecision>> {
+        None
+    }
+    /// The sessions on `machine`'s board, online or not, as last known;
+    /// none: not read.
+    fn board(&self, _machine: &str) -> Option<Vec<Task>> {
         None
     }
     /// The store's lists as `q` asks, one page; none: not read.
@@ -540,9 +548,20 @@ impl Designated {
         };
         if let Some((class, label, item)) = rung.filter(|_| kept && ended.is_ok() && by == caps::Started::Schedule)
             && let Err(e) = {
-                // Their full text, which the chat splits across messages (D8).
-                let spoken = ended.as_ref().ok().map(|end| crate::sync::chat::plain(None, label, &end.output));
-                crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken)
+                // The brief in short, of what the chat was not told yet; the
+                // wrap's full text, which the chat splits (D8).
+                let short = (kind == RunKind::Brief).then(|| {
+                    let told = brief_chat::Told::load(self.home.as_deref().unwrap_or(w.dir));
+                    let (lists, waits) = (reach.lists(), reach.waits(now));
+                    brief_chat::message(&brief_chat::Standing { decisions: &inputs.decisions, lists: &lists, waits: &waits }, &told, now)
+                });
+                let text = short.as_ref().map(|(text, _)| text.clone()).or_else(|| ended.as_ref().ok().map(|end| end.output.clone()));
+                let spoken = text.map(|t| crate::sync::chat::plain(None, label, &t));
+                let rung = crate::sync::rings::ring_saying(w.dir, class, 1, item, &format!("{}:{}:{id}", class.as_str(), self.me), now, spoken);
+                match (rung, short) {
+                    (Ok(true), Some((_, told))) => told.save(self.home.as_deref().unwrap_or(w.dir)),
+                    (rung, _) => rung.map(|_| ()),
+                }
             }
         {
             self.say(format!("the {} was not rung: {e}", word(kind)));
@@ -670,6 +689,48 @@ impl Reach<'_> {
             }
         }
         all
+    }
+
+    /// Every list, the store's and those of the machines in reach whose
+    /// lists are not there; one that doesn't answer is left out.
+    fn lists(&self) -> Vec<ListSummary> {
+        // The lists come before the tasks and decisions in the pages.
+        let pages = |read: &dyn Fn(ListsQuery) -> Option<ListsPage>| -> Option<Vec<ListSummary>> {
+            let (mut out, mut page) = (Vec::new(), None);
+            for nth in 0..LIST_PAGES {
+                let Some(p) = read(ListsQuery { page: page.take(), ..ListsQuery::default() }) else { return (nth > 0).then_some(out) };
+                let more = !p.lists.is_empty();
+                out.extend(p.lists);
+                page = p.next.filter(|_| more);
+                if page.is_none() {
+                    break;
+                }
+            }
+            Some(out)
+        };
+        let stored = pages(&|q| self.fleet.stored_lists(&q)?.ok());
+        let read = stored.is_some();
+        let mut all = stored.unwrap_or_default();
+        for m in self.reach.iter().filter(|m| self.up(m) && !(read && self.fleet.in_store(m))) {
+            let asked = pages(&|q| match self.ask(m, &HostCommand::Lists(q)) {
+                Ok(HostAnswer::Lists(p)) => Some(*p),
+                _ => None,
+            });
+            all.extend(asked.unwrap_or_default());
+        }
+        all
+    }
+
+    /// The sessions in reach that wait on the person, as their machines'
+    /// boards say; a machine's whose board is not read, as far as its
+    /// changes go back.
+    fn waits(&self, now: Timestamp) -> Vec<brief_chat::Waits> {
+        let since = (now - jiff::SignedDuration::from_hours(24)).to_string();
+        let of = |m: &String| match self.fleet.board(m) {
+            Some(tasks) => brief_chat::Waits::on_board(&tasks),
+            None => super::triggers::read(self, m, &since).map(|(_, changes, _)| brief_chat::Waits::in_changes(&changes)).unwrap_or_default(),
+        };
+        self.reach.iter().flat_map(of).collect()
     }
 
     /// `command` (a `repoRead`) asked of the machine the run named, or of
@@ -995,6 +1056,11 @@ impl Fleet for FromStore<'_> {
             let machine = host(&h.record.list.holder.session).unwrap_or_else(|| h.signer.to_string());
             h.record.decisions.into_iter().map(move |decision| OpenDecision { machine: machine.clone(), decision })
         }).collect())
+    }
+
+    fn board(&self, machine: &str) -> Option<Vec<Task>> {
+        let read = self.reading()?.machines.iter().find(|r| r.device.eq_ignore_ascii_case(machine))?;
+        read.board.as_ref().ok().map(|b| b.tasks.clone())
     }
 
     fn stored_lists(&self, q: &ListsQuery) -> Option<Result<ListsPage, String>> {

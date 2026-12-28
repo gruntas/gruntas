@@ -411,7 +411,7 @@ fn time(t: &Option<String>) -> Option<Timestamp> {
 /// the changes and whether the log was read to its end; None when it gave
 /// no answer that reads. An answer whose time does not read stops the
 /// reading, as its `at` would be no `since`.
-fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, Vec<Change>, bool)> {
+pub(super) fn read(machines: &dyn Machines, machine: &str, since: &str) -> Option<(String, Vec<Change>, bool)> {
     let (mut since, mut changes, mut answered, mut ended) = (since.to_string(), Vec::new(), false, false);
     for _ in 0..PAGES {
         let Ok(answer) = machines.changes(machine, &since) else { break };

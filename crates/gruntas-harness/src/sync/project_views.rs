@@ -829,7 +829,7 @@ mod tests {
         Seen {
             projects: vec![gruntas, scratch],
             lines: vec![line("desk", task("a", TaskState::Working, ORIGIN, "shaping"), true), line("laptop", task("b", TaskState::InputRequired, ORIGIN, "fix the test"), false), line("laptop", task("c", TaskState::Completed, ORIGIN, "done"), false)],
-            lists: vec![ListRecord { list: train, decisions: vec![decision], rulings: Vec::new() }],
+            lists: vec![ListRecord { list: train, decisions: vec![decision], rulings: Vec::new(), host: None }],
             now: Some(now),
             today: "2026-12-12".into(),
             ..Seen::default()

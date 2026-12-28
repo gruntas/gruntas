@@ -7,7 +7,10 @@
 //!   what its agent last reported, else working.
 //! - `PermissionRequest` makes it input-required; its next activity of any
 //!   other kind (`PostToolUse`, `PermissionDenied`, a tool call, the turn's
-//!   end) clears that back to the agent's last state.
+//!   end) clears that back to the agent's last state. Claude Code asks
+//!   its hooks before it decides, and tells them nothing once a call is
+//!   allowed (by its rules, its host or its own dialog), so a command seen
+//!   running (`running`) clears its prompt too: allowed, it waits on no one.
 //! - An agent's own input-required (a report) lasts until the person
 //!   answers: the first activity after its turn ended, which only the
 //!   person's next prompt starts, makes it working again. Within the turn
@@ -92,6 +95,10 @@ pub struct Worker {
     pub mid_turn: bool,
 }
 
+/// The id of the message saying why rollover could not move a session
+/// (`held`).
+const HELD: &str = "rollover";
+
 /// The most launched sessions kept: past it, the first by id goes.
 const MOST_LAUNCHED: usize = 64;
 
@@ -117,11 +124,30 @@ struct Entry {
     /// Running, and holds no slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fresh: bool,
+    /// The calls its permission prompts asked for since its last activity,
+    /// each until its command is seen running.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    asked: Vec<Asked>,
     /// Its transcript and the directory it was started in, as it last
     /// registered: its registration goes when it ends, and what it left
     /// uncommitted is told from its transcript still (`crate::own`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     log: Option<(String, String)>,
+}
+
+/// A call a permission prompt asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asked {
+    /// Its command's `letters`; none for a tool that runs none, which
+    /// nothing but its end clears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    /// When it was asked for, RFC 3339.
+    at: String,
+    /// The call as the board says it (`permission`); none when the prompt
+    /// named no tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    what: Option<String>,
 }
 
 /// Where a session's turn stands, by its hooks.
@@ -210,12 +236,6 @@ impl Tasks {
         self.tasks.get(id)?.log.as_ref().map(|(log, cwd)| (log.as_str(), cwd.as_str()))
     }
 
-    /// Whether session `id` continued on the other harness: its summary
-    /// says where, whatever it last reported.
-    pub fn continued(&self, id: &str) -> bool {
-        self.tasks.get(id).is_some_and(|e| e.continued_on.is_some())
-    }
-
     pub fn tasks(&self) -> impl Iterator<Item = &Task> {
         self.tasks.values().map(|e| &e.task)
     }
@@ -262,7 +282,7 @@ impl Tasks {
             Activity::Register(r) if r.session_id.len() > MOST_NAME => false,
             Activity::Register(r) => {
                 self.make_room(&r.session_id);
-                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None, fresh: true, log: None });
+                let e = self.tasks.entry(r.session_id.clone()).or_insert_with(|| Entry { task: blank(&r.session_id, now), agent_state: None, turn: Turn::Going, capped: false, continued_on: None, fresh: true, asked: Vec::new(), log: None });
                 let before = e.clone();
                 e.continued_on = None;
                 e.log = r.transcript_path.clone().zip(r.cwd.clone()).or(e.log.take());
@@ -299,9 +319,13 @@ impl Tasks {
                 set_state(&mut e.task, state, source, now);
             }),
             Activity::PermissionRequest { session_id, tool_name, tool_input } => self.change(session_id, now, |e| {
-                if !e.task.status.state.is_terminal() {
+                // At the cap it waits for that, whatever it still asks.
+                if !e.task.status.state.is_terminal() && !e.capped {
                     set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
-                    e.task.metadata.gruntas.waiting_on = tool_name.as_deref().map(|t| Field::harness(permission(t, tool_input.as_ref())));
+                    let what = tool_name.as_deref().map(|t| permission(t, tool_input.as_ref()));
+                    e.task.metadata.gruntas.waiting_on = what.clone().map(Field::harness);
+                    let command = tool_input.as_ref().and_then(|i| i["command"].as_str()).map(letters).filter(|c| !c.is_empty());
+                    e.asked.push(Asked { command, at: now.to_string(), what });
                 }
             }),
             // A report (SL03's `gruntas_report`) is the agent's own state:
@@ -314,6 +338,7 @@ impl Tasks {
                 }
             }),
             Activity::Active { session_id } | Activity::ToolEnd { session_id, .. } | Activity::HeavyStart { session_id, .. } | Activity::HeavyEnd { session_id, .. } | Activity::TurnEnd { session_id } => self.change(session_id, now, |e| {
+                e.asked.clear();
                 if e.task.status.state == TaskState::InputRequired && e.task.metadata.gruntas.state_source == Some(Provenance::Harness) && !e.capped {
                     let (state, source) = e.last_state();
                     set_state(&mut e.task, state, source, now);
@@ -356,6 +381,34 @@ impl Tasks {
             }
             Activity::Usage { .. } | Activity::List { .. } | Activity::ListTask { .. } => false,
         }
+    }
+
+    /// The sessions whose permission prompt asked for a command, with each
+    /// one asked for: whether it was allowed shows in whether it runs
+    /// (`running_of`).
+    pub fn asking(&self) -> Vec<(String, Vec<Asked>)> {
+        self.tasks.iter().filter(|(_, e)| e.prompted()).map(|(id, e)| (id.clone(), e.asked.iter().filter(|a| a.command.is_some()).cloned().collect::<Vec<_>>())).filter(|(_, asked)| !asked.is_empty()).collect()
+    }
+
+    /// The calls `ran` that `session_id` asked for run now, so they were
+    /// allowed: it waits on the last it asked for of the others, and once it
+    /// asks for no other the session is back to its agent's last state.
+    /// Whether it changed.
+    pub fn running(&mut self, session_id: &str, ran: &[Asked], now: &str) -> bool {
+        let Some(e) = self.tasks.get_mut(session_id).filter(|e| e.prompted()) else { return false };
+        let before = e.asked.len();
+        e.asked.retain(|a| !ran.contains(a));
+        if e.asked.len() == before {
+            return false;
+        }
+        match e.asked.last() {
+            Some(a) => e.task.metadata.gruntas.waiting_on = a.what.clone().map(Field::harness),
+            None => {
+                let (state, source) = e.last_state();
+                set_state(&mut e.task, state, source, now);
+            }
+        }
+        true
     }
 
     /// A turn's end (`TurnEnd`), as the daemon answered it: with
@@ -498,8 +551,8 @@ impl Tasks {
     /// A session rollover could not move (D4): input-required, saying why.
     pub fn held(&mut self, session_id: &str, why: &str, now: &str) -> bool {
         self.change(session_id, now, |e| {
-            set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
-            e.task.status.message = Some(gruntas_client::status::Message::text("rollover", why));
+            e.stopped(now);
+            e.task.status.message = Some(Message::text(HELD, why));
         })
     }
 
@@ -517,9 +570,16 @@ impl Tasks {
     pub fn capped(&mut self, session_id: &str, reason: &str, now: &str) -> bool {
         self.change(session_id, now, |e| {
             e.capped = true;
-            set_state(&mut e.task, TaskState::InputRequired, Provenance::Harness, now);
+            e.stopped(now);
             e.task.status.message = Some(gruntas_client::status::Message::text(format!("capped-{now}"), reason));
         })
+    }
+
+    /// Whether gruntas itself says what `session_id` waits for or where it
+    /// went (stopped at the cap, not moved by rollover, continued on the
+    /// other harness), which its agent's last report does not.
+    pub fn says_why(&self, session_id: &str) -> bool {
+        self.tasks.get(session_id).is_some_and(|e| e.capped || e.continued_on.is_some() || (e.prompted() && e.task.status.message.as_ref().is_some_and(|m| m.message_id == HELD)))
     }
 
     /// Whether `session_id` was stopped at the spend cap.
@@ -550,11 +610,12 @@ impl Tasks {
     /// the session's registration and stay on the board once it ends.
     /// Whether it changed.
     pub fn take_reported(&mut self, reported: &Task) -> bool {
+        // Its summary says why it stopped, or where it went.
+        let says = self.says_why(&reported.id);
         let Some(e) = self.tasks.get_mut(&reported.id) else { return false };
         let before = e.clone();
         let (t, g) = (&mut e.task, &reported.metadata.gruntas);
-        // Capped or continued elsewhere, its summary says why or where.
-        if !e.capped && e.continued_on.is_none() {
+        if !says {
             t.status.message.clone_from(&reported.status.message);
         }
         t.history.clone_from(&reported.history);
@@ -701,7 +762,59 @@ pub fn stop(id: &str, l: &Launch) -> Result<(), String> {
 /// How long `claude stop` may take.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
+/// The most of a command's letters kept to know it by.
+const MOST_ASKED: usize = 1024;
+
+/// A command's letters and digits alone, which it keeps however the harness
+/// quotes it to its shell; cut to `MOST_ASKED`.
+fn letters(command: &str) -> String {
+    command.chars().filter(|c| c.is_alphanumeric()).take(MOST_ASKED).collect()
+}
+
+/// How much earlier than it was asked for a command may seem to start: the
+/// system gives a process's start in whole seconds, and Linux from a boot
+/// time that is rounded too.
+const START_SLACK: jiff::SignedDuration = jiff::SignedDuration::from_secs(2);
+
+/// Which of the calls `asked` run now, in a process that `harness` started
+/// since: Claude Code hands its shell one line that ends in `eval
+/// '<command>' < /dev/null && pwd -P >| <file>`; a shell handed the command
+/// alone counts too. A longer command that begins the same is another, and
+/// so is one that ran before it was asked for.
+// blocking: reads the process table; the daemon runs it on the blocking pool.
+pub fn running_of(processes: &[crate::board::Process], harness: u32, asked: &[Asked]) -> Vec<Asked> {
+    let runs = |p: &crate::board::Process, a: &Asked| {
+        let Some(command) = a.command.as_deref() else { return false };
+        let since = a.at.parse::<jiff::Timestamp>().is_ok_and(|at| p.started + START_SLACK >= at);
+        let evals = format!("eval{command}");
+        let cut = command.chars().count() == MOST_ASKED;
+        since
+            && p.args.iter().any(|arg| {
+                let line: String = arg.chars().filter(|c| c.is_alphanumeric()).collect();
+                let ends = |rest: &str| rest.is_empty() || cut || rest.starts_with("devnull") || rest.starts_with("pwdP");
+                line == command || line.match_indices(&evals).any(|(at, _)| ends(&line[at + evals.len()..]))
+            })
+    };
+    // Its parent asked last: off Linux each is a process of its own.
+    let started = |p: &crate::board::Process| crate::hook::process(p.pid).is_some_and(|(parent, _)| parent == harness);
+    asked.iter().filter(|a| processes.iter().any(|p| p.pid != harness && runs(p, a) && started(p))).cloned().collect()
+}
+
 impl Entry {
+    /// Whether a permission prompt is what it waits on, as far as the
+    /// harness said.
+    fn prompted(&self) -> bool {
+        self.task.status.state == TaskState::InputRequired && self.task.metadata.gruntas.state_source == Some(Provenance::Harness) && !self.capped
+    }
+
+    /// Stopped by gruntas, which says why: input-required, and for no
+    /// permission prompt it was at.
+    fn stopped(&mut self, now: &str) {
+        set_state(&mut self.task, TaskState::InputRequired, Provenance::Harness, now);
+        self.task.metadata.gruntas.waiting_on = None;
+        self.asked.clear();
+    }
+
     /// The agent's last state: what it reported, else working as far as
     /// the harness can tell; input-required while stopped at the cap.
     fn last_state(&self) -> (TaskState, Provenance) {
@@ -958,6 +1071,93 @@ mod tests {
         t.apply(&Activity::PermissionRequest { session_id: "s".into(), tool_name: None, tool_input: None }, T1);
         t.apply(&Activity::Active { session_id: "s".into() }, T2);
         assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
+    }
+
+    /// A command that was allowed and runs reads as working, though no hook
+    /// says it was allowed; a prompt still open beside it, and one for a
+    /// tool that runs no command, read as waiting for the person.
+    #[test]
+    fn oc06_an_allowed_command_that_runs_is_no_wait_and_an_open_prompt_is() {
+        let ask = |tool: &str, input: serde_json::Value| Activity::PermissionRequest { session_id: "s".into(), tool_name: Some(tool.into()), tool_input: Some(input) };
+        let waits = (TaskState::InputRequired, Some(Provenance::Harness));
+        let waits_on = |t: &Tasks| t.get("s").unwrap().metadata.gruntas.waiting_on.as_ref().map(|w| w.value.clone());
+        let long = "read -r; echo 'it is long' \"$HOME\"\n# two lines";
+        let mut t = Tasks::default();
+        t.apply(&reg("s"), T0);
+        t.apply(&ask("Bash", serde_json::json!({ "command": long })), T1);
+        t.apply(&ask("Bash", serde_json::json!({ "command": "rm -rf build" })), T1);
+        assert_eq!(state(&t, "s"), waits);
+        let (_, asked) = t.asking().remove(0);
+        // As Claude Code starts it, from this process.
+        let line = format!("shopt -u extglob || true && eval '{}' && pwd -P", long.replace('\'', "'\"'\"'"));
+        let mut child = std::process::Command::new("bash").args(["-c", &line]).stdin(Stdio::piped()).spawn().unwrap();
+        let processes = crate::board::Processes::list(&crate::discovery::System);
+        let me = std::process::id();
+        let ran = running_of(&processes, me, &asked);
+        assert!(running_of(&processes, 1, &asked).is_empty(), "another process's child");
+        let call = |command: &str, at: &str| Asked { command: Some(letters(command)), at: at.into(), what: Some(permission("Bash", Some(&serde_json::json!({ "command": command })))) };
+        let begins = call(long.lines().next().unwrap(), T1);
+        assert!(running_of(&processes, me, &[begins]).is_empty(), "a longer command that begins the same");
+        let later = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60)).to_string();
+        assert!(running_of(&processes, me, &[call(long, &later)]).is_empty(), "one that ran already is not the one asked for");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ran, [call(long, T1)]);
+        assert!(t.running("s", &ran, T2));
+        assert_eq!(state(&t, "s"), waits, "the other prompt is still open");
+        assert_eq!(waits_on(&t).as_deref(), Some("Bash(rm -rf build)"));
+        assert!(!t.running("s", &ran, T2));
+        assert!(t.running("s", &[call("rm -rf build", T1)], T2));
+        assert_eq!(state(&t, "s"), (TaskState::Working, Some(Provenance::Harness)));
+        assert!(t.asking().is_empty());
+        // Of two, the one asked for last runs: it waits on the first.
+        t.apply(&ask("Bash", serde_json::json!({ "command": "git push" })), T1);
+        t.apply(&ask("Bash", serde_json::json!({ "command": "cargo test" })), T1);
+        assert!(t.running("s", &[call("cargo test", T1)], T2));
+        assert_eq!((state(&t, "s"), waits_on(&t).as_deref()), (waits, Some("Bash(git push)")));
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
+
+        t.apply(&ask("WebFetch", serde_json::json!({ "url": "https://example.com" })), T2);
+        assert!(t.asking().is_empty(), "no command to look for");
+        assert_eq!(state(&t, "s"), waits);
+        // What its prompts asked goes with its next activity.
+        t.apply(&Activity::Active { session_id: "s".into() }, T2);
+        t.apply(&ask("Bash", serde_json::json!({ "command": "ls" })), T2);
+        assert_eq!(t.asking(), [("s".to_string(), vec![call("ls", T2)])]);
+    }
+
+    /// A session gruntas stopped, at the spend cap or unmoved by rollover,
+    /// says why on the board: no prompt it was at then, its command seen
+    /// running later, or its agent's last report hides that.
+    #[test]
+    fn oc06_a_session_gruntas_stopped_says_why_whatever_it_was_asking() {
+        let ask = Activity::PermissionRequest { session_id: "s".into(), tool_name: Some("Bash".into()), tool_input: Some(serde_json::json!({ "command": "cargo test" })) };
+        let dir = std::env::temp_dir().join(format!("gruntas-oc06-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut registry = crate::daemon::registry::Registry::default();
+        let Activity::Register(mut r) = reg("s") else { unreachable!() };
+        r.harness_pid = Some(std::process::id());
+        registry.apply(&Activity::Register(r));
+        registry.apply(&report("s", TaskState::Working));
+        registry.save(&dir).unwrap();
+        for cap in [true, false] {
+            let mut t = Tasks::default();
+            t.apply(&reg("s"), T0);
+            t.apply(&report("s", TaskState::Working), T0);
+            t.apply(&ask, T1);
+            let asked = t.asking().remove(0).1;
+            assert!(if cap { t.capped("s", "The spend cap is reached", T1) } else { t.held("s", "The spend cap is reached", T1) });
+            assert!(!t.running("s", &asked, T2), "it waits for no prompt");
+            if cap {
+                t.apply(&ask, T2);
+            }
+            assert_eq!(state(&t, "s"), (TaskState::InputRequired, Some(Provenance::Harness)));
+            t.save(&dir).unwrap();
+            let board = crate::sync::boards::tasks(&dir);
+            assert_eq!(crate::sync::rings::waits_for(&board[0]).as_deref(), Some("The spend cap is reached"), "cap: {cap}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn report(id: &str, state: TaskState) -> Activity {
