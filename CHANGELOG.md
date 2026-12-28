@@ -23,6 +23,130 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.32] - 2026-12-28
+
+### Added
+
+- **The session that delegated a task is told when it ends.** Done, not
+  done, failed or lost, a pi or Claude Code session with gruntas's plugin,
+  or one gruntas runs, gets a message with what came of the task, which
+  starts a turn when it is idle, so nothing has to wait or poll. It is told
+  once: not when it collected the end itself, unless that `gruntas_collect`
+  was cancelled or cut off before it answered, and when it is back if it was
+  away. Backlog tasks are told the same way. A Codex session has to collect.
+
+- **A delegated or backlog task that is killed goes on by itself, once.**
+  When its process, or the agent in it, is killed for memory or by a
+  signal, gruntas starts it again in the same worktree and session once its
+  machine has the memory for it, told what happened. With no room there for
+  two minutes, another of your machines that has some takes it from where it
+  stopped, and its result still lands where you asked for it. Killed a
+  second time, it is lost, and says so once. A command `gruntas_run` started
+  is not run again.
+
+- **`gruntas server commands on` lets tasks from your own machines run
+  commands on a machine with nobody asked.** It is off until you turn it on
+  at a terminal of that machine, which tells you the risk first: any agent
+  session on any of your machines can then run any command there, as you.
+  That machine's deny rules still hold, except those in a repository's
+  `.claude/settings.local.json`, which a task's worktree lacks, and
+  teammates' tasks and phones are not let by it. In `plan` mode, the
+  machine's or the asking session's, a task still runs none, and one that
+  stays on the machine is refused before it starts. Until then a task that
+  will run commands is refused before it starts, naming that command,
+  where it used to start and have every command refused. One that stays on
+  the machine runs all the same where the directory's own mode asks nobody,
+  or an allow rule for every command (`Bash`) is in your own settings or
+  committed in the repository's; a rule for some commands, or one only in
+  `.claude/settings.local.json`, is not enough. `gruntas_delegate`
+  takes a task to run commands unless told `commands: false`, and
+  `gruntas -p --on` unless given
+  `--permission-mode acceptEdits`, `plan` or `default`. `--on` this
+  machine is held to it too: `--permission-mode bypassPermissions` there
+  now gives a task `acceptEdits` at most until you let commands, unless
+  the directory's own mode already asks nobody.
+
+### Changed
+
+- **A delegated task keeps running when the server or the session that
+  asked for it ends.** Each task, one from another of your machines, one
+  `gruntas_delegate` runs here, and each backlog task, now has a process of
+  its own, on Linux in a systemd scope beside the server's. Stopping,
+  restarting or killing the server leaves it running, the machine that sent
+  it goes on waiting for it, and the server that starts next follows it.
+  When it ends, what its commands left running in the background is stopped
+  too where it had a scope, and runs on where it had none, as on macOS.
+  `gruntas_collect` finds a task that ran on this machine after its
+  gruntas-mcp restarted. A teammate's task still runs in the server of the
+  machine they share.
+
+- **Telegram rings when work you started from it is done, fails or
+  crashes.** The end now arrives as a new message with the title, the
+  project, the pull request's link or the reason, and its buttons. Before,
+  Gruntas only edited its earlier message, which Telegram never notifies
+  you of. That message is still edited, so scrolling back shows how the
+  work ended. Reply to a done or failed one to continue the session. A
+  session you stopped or interrupted yourself sends nothing new. A turn
+  that fails or crashes midway now says so, where it used to be reported
+  as done, and so does one cut short because Gruntas itself stopped.
+
+### Fixed
+
+- **Your own pi or Claude Code session no longer dies when the Claude Code
+  under it is killed.** In pi, a turn on a gruntas account goes on by itself
+  on a new Claude Code, with one line saying so. `gruntas run claude`
+  resumes the session in the same terminal, and goes on with the turn that
+  was under way; Ctrl-C within three seconds leaves it ended.
+
+- **Restarting an agent's session no longer forgets the tasks it
+  delegated.** `gruntas_collect` waits for, cancels and lands a task started
+  before its gruntas-mcp was restarted, as it does any other, and with
+  nobody there to ask, the server follows it and lands its result. A command
+  `gruntas_run` ran on the same machine still ends with the gruntas-mcp that
+  ran it, and now says so.
+
+- **The Linux server is no longer the first thing killed when memory runs
+  short, nor stopped whole when one of its processes is.** Its systemd unit
+  now says so, and a delegated task's processes are offered to the kernel
+  before it. Run `gruntas server install` once on each Linux machine to
+  write the new unit; it takes effect when the server next starts.
+
+- **A task is never said to run, or to be done, when it isn't.** One whose
+  process is gone reads as lost within a minute, in `gruntas_collect`,
+  `gruntas backlog` and the session that asked for it. A backlog task on a
+  machine that went offline reads as unreachable until that machine is back
+  and says what became of it. One that ended its turn without doing its
+  work, saying so, saying it would go on later, or refused everything it
+  tried, reads as unfinished with the reason, and `gruntas -p --on` exits
+  with an error for it. What it had changed is still brought back or kept.
+  One that did its work and was refused some of what it tried reads as
+  done, with refusals, and lists them.
+
+- **A delegated task starts from its own session's changes, never another
+  session's in the same checkout.** The answer names the uncommitted changes
+  it left out: another session's, those nobody can be told to have made, and
+  a file deleted by a command. A file two sessions both changed refuses the
+  task until you commit yours, also when the other session ended before
+  yours started and left its change uncommitted. A change the other
+  session committed in that checkout since, on any branch, refuses nothing;
+  one it stashed or discarded still does. The task starts from the checkout
+  as it was when you asked, however long it waits for a machine: nothing
+  changed or committed there meanwhile is in it. A git submodule another
+  session moved is not told apart yet: a task on the same machine still
+  gets it. A person's own `gruntas -p --on` still sends the whole checkout.
+
+- **Two backlog tasks started within a minute no longer share a branch.**
+  A result's branch is named by the task's whole id, which `gruntas backlog`
+  now lists.
+
+- **A machine takes a task only with the memory for it.** A machine weighs
+  each task it is sent against what tasks of that repository needed there
+  before, and one whose memory is under pressure takes none, however many
+  come at once. The task waits, saying for what, or goes to another
+  machine; it no longer runs on a machine short of memory after ten minutes
+  of waiting, and one pinned to a machine by name waits for it rather than
+  failing.
+
 ## [2026.12.31] - 2026-12-26
 
 ### Fixed
