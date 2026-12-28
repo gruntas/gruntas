@@ -354,11 +354,14 @@ unsafe fn detached(program: &Path, args: &[&str], cwd: &Path, log: &Path, unset:
 
 /// Marks every descriptor from 3 up close-on-exec, between fork and exec:
 /// marked, not closed, so the pipe the standard library reports a failed
-/// exec on still does. Linux 5.11 and later in one call (`close_range`);
-/// elsewhere, macOS among them, and on an older kernel, one `fcntl` for
-/// each descriptor below `limit`, the open-files limit (at most 2^20). One
-/// past it — opened before the limit was lowered — is missed there: no
-/// async-signal-safe call lists what is open. Both are async-signal-safe.
+/// exec on still does. Linux 5.11 and later in one call (`close_range`),
+/// macOS for each that is open (`marked_open`); on an older kernel, and on
+/// a macOS process with more open than are listed, one `fcntl` for each
+/// descriptor below `limit`, the open-files limit (at most 2^20). One past
+/// it — opened before the limit was lowered — is missed there. Until the
+/// child execs it holds what this process does, a lock or the server's
+/// socket among them, past this process's own end: hence no loop to a limit
+/// of a million where there is another way (OC08).
 ///
 /// # Safety
 ///
@@ -370,16 +373,55 @@ pub(crate) unsafe fn close_on_exec_from_3(limit: libc::c_int) {
     if unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_long, libc::c_uint::MAX as libc::c_long, libc::CLOSE_RANGE_CLOEXEC as libc::c_long) } == 0 {
         return;
     }
+    #[cfg(target_os = "macos")]
+    // SAFETY: between fork and exec, as here.
+    if unsafe { marked_open() } {
+        return;
+    }
     for fd in 3..limit {
-        // SAFETY: fcntl on a descriptor that is not open fails with EBADF
-        // and changes nothing.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFD);
-            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-            }
+        // SAFETY: as `close_on_exec`.
+        unsafe { close_on_exec(fd) };
+    }
+}
+
+/// # Safety
+///
+/// As `close_on_exec_from_3`, for the one descriptor.
+unsafe fn close_on_exec(fd: libc::c_int) {
+    // SAFETY: fcntl on a descriptor that is not open fails with EBADF and
+    // changes nothing.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
         }
     }
+}
+
+/// Marks what the kernel lists as open from 3 up close-on-exec; false, and
+/// not all are, when it lists none or more than there is room for here. The
+/// list is one system call into this function's own stack: nothing is
+/// allocated and no lock is taken, so it may run between fork and exec.
+///
+/// # Safety
+///
+/// As `close_on_exec_from_3`.
+#[cfg(target_os = "macos")]
+unsafe fn marked_open() -> bool {
+    const ROOM: usize = 1024;
+    const ONE: usize = size_of::<libc::proc_fdinfo>();
+    let mut open = [libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; ROOM];
+    // SAFETY: the kernel writes at most the buffer's size into it.
+    let got = unsafe { libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, open.as_mut_ptr().cast(), (ROOM * ONE) as libc::c_int) };
+    let n = usize::try_from(got).unwrap_or(0) / ONE;
+    if n == 0 || n >= ROOM {
+        return false;
+    }
+    for f in open[..n].iter().filter(|f| f.proc_fd >= 3) {
+        // SAFETY: as the caller's.
+        unsafe { close_on_exec(f.proc_fd) };
+    }
+    true
 }
 
 /// A runtime for the command line's one call, which has none of its own.
@@ -645,6 +687,47 @@ mod tests {
         let _ = std::fs::remove_file(&log);
         assert_eq!(ready, 1, "the pipe never ended: the daemon holds its write end");
         assert_eq!(read.read(&mut [0u8; 1]).unwrap(), 0, "its end, not data");
+    }
+
+    /// OC08: on macOS too what is open is marked without trying every number
+    /// up to the limit, which holds this process's locks and sockets in the
+    /// child for as long as it takes: marked here with a limit that tries
+    /// none, and tried one by one when more are open than are listed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn oc08_a_child_marks_what_is_open_whatever_the_limit() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let (_read, write) = std::io::pipe().unwrap();
+        let fd = write.as_raw_fd();
+        let open_in_child = |more: libc::c_int, limit: libc::c_int| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", &format!("[ -e /dev/fd/{fd} ]")]);
+            // SAFETY: fcntl, dup and `close_on_exec_from_3` are
+            // async-signal-safe.
+            unsafe {
+                c.pre_exec(move || {
+                    libc::fcntl(fd, libc::F_SETFD, 0);
+                    let room = libc::rlimit { rlim_cur: 4096, rlim_max: libc::RLIM_INFINITY };
+                    if more > 0 && libc::setrlimit(libc::RLIMIT_NOFILE, &room) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    for _ in 0..more {
+                        if libc::dup(fd) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    if limit > 0 {
+                        close_on_exec_from_3(limit);
+                    }
+                    Ok(())
+                });
+            }
+            c.status().unwrap().success()
+        };
+        assert!(open_in_child(0, 0), "left open across exec");
+        assert!(!open_in_child(0, 3), "marked, whatever the limit");
+        assert!(!open_in_child(1100, 4096), "more than are listed: one by one");
     }
 
     /// KT02: a daemon a hook starts takes none of the variables it names.

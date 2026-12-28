@@ -62,9 +62,8 @@ fn main() {
         root,
         workspace_err,
     };
-    let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    if let Err(e) = server.serve(stdin.lock(), &mut stdout) {
+    if let Err(e) = server.serve(std::io::BufReader::new(std::io::stdin()), &mut stdout) {
         let _ = stdout.flush();
         eprintln!("gruntas-mcp: {e}");
         std::process::exit(1);

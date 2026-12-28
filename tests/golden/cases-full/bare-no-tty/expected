@@ -2027,6 +2027,19 @@ stdout:
           "hidden": true
         },
         {
+          "name": "handle",
+          "usage": "gruntas host handle <id>",
+          "summary": "Follow one delegated task to its end",
+          "args": [
+            {
+              "name": "id",
+              "summary": "The task's id",
+              "required": true
+            }
+          ],
+          "hidden": true
+        },
+        {
           "name": "enable",
           "usage": "gruntas host enable",
           "summary": "The same as gruntas server install",
@@ -6032,6 +6045,19 @@ tty:
           "name": "task",
           "usage": "gruntas host task <id>",
           "summary": "Run one delegated task in a process of its own",
+          "args": [
+            {
+              "name": "id",
+              "summary": "The task's id",
+              "required": true
+            }
+          ],
+          "hidden": true
+        },
+        {
+          "name": "handle",
+          "usage": "gruntas host handle <id>",
+          "summary": "Follow one delegated task to its end",
           "args": [
             {
               "name": "id",

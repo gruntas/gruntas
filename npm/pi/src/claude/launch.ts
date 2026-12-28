@@ -67,6 +67,11 @@ export function spawnOnAccount(account: string, o: SpawnRequest, onStderr: (d: s
   return child
 }
 
+/** Whether a process that ended with `code` and `signal` was killed: 137 and 143 are how a shell says SIGKILL and SIGTERM. */
+export function bySignal(code: number | null, signal: string | null): boolean {
+  return signal !== null || code === 137 || code === 143
+}
+
 /** Set by npm/pi/bundle.mjs in the carried extension, which has no package.json beside it. */
 declare const GRUNTAS_PI_VERSION: string | undefined
 const VERSION: string = typeof GRUNTAS_PI_VERSION === 'string'
