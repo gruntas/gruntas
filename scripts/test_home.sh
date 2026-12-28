@@ -11,3 +11,6 @@ mkdir -p "$home"
 chmod 700 "$home"
 echo "GRUNTAS_HOME=$home" >> "$NEXTEST_ENV"
 echo "GRUNTAS_TEST_POWER=ac" >> "$NEXTEST_ENV"
+# Every presence list read live, as the tests move the registry's clock and
+# read at once; one test (presence.rs) holds the shared read to its window.
+echo "GRUNTAS_TEST_PRESENCES_FRESH_MS=0" >> "$NEXTEST_ENV"

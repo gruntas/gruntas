@@ -27,6 +27,28 @@ use crate::types::Upload;
 use crate::error::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use std::time::Instant;
+
+/// How long one presence list read serves this process (`list_presences`):
+/// half an announcement's period, so every announcement is seen within it.
+pub const PRESENCES_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The presence lists read, by registry and person, and when.
+type HeldPresences = std::collections::HashMap<String, (Instant, Vec<Presence>)>;
+static PRESENCES: std::sync::LazyLock<std::sync::Mutex<HeldPresences>> = std::sync::LazyLock::new(Default::default);
+
+/// The list held for `key` while it is fresh. A debug build's test sets
+/// `GRUNTAS_TEST_PRESENCES_FRESH_MS` to shorten the window; a release build
+/// reads nothing.
+fn presences_held(key: &str) -> Option<Vec<Presence>> {
+    let fresh = if cfg!(debug_assertions) {
+        std::env::var("GRUNTAS_TEST_PRESENCES_FRESH_MS").ok().and_then(|v| v.parse().ok()).map_or(PRESENCES_FRESH, std::time::Duration::from_millis).min(PRESENCES_FRESH)
+    } else {
+        PRESENCES_FRESH
+    };
+    let held = PRESENCES.lock().unwrap_or_else(|e| e.into_inner());
+    held.get(key).filter(|(at, _)| at.elapsed() < fresh).map(|(_, list)| list.clone())
+}
 
 const ATTEMPTS: u32 = 3;
 
@@ -1086,7 +1108,9 @@ impl Client {
     /// Retried: a refresh sent twice leaves the same state.
     pub fn put_presence(&self, sealed: &[u8], ttl_seconds: u64) -> Result<PresencePut, Error> {
         let body = json!({ "presence": { "sealed": crate::client::hex(sealed), "ttl": ttl_seconds } });
-        let (answer, _): (PresencePutAnswer, u16) = self.call_as_device("PUT", "/key/device/presence", Some(body), ATTEMPTS, None)?;
+        let put = self.call_as_device::<PresencePutAnswer>("PUT", "/key/device/presence", Some(body), ATTEMPTS, None);
+        self.forget_presences();
+        let (answer, _) = put?;
         Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests, pairing_codes: answer.pairing_codes, join_requests: answer.join_requests })
     }
 
@@ -1151,14 +1175,33 @@ impl Client {
     /// This device is going away on purpose: its presence is cleared. Ok
     /// also when it had none.
     pub fn delete_presence(&self) -> Result<(), Error> {
-        self.call_as_device::<Value>("DELETE", "/key/device/presence", None, ATTEMPTS, None).map(|_| ())
+        let gone = self.call_as_device::<Value>("DELETE", "/key/device/presence", None, ATTEMPTS, None).map(|_| ());
+        self.forget_presences();
+        gone
     }
 
     /// The presences of the person's devices still on the list, expired ones
     /// included, as offline. Any key of the person reads them, unsigned.
+    ///
+    /// One read serves every caller in this process for `PRESENCES_FRESH`:
+    /// a daemon's assistant, boards, placement and fleet each asked on their
+    /// own, a list that moves once an announcement. This device's own
+    /// presence write or removal reads it again.
     pub fn list_presences(&self) -> Result<Vec<Presence>, Error> {
+        let key = format!("{}{}", self.base_url, self.user_path()?);
+        if let Some(list) = presences_held(&key) {
+            return Ok(list);
+        }
         let answer: PresencesAnswer = self.get(&format!("{}/presences", self.user_path()?))?;
+        PRESENCES.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), answer.presences.clone()));
         Ok(answer.presences)
+    }
+
+    /// The presence list read again at its next ask.
+    fn forget_presences(&self) {
+        if let Ok(path) = self.user_path() {
+            PRESENCES.lock().unwrap_or_else(|e| e.into_inner()).remove(&format!("{}{}", self.base_url, path));
+        }
     }
 
     /// Publishes this device's sealed status board (R-STA-5, D8), in place

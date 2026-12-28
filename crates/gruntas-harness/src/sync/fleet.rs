@@ -83,20 +83,10 @@ pub struct Registry {
     /// Each child's log as far as it was read, so the next look reads only
     /// the chunks after it.
     logs: Mutex<HashMap<String, Followed>>,
-    /// The presence list last read and when: following a child looks at
-    /// its machine's presence twice a poll, and it moves only once an
-    /// announcement (`announce::EVERY`).
-    presences: Mutex<Option<(Instant, Vec<gruntas_api::sync::Presence>)>>,
     /// This machine takes none of what is placed: it is what the task has no
     /// room on (OC08).
     away: bool,
 }
-
-/// How long a presence list read stays the one `seen` and `asleep` answer
-/// from: half an announcement's period, so each announcement is seen
-/// within it, and a followed child's machine costs one read where it cost
-/// five.
-const PRESENCES_FRESH: Duration = Duration::from_secs(announce::EVERY.as_secs() / 2);
 
 /// A followed child's log as far as `watch` read it.
 struct Followed {
@@ -112,18 +102,6 @@ struct Followed {
 const FOLLOWED_FOR: Duration = Duration::from_secs(10 * 60);
 
 impl Registry {
-    /// The person's presences, read at most once every `PRESENCES_FRESH`;
-    /// none when the registry did not answer.
-    fn presences_now(&self) -> Option<Vec<gruntas_api::sync::Presence>> {
-        let mut held = self.presences.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, list)) = held.as_ref().filter(|(at, _)| at.elapsed() < PRESENCES_FRESH) {
-            return Some(list.clone());
-        }
-        let list = self.announcer.api.list_presences().ok()?;
-        *held = Some((Instant::now(), list.clone()));
-        Some(list)
-    }
-
     /// The default pools of this machine and the models a call names whole
     /// (or by a model id alone, as a subagent's `--model` is read): what a
     /// caller with no config of its own gets.
@@ -142,7 +120,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default(), logs: Mutex::default(), presences: Mutex::default(), away: false }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default(), logs: Mutex::default(), away: false }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -551,7 +529,7 @@ impl Fleet for Registry {
     }
 
     fn seen(&self, device: &str) -> Option<i64> {
-        let presences = self.presences_now()?;
+        let presences = self.announcer.api.list_presences().ok()?;
         let p = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device))?;
         crate::http::rfc3339_ms(&p.updated_at)
     }
@@ -562,7 +540,7 @@ impl Fleet for Registry {
 
     fn asleep(&self, device: &str) -> bool {
         let a = &self.announcer;
-        let Some(presences) = self.presences_now() else { return false };
+        let Ok(presences) = a.api.list_presences() else { return false };
         let Some(p) = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device)) else { return false };
         DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
