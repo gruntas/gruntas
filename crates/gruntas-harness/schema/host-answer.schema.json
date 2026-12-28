@@ -491,6 +491,15 @@
             "string",
             "null"
           ]
+        },
+        "resumed": {
+          "description": "For `holderGone`, how many times the list was taken up again after\none before it: tells one stop from the next.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

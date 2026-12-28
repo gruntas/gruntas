@@ -84,7 +84,7 @@ fn read(ctx: &Ctx) -> Result<Read, Error> {
         for l in local.lists() {
             if !seen.lists.iter().any(|r| r.list.project == l.project && r.list.key == l.key) {
                 let decisions = local.decisions().iter().filter(|d| d.project == l.project && d.list == l.key).cloned().collect();
-                seen.lists.push(ListRecord { list: l.clone(), decisions, rulings: Vec::new() });
+                seen.lists.push(ListRecord { list: l.clone(), decisions, rulings: Vec::new(), host: None });
             }
         }
     }

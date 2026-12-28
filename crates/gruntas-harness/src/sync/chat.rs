@@ -11,12 +11,12 @@
 //! to override it; a permission prompt's tool and input with Deny, and
 //! "Allow with Face ID" where `permissionPrompts` is `allow`; a failed
 //! list's reason, a lost holder's list, a finished list's title, a waiting
-//! session's last status, the brief and the wrap whole (split across
-//! messages), a failed plan step's reason. `rings::flush` writes each as a
-//! `ChatSend::Message` labelled "<machine> · <project> · <kind>" with the
-//! ring's class, so the registry holds it to quiet hours, the budget and
-//! the digest (D18); a registry without the chat's routes gets today's
-//! content-free ring.
+//! session's last status, the brief in short (`brief_chat`), the wrap whole
+//! (split across messages), a failed plan step's reason. `rings::flush`
+//! writes each as a `ChatSend::Message` labelled "<machine> · <project> ·
+//! <kind>" with the ring's class, so the registry holds it to quiet hours,
+//! the budget and the digest (D18); a registry without the chat's routes
+//! gets today's content-free ring.
 //!
 //! *What a tap or a reply does* (`handle`): the update is read as
 //! `ChatUpdate::act`, admitted by this machine's `remote` and the

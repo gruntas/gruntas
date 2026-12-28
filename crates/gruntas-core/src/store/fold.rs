@@ -72,6 +72,11 @@ pub struct ListRecord {
     pub decisions: Vec<Decision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rulings: Vec<Ruling>,
+    /// The device, hex, that runs the list's holder, or ran it last, as the
+    /// list's last writer knew: the one that tells the person about the list
+    /// once no session record says it. None from a gruntas older than this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// The holder daemon's verdict on one answer intent (D13), written into

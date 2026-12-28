@@ -492,6 +492,59 @@ mod cs04 {
         now() - jiff::SignedDuration::from_secs(shared_lists::LAPSE.as_secs() as i64 + gruntas_client::store::fold::CLOCK_SKEW_SECONDS + 1)
     }
 
+    /// OC06: of the machines holding a copy of a list, one is told it is its
+    /// to tell the person about: the one that wrote the holder's session
+    /// record last, asleep or not, and its last writer once no record of the
+    /// session is left. A list the store does not hold is nobody's copy.
+    #[test]
+    fn oc06_a_list_is_one_machines_to_tell_about() {
+        use gruntas_client::status::{Task, TaskMetadata, TaskState, TaskStatus};
+        use gruntas_client::store::session::{seal_session, SessionRecord};
+        use shared_lists::Standing;
+        let p = person();
+        let (desk, laptop, third) = (p.shared(&p.desk), p.shared(&p.laptop), p.shared(&p.third));
+        let holder = session(1);
+        // The desk's daemon wrote the list, for a session the laptop runs.
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk), now()).unwrap();
+        let asked = [(PROJECT, KEY, holder.as_str()), (PROJECT, "none", holder.as_str())];
+        let all = || [&desk, &laptop, &third].map(|s| s.standings(&asked).unwrap());
+        let theirs = |ended| Some(Standing::Theirs { ended });
+        assert_eq!(all(), [vec![Some(Standing::Mine), None], vec![theirs(false), None], vec![theirs(false), None]]);
+
+        let keys = UserKeys::new(p.user.clone(), []).unwrap();
+        let signing = p.laptop.signing();
+        let writer = Writer { device: p.laptop.device.id(), signing: &signing, keys: &keys, current_generation: p.chain.generation() };
+        let mut before: Option<Vec<u8>> = None;
+        for (version, state) in [(1, TaskState::Working), (2, TaskState::Completed)] {
+            let task = Task { id: holder.clone(), status: TaskStatus { state, message: None, timestamp: now().to_string() }, history: Vec::new(), metadata: TaskMetadata::default() };
+            let record = SessionRecord { device: p.laptop.device.id().to_string(), published_at: stale().to_string(), task };
+            let (id, sealed) = seal_session(&record, version, before.as_deref(), laptop.ids(), &writer).unwrap();
+            p.laptop.client(&p.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Session, version, replaces: version - 1, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+            before = Some(sealed.bytes);
+            let ended = state == TaskState::Completed;
+            assert_eq!(all(), [vec![theirs(ended), None], vec![Some(Standing::Mine), None], vec![theirs(ended), None]]);
+        }
+    }
+
+    /// OC06: a list another machine's session finished reaches the holder's
+    /// machine's own copy with its ruler's next pass, so its change log
+    /// says it finished.
+    #[test]
+    fn oc06_a_list_finished_from_another_machine_reaches_its_holders_machine() {
+        use gruntas_client::lists::ListState;
+        use gruntas_harness::daemon::lists::Store;
+        use gruntas_harness::sync::answers::{rule, Holder};
+        let p = person();
+        let (desk, laptop) = (p.shared(&p.desk), p.shared(&p.laptop));
+        let holder = session(1);
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk), now()).unwrap();
+        shared_lists::update(&p.laptop.dir, now(), Some(&laptop), Some(PROJECT), |s, _| s.set_state(PROJECT, KEY, ListState::Completed, now()).map(|_| ())).unwrap().unwrap();
+        let state = || Store::read(&p.desk.dir, now()).unwrap().list(PROJECT, KEY).unwrap().state;
+        assert_eq!(state(), ListState::Working);
+        rule(&Holder { dir: &p.desk.dir, sessions: &p.desk.dir, here: &|_| true, hosted: &|_| true }, &desk, now()).unwrap();
+        assert_eq!(state(), ListState::Completed);
+    }
+
     /// R-CST-8, D5: a repository checked out over ssh on one machine and
     /// https on another is one project, so its key names one list record.
     #[test]
@@ -1670,7 +1723,10 @@ mod cs07 {
         const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000b1";
         let mut p = person("cs07-designated");
         let (alpha_dir, bravo_dir) = (daemon_dir(&p, "alpha"), daemon_dir(&p, "bravo"));
-        let (mut alpha_watch, mut bravo_watch) = (Watch::default(), Watch::default());
+        // bravo runs its list's holder. Never the process's store, which
+        // another test here may have installed for its own person.
+        let its_own = || Watch::asking(|lists| vec![shared_lists::Standing::Mine; lists.len()]);
+        let (mut alpha_watch, mut bravo_watch) = (its_own(), its_own());
         let base = Instant::now();
         tick(&mut p.alpha, &alpha_dir, &mut alpha_watch, vec![task("a-1", TaskState::Working)], base);
         tick(&mut p.bravo, &bravo_dir, &mut bravo_watch, vec![task(HOLDER, TaskState::Working)], base);
@@ -1708,6 +1764,9 @@ mod cs07 {
         let look = |daemon: &mut Designated, now: Timestamp| {
             let fleet = FromStore::new(&asked, status_store::Reader { api: &p.alpha.a.api, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, cache: Some(&cache) }, Some(on_alpha.clone()));
             let w = World { me: alpha_id, person: &person_id, keys: &p.alpha.a.keys, chain: &p.alpha.a.chain, signing: &p.alpha.signing, store: &records, fleet: &fleet, dir: &alpha_dir, adapter: &adapter };
+            // bravo's sessions are its board's, read from the store.
+            let on_bravo = gruntas_harness::sync::designated::Fleet::board(&fleet, &bravo_id.to_string()).unwrap();
+            assert!(on_bravo.iter().any(|t| t.id == HOLDER), "{on_bravo:?}");
             daemon.look(&w, now)
         };
         let mut ran = look(&mut daemon, t0);
@@ -2683,5 +2742,262 @@ mod cs10 {
         assert_eq!(d.answer.map(|a| (a.choice, a.by.kind)), Some((Choice::Option("b".into()), OriginKind::Person)));
         let feed = p.desk.client(&p.url).state_feed(0, std::time::Duration::ZERO).unwrap();
         assert!(feed.commands.is_empty(), "no decide command: {:?}", feed.commands);
+    }
+}
+
+/// OC06 — One message, from one machine, past a restart.
+///
+/// The three machines of `cs04`, each with its change log and its rings
+/// as its daemon keeps them, all sending to one chat: whose a list is comes
+/// from the store itself. A machine's restart empties its daemon's
+/// directory, as Linux's runtime directory is, and keeps gruntas's home.
+mod oc06 {
+    use super::cs04::{list, now, person, session, task, who, Machine, Person, KEY, PROJECT};
+    use gruntas_api::state::{Hint, Kind as WireKind, Put};
+    use gruntas_client::chat::ChatSend;
+    use gruntas_client::lists::{ListState, NewDecision};
+    use gruntas_client::protocol::{Activity, PluginHarness, Registration};
+    use gruntas_client::status::{Task, TaskMetadata, TaskState, TaskStatus};
+    use gruntas_client::store::session::{seal_session, SessionRecord};
+    use gruntas_client::store::Writer;
+    use gruntas_client::user_key::UserKeys;
+    use gruntas_harness::daemon::lists::{take, Claim, Store, TaskUpdate};
+    use gruntas_harness::daemon::registry::Registry;
+    use gruntas_harness::sync::answers::{rule, Holder};
+    use gruntas_harness::sync::god::changes::{Watch, SEEN};
+    use gruntas_harness::sync::rings::{self, Ringer, Unsent};
+    use gruntas_harness::sync::shared_lists::{self, Shared};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    /// The chat: each message's label and text.
+    #[derive(Default)]
+    struct Chat(Mutex<Vec<(String, String)>>);
+
+    impl Ringer for Chat {
+        fn ring(&self, r: &gruntas_client::ring::RingRequest) -> Result<(), Unsent> {
+            panic!("the chat takes it: {r:?}")
+        }
+        fn chat(&self, m: &ChatSend) -> Result<(), Unsent> {
+            let ChatSend::Message { label, text, .. } = m else { panic!("{m:?}") };
+            self.0.lock().unwrap().push((label.as_ref().unwrap().line(), text.clone()));
+            Ok(())
+        }
+    }
+
+    struct Daemon<'a> {
+        name: &'static str,
+        m: &'a Machine,
+        shared: Arc<Shared>,
+        home: PathBuf,
+        watch: Watch,
+    }
+
+    impl<'a> Daemon<'a> {
+        fn new(p: &Person, name: &'static str, m: &'a Machine) -> Daemon<'a> {
+            let shared = Arc::new(p.shared(m));
+            let home = m.dir.with_extension("home");
+            Daemon { name, m, watch: Self::watch(&shared, &home), shared, home }
+        }
+
+        fn watch(shared: &Arc<Shared>, home: &std::path::Path) -> Watch {
+            let shared = shared.clone();
+            let mut w = Watch::asking(move |lists| shared_lists::standings_with(&shared, |_| None, lists));
+            w.keep_in(home);
+            w
+        }
+
+        fn registered(&self, sessions: &[&str]) {
+            let mut r = Registry::default();
+            for s in sessions {
+                r.apply(&Activity::Register(Registration { session_id: s.to_string(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
+            }
+            r.save(&self.m.dir).unwrap();
+        }
+
+        fn look(&mut self, chat: &Chat, at: jiff::Timestamp) {
+            let dir = &self.m.dir;
+            rings::keep_in(dir, &self.home).unwrap();
+            self.watch.observe(dir, &[], at);
+            rings::observe(dir, &[], None, &self.m.device.id(), false, at).unwrap();
+            rings::flush(dir, chat, self.name, &self.m.device.id(), at).unwrap();
+        }
+
+        /// A pass of its ruler, as each list record the feed carries wakes it.
+        fn rule(&self, at: jiff::Timestamp) {
+            let dir = &self.m.dir;
+            let here = |s: &str| Registry::read(dir).get(s).is_some();
+            rule(&Holder { dir, sessions: dir, here: &here, hosted: &|_| false }, &self.shared, at).unwrap();
+        }
+
+        fn reboot(&mut self) {
+            std::fs::remove_dir_all(&self.m.dir).unwrap();
+            std::fs::create_dir_all(&self.m.dir).unwrap();
+            self.watch = Self::watch(&self.shared, &self.home);
+        }
+
+        /// The record its publisher writes for `session`.
+        fn publishes(&self, p: &Person, session: &str) {
+            let keys = UserKeys::new(p.user.clone(), []).unwrap();
+            let signing = self.m.signing();
+            let writer = Writer { device: self.m.device.id(), signing: &signing, keys: &keys, current_generation: p.chain.generation() };
+            let task = Task { id: session.into(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: now().to_string() }, history: Vec::new(), metadata: TaskMetadata::default() };
+            let record = SessionRecord { device: self.m.device.id().to_string(), published_at: now().to_string(), task };
+            let (id, sealed) = seal_session(&record, 1, None, self.shared.ids(), &writer).unwrap();
+            self.m.client(&p.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Session, version: 1, replaces: 0, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+        }
+
+        /// And removes once the session has left its board.
+        fn withdraws(&self, p: &Person, session: &str) {
+            self.m.client(&p.url).remove_state_record(&self.shared.ids().session(session).to_string(), 1).unwrap();
+        }
+
+        fn change(&self, at: jiff::Timestamp, change: impl Fn(&mut Store) -> Result<(), gruntas_client::lists::Refusal>) {
+            shared_lists::update(&self.m.dir, at, Some(&self.shared), Some(PROJECT), |s, _| change(s)).unwrap().unwrap();
+        }
+
+        fn asks(&self, at: jiff::Timestamp, id: &str) {
+            let new = NewDecision { key: id.into(), question: format!("Which store, {id}?"), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+            self.change(at, |s| s.ask(PROJECT, KEY, new.clone(), &session(9), at, || id.into()).map(|_| ()));
+        }
+    }
+
+    impl Drop for Daemon<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    fn plus(t: jiff::Timestamp, mins: i64) -> jiff::Timestamp {
+        t + jiff::SignedDuration::from_mins(mins)
+    }
+
+    /// Looks of `on` twice a minute for `mins` minutes from `at`.
+    fn run(on: &mut [&mut Daemon<'_>], chat: &Chat, at: &mut jiff::Timestamp, mins: i64) {
+        for _ in 0..mins * 2 {
+            *at += jiff::SignedDuration::from_secs(30);
+            on.iter_mut().for_each(|d| d.look(chat, *at));
+        }
+    }
+
+    fn kinds(chat: &Chat) -> Vec<String> {
+        chat.0.lock().unwrap().iter().map(|(label, _)| label.clone()).collect()
+    }
+
+    /// A list with no decision, whose machine restarts and loses its
+    /// session with its daemon's directory: that machine reads the list
+    /// again from the store and says once that its agent stopped, however
+    /// often it restarts, another machine having written the list last or
+    /// not. No other machine says it.
+    #[test]
+    fn oc06_a_restarted_machine_says_once_that_its_lists_agent_stopped() {
+        for written_elsewhere in [false, true] {
+            let p = person();
+            let (mut desk, mut laptop, mut third) = (Daemon::new(&p, "desk", &p.desk), Daemon::new(&p, "laptop", &p.laptop), Daemon::new(&p, "third", &p.third));
+            let (chat, holder) = (Chat::default(), session(1));
+            let mut at = now();
+            run(&mut [&mut desk, &mut laptop, &mut third], &chat, &mut at, 1);
+            desk.registered(&[&holder]);
+            desk.publishes(&p, &holder);
+            take(&p.desk.dir, &list(&holder, KEY, vec![task("a"), task("b")]), &who(&holder, &[&holder]), Some(&desk.shared), at).unwrap();
+            // The others hold copies: each wrote in the project.
+            for (d, key) in [(&laptop, "one"), (&third, "two")] {
+                d.change(at, |s| {
+                    s.put(PROJECT, key, Claim { title: key.into(), holder: session(8), ..Claim::default() }, at)?;
+                    s.set_state(PROJECT, key, ListState::Completed, at).map(|_| ())
+                });
+            }
+            if written_elsewhere {
+                laptop.change(at, |s| s.set_task(PROJECT, KEY, "a", TaskUpdate { note: Some("looked at".into()), ..TaskUpdate::default() }, at).map(|_| ()));
+            }
+            run(&mut [&mut desk, &mut laptop, &mut third], &chat, &mut at, 5);
+            chat.0.lock().unwrap().clear();
+
+            desk.reboot();
+            desk.withdraws(&p, &holder);
+            run(&mut [&mut desk, &mut laptop, &mut third], &chat, &mut at, 1);
+            for _ in 0..2 {
+                [&desk, &laptop, &third].iter().for_each(|d| d.rule(at));
+                run(&mut [&mut desk, &mut laptop, &mut third], &chat, &mut at, 30);
+                desk.reboot();
+            }
+            let title = format!("**{KEY}, by {holder}**\nIts agent stopped. 2 of 2 tasks are left.");
+            assert_eq!(*chat.0.lock().unwrap(), [("desk · App · Agent stopped".to_string(), title)], "written elsewhere: {written_elsewhere}");
+        }
+    }
+
+    /// While the holder's machine is off, another asks on its list, and
+    /// finishes another of its lists: back after a restart it says each once,
+    /// hours old or not, and nothing it had said before; whether its ruler
+    /// or its log looks first, and even when it no longer knows what it saw.
+    #[test]
+    fn oc06_what_happened_on_its_lists_while_a_machine_was_off_is_said_when_it_is_back() {
+        for (ruler_first, knows) in [(true, true), (false, true), (false, false)] {
+            let p = person();
+            let (mut desk, mut laptop) = (Daemon::new(&p, "desk", &p.desk), Daemon::new(&p, "laptop", &p.laptop));
+            let (chat, holder) = (Chat::default(), session(1));
+            let mut at = now();
+            run(&mut [&mut desk, &mut laptop], &chat, &mut at, 1);
+            desk.registered(&[&holder]);
+            desk.publishes(&p, &holder);
+            for key in [KEY, "short"] {
+                take(&p.desk.dir, &list(&holder, key, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk.shared), at).unwrap();
+            }
+            desk.asks(at, "before");
+            run(&mut [&mut desk, &mut laptop], &chat, &mut at, 5);
+            assert_eq!(kinds(&chat), ["desk · App · Decision"]);
+            chat.0.lock().unwrap().clear();
+
+            // The desk is off.
+            laptop.asks(at, "while-off");
+            laptop.change(at, |s| s.set_state(PROJECT, "short", ListState::Completed, at).map(|_| ()));
+            run(&mut [&mut laptop], &chat, &mut at, 180);
+            assert!(kinds(&chat).is_empty(), "the desk's to say: {:?}", kinds(&chat));
+
+            desk.reboot();
+            if !knows {
+                std::fs::remove_file(desk.home.join(SEEN)).unwrap();
+            }
+            desk.withdraws(&p, &holder);
+            if ruler_first {
+                desk.rule(at);
+            }
+            desk.look(&chat, at);
+            desk.rule(at);
+            at = plus(at, 1);
+            desk.look(&chat, at);
+            let mut said = kinds(&chat);
+            said.sort();
+            let finished = knows.then_some("desk · App · List finished");
+            assert_eq!(said, std::iter::once("desk · App · Decision").chain(finished).collect::<Vec<_>>(), "{ruler_first} {knows}");
+            assert!(chat.0.lock().unwrap().iter().any(|(_, t)| t.contains("while-off")));
+            // Its agent is gone too; the laptop has nothing to add.
+            run(&mut [&mut desk, &mut laptop], &chat, &mut at, 60);
+            let mut said = kinds(&chat);
+            said.sort();
+            assert_eq!(said, ["desk · App · Agent stopped", "desk · App · Decision"].into_iter().chain(finished).collect::<Vec<_>>());
+        }
+    }
+
+    /// Its session taken up again on the restarted machine before its log
+    /// looks: what happened while it was off is still that machine's to say.
+    #[test]
+    fn oc06_a_session_resumed_after_the_restart_hides_nothing_from_while_it_was_off() {
+        let p = person();
+        let (mut desk, mut laptop) = (Daemon::new(&p, "desk", &p.desk), Daemon::new(&p, "laptop", &p.laptop));
+        let (chat, holder) = (Chat::default(), session(1));
+        // Before the clock a registration is stamped by.
+        let mut at = plus(now(), -120);
+        run(&mut [&mut desk, &mut laptop], &chat, &mut at, 1);
+        desk.registered(&[&holder]);
+        take(&p.desk.dir, &list(&holder, KEY, vec![task("a")]), &who(&holder, &[&holder]), Some(&desk.shared), at).unwrap();
+        run(&mut [&mut desk, &mut laptop], &chat, &mut at, 5);
+        laptop.asks(at, "while-off");
+        laptop.change(at, |s| s.set_state(PROJECT, KEY, ListState::Completed, at).map(|_| ()));
+        desk.reboot();
+        desk.registered(&[&holder]);
+        desk.rule(at);
+        run(&mut [&mut desk, &mut laptop], &chat, &mut at, 5);
+        assert_eq!(kinds(&chat), ["desk · App · List finished"], "{:?}", chat.0.lock().unwrap());
     }
 }

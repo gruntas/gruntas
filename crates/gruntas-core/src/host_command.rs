@@ -527,6 +527,10 @@ pub struct ListChange {
     /// The decision, for a decision's event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// For `holderGone`, how many times the list was taken up again after
+    /// one before it: tells one stop from the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<u32>,
 }
 
 /// What happened to a list. One this build does not know reads as

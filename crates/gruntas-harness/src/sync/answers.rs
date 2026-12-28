@@ -40,7 +40,7 @@ use gruntas_client::store::intent::{self, Answer, AnswerIntent, Answered, Intent
 use gruntas_client::store::Kind;
 use std::path::Path;
 
-use super::shared_lists::{Held, Shared};
+use super::shared_lists::{Held, Shared, Standing};
 use std::sync::Arc;
 
 /// The handles on the shared projects this process writes to
@@ -326,24 +326,41 @@ pub fn rule(h: &Holder<'_>, shared: &Shared, now: jiff::Timestamp) -> Result<Vec
 /// project's (`scoped`, projects D28): a list there is ruled on through
 /// its project's handle, its answers read from the person's store.
 pub fn rule_in(h: &Holder<'_>, shared: &Shared, scoped: &[Arc<Shared>], now: jiff::Timestamp) -> Result<Vec<String>, String> {
-    let open = |held: &Held| held.record.decisions.iter().any(|d| d.state == DecisionState::Open);
+    // A list this machine holds unfinished that another machine's session
+    // finished is read too, so its own change log says so (`god::changes`);
+    // and so is one that is this machine's to tell the person about and that
+    // it holds no copy of: `lists.json` went with a restart of the machine.
+    let local = Store::read(h.dir, now).unwrap_or_default();
+    let copy = |held: &Held| local.list(&held.record.list.project, &held.record.list.key);
+    let finished = |held: &Held| held.record.list.state.is_finished() && copy(held).is_some_and(|l| !l.state.is_finished());
+    // One finished past its days is dropped as it is read, never kept.
+    let kept = |held: &Held| held.record.list.finished_at.as_deref().and_then(|f| f.parse::<jiff::Timestamp>().ok()).is_none_or(|f| now.duration_since(f).as_secs() < lists::FINISHED_KEPT_SECONDS);
+    let due = |through: &Shared, held: &[Held]| -> Result<Vec<String>, String> {
+        let lost: Vec<&Held> = held.iter().filter(|l| copy(l).is_none() && kept(l)).collect();
+        let whose = if lost.is_empty() { Vec::new() } else { through.standings_of(&lost)? };
+        let mine = lost.iter().zip(whose).filter(|(_, s)| *s == Standing::Mine).map(|(l, _)| *l);
+        let open = held.iter().filter(|l| l.record.decisions.iter().any(|d| d.state == DecisionState::Open) || finished(l));
+        let mut names: Vec<String> = open.chain(mine).map(|l| l.record.list.project.clone()).collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    };
     let mut held = shared.lists(None)?;
-    // Each project with an open decision, with the handle its lists are
-    // written through: the person's own (None), or a shared project's.
-    let mut projects: Vec<(String, Option<Arc<Shared>>)> = held.iter().filter(|l| open(l)).map(|l| (l.record.list.project.clone(), None)).collect();
-    projects.sort_by(|a, b| a.0.cmp(&b.0));
-    projects.dedup_by(|a, b| a.0 == b.0);
+    // Each project to read, with the handle its lists are written through:
+    // the person's own (None), or a shared project's.
+    let mut projects: Vec<(String, Option<Arc<Shared>>)> = due(shared, &held)?.into_iter().map(|n| (n, None)).collect();
     for p in scoped {
-        let mine: Vec<Held> = match p.lists(None) {
-            Ok(all) => all.into_iter().filter(|l| p.own(l)).collect(),
+        let read = p.lists(None).and_then(|all| {
+            let mine: Vec<Held> = all.into_iter().filter(|l| p.own(l)).collect();
+            Ok((due(p, &mine)?, mine))
+        });
+        let (names, mine) = match read {
+            Ok(read) => read,
             Err(why) => {
                 eprintln!("gruntas: a shared project's lists could not be read ({why})");
                 continue;
             }
         };
-        let mut names: Vec<String> = mine.iter().filter(|l| open(l)).map(|l| l.record.list.project.clone()).collect();
-        names.sort();
-        names.dedup();
         projects.extend(names.into_iter().map(|n| (n, Some(p.clone()))));
         held.extend(mine);
     }

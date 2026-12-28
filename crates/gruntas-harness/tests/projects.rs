@@ -840,7 +840,7 @@ mod pj04 {
         let t = |id: &str, state: ListTaskState, deps: &[&str]| ListTask { id: id.into(), title: format!("{id} work"), reference: None, depends_on: deps.iter().map(|d| (*d).to_string()).collect(), state, estimate_minutes: None, started_at: None, finished_at: None, pr: None, note: None, evidence: Vec::new(), decision: None };
         let list = List { project: ORIGIN.into(), key: "release-train".into(), title: "Projects train".into(), reference: None, state: ListState::Working, holder: Holder { session: "s-alpha".into(), started_by: None, since: at.clone(), health: None, last_activity: None }, pr: None, tasks: vec![t("PJ01", ListTaskState::Done, &[]), t("PJ02", ListTaskState::Working, &[]), t("PJ04", ListTaskState::Blocked, &["PJ02"])], created_at: at.clone(), updated_at: at.clone(), finished_at: None };
         let decision: Decision = serde_json::from_value(serde_json::json!({"id": "3f000000-0000-4000-8000-000000000001", "key": "order", "project": ORIGIN, "list": "release-train", "question": "Merge order for the train?", "options": [{"id": "a", "label": "PJ02 first"}, {"id": "b", "label": "PJ04 first"}], "openedBy": "s-alpha", "openedAt": at, "state": "open"})).unwrap();
-        ListRecord { list, decisions: vec![decision], rulings: Vec::new() }
+        ListRecord { list, decisions: vec![decision], rulings: Vec::new(), host: None }
     }
 
     #[test]
@@ -3524,5 +3524,158 @@ mod wsrot {
             let v = ProjectStore::open(&lena.me(0), &lw, &p).view().unwrap();
             assert_eq!(v.record.map(|r| r.alias), Some(origin.rsplit('/').next().unwrap().to_owned()), "{origin}");
         }
+    }
+}
+
+/// Whose a list in a shared project's store is to tell the person about,
+/// while that store is open here and while it is not (OC06).
+mod oc06 {
+    use super::pj09::*;
+    use gruntas_client::host_command::ListEvent;
+    use gruntas_client::lists::{ListState, NewDecision};
+    use gruntas_client::protocol::{Activity, PluginHarness, Registration};
+    use gruntas_client::store::session::seal_session;
+    use gruntas_harness::daemon::lists::{Claim, Store};
+    use gruntas_harness::daemon::registry::Registry;
+    use gruntas_harness::sync::god::changes::Watch;
+    use gruntas_harness::sync::project_share::Scopes;
+    use gruntas_harness::sync::shared_lists::{self, Shared, Standing};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    const HOLDER: &str = "0190f3c2-0000-7000-8000-000000000001";
+    const OTHER: &str = "0190f3c2-0000-7000-8000-000000000008";
+
+    /// The project's store as one of Maya's daemons has it open now.
+    type Open = Arc<Mutex<Option<Arc<Shared>>>>;
+
+    /// One of Maya's daemons: its directory, her store, the project's.
+    struct Daemon {
+        dir: PathBuf,
+        personal: Arc<Shared>,
+        project: Arc<Shared>,
+        open: Open,
+        watch: Watch,
+        at: jiff::Timestamp,
+    }
+
+    impl Daemon {
+        fn new(w: &World, i: usize) -> Daemon {
+            let dir = w.root.join(format!("oc06-daemon-{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let personal = w.maya.personal(&w.url, i);
+            let project = Scopes::open_at(&w.maya.opener(&w.url, &w.ws, i), &personal, T + 1000).find(APP).unwrap().lists.clone();
+            let open = Open::default();
+            let (shared, scope) = (personal.clone(), open.clone());
+            let watch = Watch::asking(move |lists| shared_lists::standings_with(&shared, |_| scope.lock().unwrap().clone(), lists));
+            let d = Daemon { dir, personal, project, open, watch, at: jiff::Timestamp::now() };
+            d.has(&[]);
+            d
+        }
+
+        /// The sessions registered with it, and no others.
+        fn has(&self, sessions: &[&str]) {
+            let mut r = Registry::default();
+            for s in sessions {
+                r.apply(&Activity::Register(Registration { session_id: s.to_string(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
+            }
+            r.save(&self.dir).unwrap();
+        }
+
+        /// `change` made by a session here, to the project's store.
+        fn change(&self, change: impl Fn(&mut Store) -> Result<(), gruntas_client::lists::Refusal>) {
+            shared_lists::update_in(&self.dir, self.at, Some(&self.personal), Some(APP), |_| Some(self.project.clone()), |s, _| change(s)).unwrap().unwrap();
+        }
+
+        fn puts(&self, key: &str, holder: &str) {
+            self.change(|s| s.put(APP, key, Claim { title: key.into(), holder: holder.into(), ..Claim::default() }, self.at).map(|_| ()));
+        }
+
+        /// Looks twice a minute for `mins` minutes; the events logged of the
+        /// list `train` so far.
+        fn run(&mut self, mins: i64) -> Vec<ListEvent> {
+            for _ in 0..mins * 2 {
+                self.at += jiff::SignedDuration::from_secs(30);
+                self.watch.observe(&self.dir, &[], self.at);
+            }
+            self.watch.log().iter().filter_map(|c| c.list.as_ref()).filter(|l| l.key == "train").map(|l| l.event).collect()
+        }
+
+        fn standing(&self) -> Standing {
+            shared_lists::standings_with(&self.personal, |_| self.open.lock().unwrap().clone(), &[(APP, "train", HOLDER)])[0]
+        }
+    }
+
+    /// The project's store not open on the laptop, its workspace unreadable
+    /// or its people list stale: the desk's live list, which the laptop
+    /// holds a copy of, is not the laptop's to say anything about, whatever
+    /// happens on it. Open again, it is the desk's as before.
+    #[test]
+    fn oc06_a_copy_of_a_shared_projects_list_is_never_taken_as_own_while_its_store_is_not_open() {
+        for stale in [false, true] {
+            let w = world(if stale { "oc06-stale" } else { "oc06-unreadable" }, "business");
+            w.maya.share(&w.ws, 0, APP).unwrap();
+            let (desk, mut laptop) = (Daemon::new(&w, 0), Daemon::new(&w, 1));
+            desk.has(&[HOLDER]);
+            laptop.run(1);
+            desk.puts("train", HOLDER);
+            laptop.puts("other", OTHER);
+            let project = Some(laptop.project.clone());
+            laptop.open.lock().unwrap().clone_from(&project);
+            assert_eq!(laptop.standing(), Standing::Theirs { ended: false });
+            assert!(laptop.run(10).is_empty());
+
+            // By the real clock the fixture's people list is over 7 days old.
+            let now_open = if stale { Scopes::open(&w.maya.opener(&w.url, &w.ws, 1), &laptop.personal).find(APP).map(|s| s.lists.clone()) } else { None };
+            assert!(now_open.is_none());
+            *laptop.open.lock().unwrap() = now_open;
+            assert_eq!(laptop.standing(), Standing::Unheld, "stale: {stale}");
+            assert_eq!(laptop.run(10), [], "alive on the desk, stale: {stale}");
+            // What happens on the list reaches the laptop's copy meanwhile.
+            let ask = NewDecision { key: "db".into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+            laptop.change(|s| s.ask(APP, "train", ask.clone(), HOLDER, laptop.at, || "dec-1".into()).map(|_| ()));
+            assert_eq!(laptop.run(10), [], "its decision is the desk's to say");
+            laptop.change(|s| s.set_state(APP, "train", ListState::Completed, laptop.at).map(|_| ()));
+            assert_eq!(laptop.run(10), [], "and its end");
+            *laptop.open.lock().unwrap() = project;
+            assert_eq!(laptop.run(10), [], "nor late");
+        }
+    }
+
+    /// A list this machine's session put, in no store that is open: its
+    /// agent's stop is still said, once.
+    #[test]
+    fn oc06_a_machines_own_list_is_said_though_no_open_store_holds_it() {
+        let w = world("oc06-own", "business");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let mut desk = Daemon::new(&w, 0);
+        desk.has(&[HOLDER]);
+        desk.run(1);
+        desk.puts("train", HOLDER);
+        assert!(desk.run(5).is_empty(), "at work");
+        desk.has(&[]);
+        assert_eq!(desk.standing(), Standing::Unheld);
+        assert_eq!(desk.run(30), [ListEvent::HolderGone]);
+    }
+
+    /// A list that was the laptop's, its session since taken up on the desk:
+    /// the person's own store names the desk, so the laptop says nothing
+    /// while the project's is not open; the desk, by the same record, may.
+    #[test]
+    fn oc06_a_session_moved_away_is_not_said_gone_while_the_projects_store_is_not_open() {
+        use gruntas_api::state::{Hint, Kind, Put};
+        let w = world("oc06-moved", "business");
+        w.maya.share(&w.ws, 0, APP).unwrap();
+        let (desk, mut laptop) = (Daemon::new(&w, 0), Daemon::new(&w, 1));
+        laptop.has(&[HOLDER]);
+        laptop.run(1);
+        laptop.puts("train", HOLDER);
+        assert!(laptop.run(5).is_empty());
+        let record = session(&w.maya.devices[0], APP, HOLDER);
+        let (id, sealed) = seal_session(&record, 1, None, desk.personal.ids(), &desk.personal.writer()).unwrap();
+        w.maya.devices[0].api.put_state_record(&Put { id: &id.to_string(), kind: Kind::Session, version: 1, replaces: 0, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+        laptop.has(&[]);
+        assert_eq!((laptop.standing(), desk.standing()), (Standing::Unread, Standing::Mine));
+        assert_eq!(laptop.run(30), []);
     }
 }

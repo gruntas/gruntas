@@ -329,6 +329,80 @@ impl Shared {
         Ok(best.map(|(_, d)| (d, live.contains(&want))))
     }
 
+    /// Whose each of `lists` is to tell the person about (`Standing`), given
+    /// as its project, key and holder session, read up to the feed's end
+    /// once; none for a list this store does not hold.
+    ///
+    /// The machine that wrote the holder's session record last runs, or ran,
+    /// it: exactly one, whichever machine asks, its head fresh or not, so a
+    /// machine asleep keeps its lists. With no such record (it left its
+    /// machine's board, or that machine restarted), the one the list itself
+    /// names (`ListRecord::host`), whoever wrote it since; on a list that
+    /// names none, its last writer.
+    pub fn standings(&self, lists: &[(&str, &str, &str)]) -> Result<Vec<Option<Standing>>, String> {
+        let hosts = self.session_hosts(&lists.iter().map(|(_, _, holder)| *holder).collect::<Vec<_>>())?;
+        let mut m = self.catch_up()?;
+        let mut out = Vec::new();
+        for ((project, key, _), host) in lists.iter().zip(hosts) {
+            let id = self.ids.list(&self.ids.canonical_project(project), key).to_string();
+            out.push(match self.open_list(&mut m, &id) {
+                Ok(None) => None,
+                Ok(Some(h)) => Some(self.standing(host, Some(&h))),
+                // One that does not open is not known to be this machine's.
+                Err(_) => Some(self.standing(host, None)),
+            });
+        }
+        Ok(out)
+    }
+
+    /// `standings` of the lists `held`, as read already.
+    pub fn standings_of(&self, held: &[&Held]) -> Result<Vec<Standing>, String> {
+        let hosts = self.session_hosts(&held.iter().map(|h| h.record.list.holder.session.as_str()).collect::<Vec<_>>())?;
+        Ok(held.iter().zip(hosts).map(|(h, host)| self.standing(host, Some(h))).collect())
+    }
+
+    fn standing(&self, host: Option<(DeviceId, bool)>, held: Option<&Held>) -> Standing {
+        let me = self.k.device;
+        let mine = match (host, held) {
+            (Some((device, ended)), _) if device != me => return Standing::Theirs { ended },
+            (Some(_), _) => true,
+            (None, Some(h)) => h.record.host.as_ref().map_or(h.signer == me, |d| d.eq_ignore_ascii_case(&me.to_string())),
+            (None, None) => false,
+        };
+        if mine { Standing::Mine } else { Standing::Theirs { ended: false } }
+    }
+
+    /// The device to name as the one running `holder` in a list record
+    /// written over `over` (`ListRecord::host`): this one while its daemon
+    /// (in `dir`) has the session, else the one that wrote the session's
+    /// record last, else the one `over` names for the same holder.
+    fn hosting(&self, dir: &Path, holder: &str, over: Option<&Held>) -> Option<String> {
+        if super::lists::here(dir, holder) {
+            return Some(self.k.device.to_string());
+        }
+        let recorded = self.session_hosts(&[holder]).ok().and_then(|h| h.into_iter().next().flatten());
+        recorded.map(|(d, _)| d.to_string()).or_else(|| over.filter(|h| h.record.list.holder.session == holder).and_then(|h| h.record.host.clone()))
+    }
+
+    /// For each session, the device that wrote its record last and whether
+    /// the record says it ended; none without a record that opens.
+    fn session_hosts(&self, sessions: &[&str]) -> Result<Vec<Option<(DeviceId, bool)>>, String> {
+        if let Some(s) = &self.scope {
+            return s.personal.session_hosts(sessions);
+        }
+        let mut m = self.catch_up()?;
+        let host = |m: &mut Mirror, session: &str| {
+            let rid = self.ids.session(session);
+            let id = rid.to_string();
+            let e = m.live.get(&id).filter(|e| e.kind == wire::Kind::Session)?;
+            let stored = store::Stored { id: rid, kind: Kind::Session, version: e.version, sealed: e.sealed.clone() };
+            let (record, opened) = store::session::open_session(&stored, m.pins.get(&id), &self.ids, &self.reader()).ok()?;
+            m.pins.insert(id, opened.pin);
+            Some((opened.signer, record.task.status.state.is_terminal()))
+        };
+        Ok(sessions.iter().map(|s| host(&mut m, s)).collect())
+    }
+
     pub fn device(&self) -> DeviceId {
         self.k.device
     }
@@ -867,7 +941,8 @@ pub(crate) fn rounds<T>(dir: &Path, now: jiff::Timestamp, sh: &Shared, project: 
                 let kept = record.clone();
                 // Rulings of decisions no longer on the list go with them.
                 let rulings = over.map(|h| h.record.rulings.clone()).unwrap_or_default().into_iter().chain(new).filter(|r| record.decisions.iter().any(|d| d.id == r.decision)).collect();
-                let record = ListRecord { rulings, ..record };
+                let host = sh.hosting(dir, &record.list.holder.session, over);
+                let record = ListRecord { rulings, host, ..record };
                 let id = sh.ids.list(&sh.ids.canonical_project(project), &key).to_string();
                 let sealed = sh.seal(&record, over, read.gone.get(&id).copied()).map_err(|r| match r {
                     store::Refusal::TooLarge { size, most, .. } => Refusal::Cap { what: format!("list {key:?} sealed for the store ({size} bytes)"), most },
@@ -967,6 +1042,85 @@ pub fn judges_with(shared: &Shared, scope: impl FnOnce(&str) -> Option<Arc<Share
     // (`Round::holds`): naming a session just ended here, it does not make
     // the list another machine's.
     !read.elsewhere.contains(&live) && (hosted(&holder) || held.signer == shared.device())
+}
+
+/// Whose a list is to tell the person about: every machine that writes in
+/// a project holds a copy of its lists, and one of them says what happened
+/// on each (`god::changes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// This machine's: it runs, or last ran, the list's holder.
+    Mine,
+    /// Another machine's, `ended` once that machine says the holder's
+    /// session ended.
+    Theirs { ended: bool },
+    /// In no store read now, nor does one say who ran its holder: this
+    /// machine's if it did, else a copy of one in a shared project's store
+    /// that isn't open here now. Who asks tells them apart.
+    Unheld,
+    /// Not known now: the store is not read.
+    Unread,
+}
+
+/// `lists`' standings (`standings_with`), through the process's stores.
+/// Every one is this machine's in a process with no store (`shares`).
+/// Blocking.
+pub fn standings(lists: &[(&str, &str, &str)]) -> Vec<Standing> {
+    if !shares() || !lists.iter().any(|(p, k, _)| synced(p, k)) {
+        return vec![Standing::Mine; lists.len()];
+    }
+    let Some(shared) = installed() else {
+        return lists.iter().map(|(p, k, _)| if synced(p, k) { Standing::Unread } else { Standing::Mine }).collect();
+    };
+    standings_with(&shared, |p| super::project_share::scope_for(p).map(|s| s.lists.clone()), lists)
+}
+
+/// Whether `project`'s list `key` goes to a store: not a local project's,
+/// nor a session's permissions list.
+fn synced(project: &str, key: &str) -> bool {
+    gruntas_client::project::syncs(project) && !key.starts_with(gruntas_client::permission::LIST_PREFIX)
+}
+
+/// `lists`' standings (`Shared::standings`), each in the store that holds
+/// it: the person's, `shared`, or its shared project's, as `scope` finds
+/// it. One that goes to no store is this machine's own. No `scope` for a
+/// project isn't proof it has none: its workspace may not read now, or its
+/// people list be stale. So one no store read holds is this machine's only
+/// when the person's store says it ran the holder; where that says another
+/// did, it waits for the store that holds it; else it is `Unheld`.
+pub fn standings_with(shared: &Shared, scope: impl Fn(&str) -> Option<Arc<Shared>>, lists: &[(&str, &str, &str)]) -> Vec<Standing> {
+    let personal = shared.standings(lists).ok();
+    let mut out: Vec<Standing> = lists
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if !synced(l.0, l.1) {
+                return Standing::Mine;
+            }
+            match personal.as_ref().map(|p| p[i]) {
+                None => Standing::Unread,
+                Some(Some(s)) => s,
+                Some(None) => scope(l.0).map_or(Standing::Unheld, |s| s.standings(&[*l]).map_or(Standing::Unread, |s| s[0].unwrap_or(Standing::Unheld))),
+            }
+        })
+        .collect();
+    let unheld: Vec<usize> = (0..out.len()).filter(|i| out[*i] == Standing::Unheld).collect();
+    if !unheld.is_empty() {
+        let hosts = shared.session_hosts(&unheld.iter().map(|i| lists[*i].2).collect::<Vec<_>>());
+        for (n, i) in unheld.into_iter().enumerate() {
+            out[i] = match hosts.as_ref().map(|h| h[n]) {
+                Ok(None) => Standing::Unheld,
+                Ok(Some((device, _))) if device == shared.device() => Standing::Mine,
+                Ok(Some(_)) | Err(_) => Standing::Unread,
+            };
+        }
+    }
+    out
+}
+
+/// Whether this process's lists are shared through a store (`install`).
+pub fn shares() -> bool {
+    SLOT.get().is_some()
 }
 
 /// What a `lists` answers (`daemon::lists::page`), read from the store,

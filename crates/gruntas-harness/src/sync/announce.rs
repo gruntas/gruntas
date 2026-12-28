@@ -900,7 +900,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
-    let mut board = Boards { due: boards::Coalescer::default(), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
+    let mut board = Boards { due: boards::Coalescer::keeping(c.gruntas_home.as_deref().map(|h| h.join(RINGS)).as_deref()), said: HashSet::new(), upgrade: o.upgrade.clone(), statistics_id: boards::statistics_id(c.gruntas_home.as_deref()).unwrap_or_else(gruntas_client::status::statistics_id), store: {
             let publisher = super::status_store::Publisher::new(c.gruntas_home.clone());
             match &o.ledger {
                 Some(pricer) => publisher.with_ledger(Box::new(super::ledger::FromStore { pricer: pricer.clone() })),
@@ -1363,6 +1363,10 @@ impl PeopleList {
     }
 }
 
+/// The directory in gruntas's home for what this machine rings, and what it
+/// saw of its lists, kept past a restart of the machine.
+const RINGS: &str = "rings";
+
 /// This machine's rings (`rings`): looked for and sent on this thread.
 #[derive(Default)]
 struct Rings {
@@ -1371,6 +1375,8 @@ struct Rings {
     said: Option<String>,
     /// The failure to keep rings said since the last look that kept them.
     unkept: Option<String>,
+    /// That the rings' files could not be kept in gruntas's home was said.
+    unplaced: bool,
     /// The failure to tell the chat what a messaged session did, said
     /// since the last time it went.
     follow_said: Option<String>,
@@ -1429,6 +1435,14 @@ impl Rings {
         let dir = socket.parent().unwrap_or(Path::new("/"));
         let now = jiff::Timestamp::now();
         let tasks = boards::board(dir, &a.device).tasks;
+        // Kept past a restart of the machine; until it works, beside the
+        // daemon's socket as before.
+        if let Some(home) = home
+            && let Err(e) = super::rings::keep_in(dir, &home.join(RINGS))
+            && !std::mem::replace(&mut self.unplaced, true)
+        {
+            eprintln!("gruntas: this machine's rings are kept only until it restarts: {e}");
+        }
         match super::rings::observe(dir, &tasks, record, &a.device, super::remote::permission_prompts(sessions) == "allow", now) {
             Ok(()) => self.unkept = None,
             Err(e) => {

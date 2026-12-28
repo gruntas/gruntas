@@ -135,9 +135,11 @@ When the person answered two decisions with the same project, kind and options t
 Schedule a follow-up with assistant_follow_up for anything that needs looking at again later. \
 End with one short line saying what you did.";
 
-const BRIEF: &str = "This is the brief run. Write the person's brief: what changed since the last brief, what stalled or failed, and what needs them. \
+const BRIEF: &str = "This is the brief run. Write the person's brief: what needs them first, then what finished, then what stalled or failed and what else changed since the last brief. \
+The last brief is the newest one in the notebook that is not a wrap: leave out what it said already and has not changed since. \
+The chat gets a short message Gruntas makes itself, so write this for the person who asks for the whole of it on a terminal. \
 Gruntas numbers the open decisions itself and shows them under your text with their recommendations, so do not number or list them yourself; refer to one by its question if you need to. \
-Plain text, short paragraphs, no headings, at most 2,000 words. Your final message is the brief, exactly as the person will read it.";
+Plain text, short paragraphs, no headings, as short as it can be and at most 600 words. Your final message is the brief, exactly as the person will read it.";
 
 const WRAP: &str = "This is the evening wrap run. Write the person's wrap of the day: what finished today, what still waits on them, and what runs overnight with the next follow-ups. \
 Gruntas numbers the open decisions itself and shows them under your text with their recommendations, so do not number or list them yourself; refer to one by its question if you need to. \
