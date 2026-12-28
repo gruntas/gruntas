@@ -8,7 +8,11 @@
   machine's or the asking session's, a task still runs none, and one that
   stays on the machine is refused before it starts. Until then a task that
   will run commands is refused before it starts, naming that command,
-  where it used to start and have every command refused. `gruntas_delegate`
+  where it used to start and have every command refused. One that stays on
+  the machine runs all the same where the directory's own mode asks nobody,
+  or an allow rule for every command (`Bash`) is in your own settings or
+  committed in the repository's; a rule for some commands, or one only in
+  `.claude/settings.local.json`, is not enough. `gruntas_delegate`
   takes a task to run commands unless told `commands: false`, and
   `gruntas -p --on` unless given
   `--permission-mode acceptEdits`, `plan` or `default`. `--on` this

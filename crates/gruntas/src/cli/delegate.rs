@@ -209,17 +209,24 @@ pub(super) static CLONE: OnceLock<std::path::PathBuf> = OnceLock::new();
 /// the own mode of `clone`, the directory whose settings are the person's
 /// (`cwd` itself, but for a worktree's), the one it was `asked` for in, and
 /// whether the person let tasks run `commands`. `cwd`'s own `plan` holds it
-/// too. One that will run them and would run in `plan`, which runs none, is
-/// refused before it starts.
+/// too. One that will run them and would run in `plan`, which runs none, or
+/// in another mode that would refuse them with nobody to ask
+/// (`allows_commands`), is refused before it starts.
 fn mode(clone: &std::path::Path, cwd: &std::path::Path, asked: Option<PermissionMode>, commands: bool) -> Result<PermissionMode, String> {
-    let own = super::host::own_ctx(&super::flags::Flags::default(), |ctx| match own_mode(ctx, cwd)? {
-        own if own == PermissionMode::Plan || clone == cwd => Ok(own),
-        _ => own_mode(ctx, clone),
+    let (own, allowed) = super::host::own_ctx(&super::flags::Flags::default(), |ctx| {
+        let own = match own_mode(ctx, cwd)? {
+            own if own == PermissionMode::Plan || clone == cwd => own,
+            _ => own_mode(ctx, clone)?,
+        };
+        Ok::<_, String>((own, commands && allows_commands(ctx, cwd)))
     })?;
     let mode = gruntas_client::host_command::local_mode(own, asked, commands, commands_let());
     if commands && mode == PermissionMode::Plan {
         let whose = if own == PermissionMode::Plan { "this directory's settings start it in" } else { "what asked for it is in" };
         return Err(format!("it was not started: {whose} plan mode, which runs no commands. Leave plan mode, or say the task runs none (gruntas_delegate's commands: false, or --permission-mode plan)"));
+    }
+    if commands && !mode.asks_nothing() && !allowed {
+        return Err(format!("it was not started: {}", gruntas_harness::sync::placement::lines::no_commands("this machine")));
     }
     Ok(mode)
 }
@@ -251,19 +258,35 @@ fn commands_let() -> bool {
     gruntas_harness::sync::auto::policy(&gruntas_api::home::process_env, config.as_ref()).is_ok_and(|p| p.commands)
 }
 
-/// Whether a task here can run any command at all (OC07): in this
-/// directory's own mode, by a rule that allows some, or because the person
-/// let tasks run them. A child with none of these is refused every command
-/// it tries, so it is not started.
+/// Whether a task here can run its commands (OC07): in this directory's own
+/// mode, by a rule that allows them (`allows_commands`), or because the
+/// person let tasks run them. A child with none of these is refused the
+/// commands it tries, so it is not started.
 pub(super) fn runs_commands(ctx: &mut Ctx) -> bool {
-    use gruntas_harness::permissions::settings;
     if commands_let() {
         return true;
     }
-    let (Ok(config), Ok(cwd), Ok(store)) = (super::prompt::config_json(), std::env::current_dir(), trust_store(ctx)) else { return true };
-    let permissions = super::prompt::permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
+    let Ok(cwd) = std::env::current_dir() else { return true };
     // Settings that do not load are the child's to say.
-    settings::load(&permissions, &cwd).map_or(true, |l| l.default_mode.is_some_and(PermissionMode::asks_nothing) || l.rules.iter().any(|(k, r)| *k == gruntas_harness::permissions::rules::Kind::Allow && r.tool == "Bash"))
+    own_mode(ctx, CLONE.get().unwrap_or(&cwd)).map_or(true, PermissionMode::asks_nothing) || allows_commands(ctx, &cwd)
+}
+
+/// Whether a rule lets a task of `cwd`'s run every command (`Bash`): one
+/// that allows some says nothing of those the task will need. Only a rule
+/// the task's worktree has counts: the person's own, or one in a file of the
+/// repository's as committed, never one in a `.claude/settings.local.json`
+/// git ignores, nor a grant remembered for the checkout. Settings that do
+/// not load are the child's to say.
+fn allows_commands(ctx: &mut Ctx, cwd: &std::path::Path) -> bool {
+    use gruntas_harness::permissions::{rules::Kind, settings};
+    let (Ok(config), Ok(store)) = (super::prompt::config_json(), trust_store(ctx)) else { return true };
+    let mut permissions = super::prompt::permissions_config(ctx, &config, Arc::new(move |root: &std::path::Path| store.trusts(root)), false);
+    // The grants are kept there, each for a checkout's own path.
+    permissions.gruntas_dir = None;
+    let Ok(l) = settings::load(&permissions, cwd) else { return true };
+    // Nothing to say of it: tracked, and as committed.
+    let committed = |file: &str| gruntas_api::git::query(&l.root).and_then(|mut c| c.args(["--literal-pathspecs", "status", "--porcelain", "--ignored", "--", file]).output()).is_ok_and(|o| o.status.success() && o.stdout.is_empty());
+    l.rules.iter().any(|(k, r)| *k == Kind::Allow && r.tool == "Bash" && r.spec.is_none() && (!l.repo_sources.contains(&r.source) || committed(&r.source)))
 }
 
 /// What a task's own process keeps of the turn it ran, for whoever asked

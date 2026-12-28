@@ -2263,6 +2263,44 @@ fn oc07_a_task_here_is_held_to_plan() {
     assert!(!err && b.repo.join("ran.txt").exists(), "{said}");
 }
 
+/// OC07: with commands not let on B, a task that stays on B and will run
+/// some is refused before it starts, with the one fix, unless its worktree
+/// has a rule that allows every command: not one the checkout's
+/// `settings.local.json` alone holds, nor one that allows some commands; nor
+/// where its asker's mode is stricter than a directory's that asks nobody.
+#[test]
+fn oc07_a_task_here_that_could_not_run_its_commands_is_not_started() {
+    let w = World::new("oc07-rules");
+    let (_a, b, _serve) = allocating(&w);
+    std::fs::write(b.home.join(".gruntas/trusted.json"), serde_json::json!({"directories": [b.repo]}).to_string()).unwrap();
+    std::fs::create_dir_all(b.repo.join(".claude")).unwrap();
+    std::fs::write(b.repo.join(".git/info/exclude"), ".claude/settings.local.json\n").unwrap();
+    let made = b.command(&["-p", "--permission-mode", "acceptEdits", "--model", "claude/sonnet", "hello"]).stdin(Stdio::null()).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let session = b.session();
+    let (config, local) = (b.home.join(".gruntas/config.json"), b.repo.join(".claude/settings.local.json"));
+    let allows = |rule: &str| serde_json::json!({"permissions": {"allow": [rule]}}).to_string();
+    let bypass = serde_json::json!({"permissions": {"defaultMode": "bypassPermissions"}}).to_string();
+    let delegate = |env: &[(&str, &str)]| {
+        let mut mcp = Mcp::start_in(&b, env);
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": WRITES, "host": "b"}));
+        assert!(!err, "{said}");
+        let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+        (said, err)
+    };
+    let asker = [("GRUNTAS_SESSION", session.as_str())];
+    for (file, text, env) in [(&local, allows("Bash(touch:*)"), &[][..]), (&local, allows("Bash"), &[]), (&config, allows("Bash(ls:*)"), &[]), (&config, bypass, &asker)] {
+        std::fs::write(file, &text).unwrap();
+        let (said, err) = delegate(env);
+        assert!(err && said.contains("does not let tasks run commands") && said.contains("gruntas server commands on"), "{text}: {said}");
+        assert!(b.tasks().is_empty() && !b.repo.join("written.txt").exists(), "{text}: nothing was started");
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::write(&config, allows("Bash")).unwrap();
+    let (said, err) = delegate(&[]);
+    assert!(!err && b.repo.join("ran.txt").exists(), "{said}");
+}
+
 /// OC07: a task whose process on A is killed, A still there, is an error
 /// that says it was lost, within a minute.
 #[test]
