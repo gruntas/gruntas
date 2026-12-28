@@ -141,6 +141,17 @@ fn quote(s: &str) -> String {
 /// The unit. Its output is appended to `host.log`, where the launchd agent
 /// and a daemon started on demand write theirs; `append:` takes the rest of
 /// the line as the path, so only its `%` is doubled.
+///
+/// When memory runs short the server is not what goes (OC07). systemd's own
+/// settings for a user's service make it so: it is offered to the kernel
+/// before the person's programs (a score of 200), and one process of it
+/// killed stops the whole service, every session with it.
+/// `OOMPolicy=continue` keeps the service up when a process it started is
+/// killed. `OOMScoreAdjust=0` asks for an ordinary score; a user's service
+/// manager may not go below its own (100), and systemd then starts the
+/// server at that, which is still before no task's (`detached::yield_memory`,
+/// 500). `ManagedOOMPreference=avoid` says the same to systemd-oomd. An older
+/// systemd ignores the ones it does not know.
 fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) -> String {
     let vars: String = environment(env).iter().map(|(k, v)| format!("Environment={}\n", quote(&format!("{k}={v}")))).collect();
     let written = if login { format!("# Written by {LOGIN_MARK}: it starts at login") } else { "# Written by gruntas server install: it starts at boot, with linger".to_string() };
@@ -158,6 +169,9 @@ fn systemd(exe: &Path, log: &Path, env: &dyn Fn(&str) -> String, login: bool) ->
          StandardError=append:{log}\n\
          Restart=always\n\
          RestartSec=2\n\
+         OOMPolicy=continue\n\
+         OOMScoreAdjust=0\n\
+         ManagedOOMPreference=avoid\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
@@ -650,6 +664,24 @@ mod tests {
         assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>") && !plist.contains("SuccessfulExit"), "{plist}");
         assert_eq!(stop(Platform::Systemd, 501), ["systemctl", "--user", "stop", "gruntas-host.service"]);
         assert_eq!(stop(Platform::Launchd, 501), ["launchctl", "bootout", "gui/501/com.gruntas.host"]);
+    }
+
+    /// OC07: the unit is not the first thing killed when memory runs short,
+    /// and a process of it killed does not stop the rest; an installed unit
+    /// without the lines is written again, its running server left alone.
+    #[test]
+    fn oc07_the_server_is_not_killed_first_nor_whole() {
+        let unit = render(Platform::Systemd, Path::new("/usr/bin/gruntas"), Path::new("/x.log"), &env, false);
+        let service = unit.split("[Service]\n").nth(1).unwrap().split("\n\n").next().unwrap();
+        for line in ["OOMPolicy=continue", "OOMScoreAdjust=0", "ManagedOOMPreference=avoid"] {
+            assert!(service.lines().any(|l| l == line), "{line}: {unit}");
+        }
+        let before = unit.replace("OOMPolicy=continue\nOOMScoreAdjust=0\nManagedOOMPreference=avoid\n", "");
+        assert_ne!(before, unit);
+        let found = Found { text: Some(before), enabled: true, active: true, linger: Some(true), held: false };
+        let plan = install(Platform::Systemd, Path::new("/u"), 501, "ada", false, &unit, &found);
+        assert!(plan.write, "written again");
+        assert_eq!(plan.steps.iter().map(|s| s.argv.join(" ")).collect::<Vec<_>>(), ["systemctl --user daemon-reload"], "and only read again");
     }
 
     /// R-ONB2-6: the binary a service file names, as `render` writes it.

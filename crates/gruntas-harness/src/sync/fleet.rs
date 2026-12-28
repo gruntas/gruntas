@@ -6,7 +6,7 @@
 
 use super::announce::{self, Announcer};
 use super::handoff::{self, Bundle};
-use super::placement::{Fleet, JobStore, LocalRun, TaskSpec};
+use super::placement::{Fleet, JobStore, LocalRun, NotRun, TaskSpec, Watched};
 use gruntas_client::device_chain::Kind;
 use gruntas_client::e2e::{self, DeviceId, SessionKey, SessionKeys, SigningKey};
 use gruntas_client::host_command::{self, ExecTask, HostAnswer, HostCommand, JobRef, ModelChoice, RunTask};
@@ -26,7 +26,12 @@ use std::time::{Duration, Instant};
 pub type Resolver = Box<dyn Fn(&ModelChoice) -> Result<ModelRef, String> + Send + Sync>;
 
 /// Runs a child in a local worktree (`Here::Worktree`).
-pub type RunLocal = Box<dyn Fn(&TaskSpec, &ModelRef) -> Result<LocalRun, String> + Send + Sync>;
+pub type RunLocal = Box<dyn Fn(&TaskSpec, &ModelRef, &Watched<'_>) -> Result<LocalRun, NotRun> + Send + Sync>;
+
+/// Whether a task that will run commands can run any here (OC07): in the
+/// mode this machine's own settings give a child, or because the person let
+/// tasks run them.
+pub type RunsCommands = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// Stops a child through its session's interrupt, as a follower does
 /// (needs the relay, which the caller knows).
@@ -65,6 +70,7 @@ pub struct Registry {
     worktrees: Option<PathBuf>,
     resolve: Resolver,
     local: Option<RunLocal>,
+    runs_commands: Option<RunsCommands>,
     stop: Option<Stop>,
     /// This device's signing key: a job's session record is signed with it,
     /// as every session's is, or the registry refuses to make it.
@@ -95,7 +101,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default() }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -120,6 +126,13 @@ impl Registry {
 
     pub fn with_local(mut self, run: RunLocal) -> Registry {
         self.local = Some(run);
+        self
+    }
+
+    /// How it is told whether a task here can run commands (OC07); without
+    /// it, none is refused for them.
+    pub fn with_runs_commands(mut self, runs: RunsCommands) -> Registry {
+        self.runs_commands = Some(runs);
         self
     }
 
@@ -252,6 +265,7 @@ impl Fleet for Registry {
             features: crate::features::here(),
             attended,
             bookable_memory,
+            commands: self.runs_commands.as_ref().map(|r| r()),
             ..Default::default()
         };
         super::placement::Candidate { announcement, online: true, here: true, placed_recently: 0, teammate: None, chain_name: None }
@@ -328,8 +342,8 @@ impl Fleet for Registry {
         let _ = self.announcer.api.release_lease(&store.session, &store.lease_token);
     }
 
-    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool) -> Result<Bundle, String> {
-        let mut b = handoff::pack_job_for(cwd, session, prompt, direct)?;
+    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<Bundle, String> {
+        let mut b = handoff::pack_own_job(cwd, session, prompt, direct, state)?;
         // What this machine trusts there travels with the task (FL21).
         b.trust = self.home.as_ref().and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
         Ok(b)
@@ -441,6 +455,14 @@ impl Fleet for Registry {
         DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
 
+    fn child_gone(&self, device: &str, child: &str) -> bool {
+        let a = &self.announcer;
+        let Some(to) = DeviceId::parse(device) else { return false };
+        let ping = HostCommand::Ping { session: Some(child.to_string()) };
+        let said = super::god::ask_with(&a.api, &a.keys, &a.chain, &a.device, &to, "it", &ping, super::placement::ASK_WAIT);
+        matches!(said, Ok(HostAnswer::Pong { session: Some(s), .. }) if s.health == gruntas_client::status::Health::NotServing)
+    }
+
     fn wake(&self, target: &Announcement, all: &[super::placement::Candidate]) -> Result<String, String> {
         let a = &self.announcer;
         // The person's own machines online now, other than this one, whose
@@ -450,6 +472,11 @@ impl Fleet for Registry {
         let route = super::wake::route(target, &here, &peers).map_err(|e| e.says(&target.name))?;
         let reach = super::wake::Reach { api: &a.api, keys: &a.keys, chain: &a.chain, device: &a.device };
         super::wake::send(&reach, &crate::wake::System, &route).map_err(|(_, message)| message)
+    }
+
+    fn child_lease(&self, device: &str, child: &str) -> Option<i64> {
+        let lease = self.announcer.api.show_sync_session(child).ok()?.lease?;
+        lease.device.eq_ignore_ascii_case(device).then(|| crate::http::rfc3339_ms(&lease.expires_at))?
     }
 
     fn read_result(&self, child: &str, transport: &str, key: &str) -> Result<Bundle, String> {
@@ -471,17 +498,17 @@ impl Fleet for Registry {
         }
     }
 
-    fn run_local(&self, spec: &TaskSpec, model: &ModelRef) -> Result<LocalRun, String> {
+    fn run_local(&self, spec: &TaskSpec, model: &ModelRef, w: &Watched<'_>) -> Result<LocalRun, NotRun> {
         match &self.local {
-            Some(run) => run(spec, model),
-            None => Err("this machine has no way to run a child of its own here".into()),
+            Some(run) => run(spec, model, w),
+            None => Err("this machine has no way to run a child of its own here".to_string().into()),
         }
     }
 
     fn run_exec_local(&self, spec: &TaskSpec) -> Result<super::exec::Local, String> {
         let root = self.worktrees.as_deref().ok_or("gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")?;
         let artifacts = spec.exec.as_ref().map(|e| e.artifacts.clone()).unwrap_or_default();
-        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref())
+        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref(), spec.state.as_ref())
     }
 }
 

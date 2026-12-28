@@ -40,6 +40,9 @@ pub const ROUND: u64 = 512 << 20;
 pub const QUICK_FAIL: Duration = Duration::from_secs(10);
 /// What a kind with no history is taken to need (FL17).
 pub const UNKNOWN: u64 = 2 << 30;
+/// Under this much free memory a machine takes no task, however little it
+/// needs.
+pub const LEAST_FREE: u64 = 2 << 30;
 /// The family a task another machine handed this one is recorded as.
 pub const TASK: &str = "task";
 
@@ -154,6 +157,20 @@ impl Running {
     }
 }
 
+/// A task of `size` admitted to this machine's `memory` (OC07): booked for
+/// as long as the guard lives, or why it has no room
+/// (`builds::Memory::no_room`). One at a time across every gruntas here, so
+/// of tasks that come together each sees what the ones before it booked.
+#[cfg(unix)]
+pub fn admit(home: &Path, size: u64, memory: &dyn Fn() -> crate::builds::Memory) -> Result<Running, String> {
+    // Without the lock it is still weighed: only the race is not closed.
+    let _one = crate::usage::lock(&home.join("sizes.admit.lock")).ok();
+    match memory().no_room(booked(home, &crate::daemon::registry::alive), size) {
+        Some(why) => Err(why),
+        None => Ok(Running::book(home, size)),
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
@@ -243,6 +260,38 @@ mod tests {
 
     const G: u64 = 1 << 30;
     const M: u64 = 1 << 20;
+
+    /// OC07: five tasks that come together to a machine with room for two
+    /// are admitted twice, each booking what the next is weighed against; a
+    /// machine under memory pressure admits none, whatever it has free; and
+    /// one that ends lets its room go.
+    #[cfg(unix)]
+    #[test]
+    fn oc07_tasks_are_admitted_only_while_their_size_fits() {
+        let home = std::env::temp_dir().join(format!("gruntas-admit-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let free = || crate::builds::Memory { available: Some(10 * G), total: Some(16 * G), pressure: Some(0.0) };
+        let mut held: Vec<Running> = Vec::new();
+        let mut refused = Vec::new();
+        for _ in 0..5 {
+            match admit(&home, 4 * G, &free) {
+                Ok(r) => held.push(r),
+                Err(why) => refused.push(why),
+            }
+        }
+        assert_eq!((held.len(), refused.len()), (2, 3));
+        assert_eq!(refused[0], "it has 2.0 GiB of memory to give, and the task needs 4.0 GiB");
+        held.pop();
+        assert!(admit(&home, 4 * G, &free).is_ok());
+        let pressed = || crate::builds::Memory { pressure: Some(35.0), ..free() };
+        assert_eq!(admit(&home, 1, &pressed).err().unwrap(), "its memory is under pressure (35% stalled)");
+        let low = || crate::builds::Memory { available: Some(G), ..free() };
+        assert!(admit(&home, 1, &low).err().unwrap().contains("1.0 GiB of memory free"));
+        // A machine that says nothing of its memory is not held to it.
+        assert!(admit(&home, 4 * G, &crate::builds::Memory::default).is_ok());
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     fn run(peak: u64, status: i32, secs: u64) -> Run {
         Run { peak, cores: 0.0, duration_ms: secs * 1000, status, capped: false, at_ms: 0 }

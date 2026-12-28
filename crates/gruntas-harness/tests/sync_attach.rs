@@ -3313,7 +3313,7 @@ impl World {
             upgrade: None,
             awake: false,
             wire: None,
-            questions: None,
+            questions: None, tasks: None, memory: Box::new(gruntas_harness::builds::Memory::default),
         }
     }
 

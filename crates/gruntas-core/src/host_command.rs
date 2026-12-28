@@ -626,6 +626,13 @@ pub struct RunTask {
     /// direct path is offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryOffer>,
+    /// The task will run commands, with nobody there to ask (OC07): a host
+    /// whose person has not let tasks run them (`gruntas server commands
+    /// on`, at a terminal there) refuses it `no_commands` before it starts,
+    /// rather than start a child whose every command is refused. False from
+    /// a supervisor older than it, and for a task that only reads and edits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
 }
 
 /// A supervisor's offer of a repository's history over a direct path
@@ -726,10 +733,16 @@ pub enum RunRefusal {
     /// A clone gruntas made for the task holds code-running files that are
     /// not those the supervisor trusted (FL21): the person is asked.
     Untrusted,
+    /// The memory has no room for the task's learned size, or is under
+    /// pressure (OC07): the supervisor waits, or places it elsewhere.
+    NoRoom,
+    /// The task will run commands, and the person has not let tasks run
+    /// them here (OC07).
+    NoCommands,
 }
 
 impl RunRefusal {
-    pub const ALL: [RunRefusal; 8] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob, RunRefusal::Untrusted];
+    pub const ALL: [RunRefusal; 10] = [RunRefusal::NoClone, RunRefusal::NoModel, RunRefusal::NoSlot, RunRefusal::NotAccepting, RunRefusal::OnBattery, RunRefusal::MachineLimit, RunRefusal::BadJob, RunRefusal::Untrusted, RunRefusal::NoRoom, RunRefusal::NoCommands];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -741,6 +754,8 @@ impl RunRefusal {
             RunRefusal::MachineLimit => "machine_limit",
             RunRefusal::BadJob => "bad_job",
             RunRefusal::Untrusted => "untrusted",
+            RunRefusal::NoRoom => "no_room",
+            RunRefusal::NoCommands => "no_commands",
         }
     }
 
@@ -1254,6 +1269,32 @@ pub fn child_mode(host: PermissionMode, asked: Option<PermissionMode>) -> Permis
         Some(asked) => stricter(host, asked),
         None => host,
     }
+}
+
+/// `child_mode`, for a task that says it will run commands (`commands`) on a
+/// host whose person let tasks from their own machines run them unattended
+/// (`let_run`: `gruntas server commands on`, OC07): it runs in
+/// `bypassPermissions`, where the host's deny rules still hold, never in
+/// `unhinged`. A host in `plan` stays in it, and a task asked to run in
+/// `plan` or `default` runs in that. Any other task's is `child_mode`'s.
+pub fn task_mode(host: PermissionMode, asked: Option<PermissionMode>, commands: bool, let_run: bool) -> PermissionMode {
+    let held = child_mode(host, asked);
+    if !(commands && let_run) || held == PermissionMode::Plan || asked == Some(PermissionMode::Default) {
+        return held;
+    }
+    PermissionMode::BypassPermissions
+}
+
+/// `task_mode`, for a task that runs on the machine it was asked for on
+/// (OC07), `own` that machine's mode for the directory: held to `plan` and
+/// `default` as one another machine sent is. One difference: a directory
+/// whose own mode asks nobody runs the task in it, as the person's own run
+/// there would, let or not, unless a stricter one is asked for.
+pub fn local_mode(own: PermissionMode, asked: Option<PermissionMode>, commands: bool, let_run: bool) -> PermissionMode {
+    if own.asks_nothing() && !(commands && let_run) {
+        return asked.map_or(own, |a| stricter(own, a));
+    }
+    task_mode(own, asked, commands, let_run)
 }
 
 /// `s` cut so that it takes at most `most` bytes as JSON, escapes

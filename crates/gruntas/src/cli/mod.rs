@@ -229,6 +229,8 @@ fn after_the_command_ran(err: &Error) -> Error {
 #[cfg(all(feature = "harness", unix))]
 pub use delegate::{clusters, machines, placer};
 #[cfg(all(feature = "harness", unix))]
+pub(crate) use delegate::{kept_task, own_changes, stop_kept_task};
+#[cfg(all(feature = "harness", unix))]
 pub use delegate::invite_for_agent;
 /// gruntas-mcp's god agent tools: a question for the machine holding a session.
 #[cfg(all(feature = "harness", unix))]
@@ -649,6 +651,10 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["server", "accept", ..] => accept::accept(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["server", "chats", ..] => accept::chats(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["server", "commands", ..] => accept::commands(ctx, rest(2)),
+        #[cfg(all(feature = "harness", unix))]
+        ["host", "task", ..] => host::task(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]
         ["server", "install", ..] | ["host", "enable", ..] => server::install(ctx),
         #[cfg(all(feature = "harness", unix))]
