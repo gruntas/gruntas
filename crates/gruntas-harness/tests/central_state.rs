@@ -1695,7 +1695,10 @@ mod cs07 {
         const HOLDER: &str = "0190f3c2-0000-7000-8000-0000000000b1";
         let mut p = person("cs07-designated");
         let (alpha_dir, bravo_dir) = (daemon_dir(&p, "alpha"), daemon_dir(&p, "bravo"));
-        let (mut alpha_watch, mut bravo_watch) = (Watch::default(), Watch::default());
+        // bravo runs its list's holder. Never the process's store, which
+        // another test here may have installed for its own person.
+        let its_own = || Watch::asking(|lists| vec![shared_lists::Standing::Mine; lists.len()]);
+        let (mut alpha_watch, mut bravo_watch) = (its_own(), its_own());
         let base = Instant::now();
         tick(&mut p.alpha, &alpha_dir, &mut alpha_watch, vec![task("a-1", TaskState::Working)], base);
         tick(&mut p.bravo, &bravo_dir, &mut bravo_watch, vec![task(HOLDER, TaskState::Working)], base);
