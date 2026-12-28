@@ -245,6 +245,7 @@ More
   host trial              Watch a new version's first start
                          (auto-upgrade)
   host task               Run one delegated task in a process of its own
+  host handle             Follow one delegated task to its end
   host enable             The same as gruntas server install
   host disable            The same as gruntas server uninstall
   hosts                   older name for gruntas machines
