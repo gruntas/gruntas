@@ -248,7 +248,9 @@ pub struct Work {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<Cut>,
     /// What the turn that takes it up again says, when it is not
-    /// [`GO_ON`]: the person's answer, or a message no turn had read.
+    /// [`GO_ON`]: the person's answer, or a message no turn had read. Kept
+    /// when that turn never started and the work was given up on: the turn
+    /// the next message runs says it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
 }

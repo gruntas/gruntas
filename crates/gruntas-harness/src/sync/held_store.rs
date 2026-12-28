@@ -77,7 +77,9 @@ impl Kept {
         if turn && matches!(h.state, SessionState::Idle | SessionState::Failed) {
             h.ended_ms = Some(jiff::Timestamp::now().as_millisecond());
         }
-        if h.state == SessionState::Idle && w.cut.is_none() {
+        // One given up on with something still to tell it keeps the limits
+        // that came with it.
+        if h.state == SessionState::Idle && w.cut.is_none() && w.next.is_none() {
             h.chat_turn = false;
         }
     }

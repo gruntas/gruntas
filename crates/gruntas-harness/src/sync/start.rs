@@ -72,7 +72,9 @@
 //!   it is given up on: said once, with why and a way to try again
 //!   (`End::GaveUp`), its session taking the next message. A restart is no
 //!   failure: it uses up nothing. A turn that finishes, or a word from the
-//!   person, starts the count again.
+//!   person, starts the count again. What it was to be told, when its turn
+//!   never started (the person's answer), is kept (`Work::next`), and the
+//!   turn the next message runs says it, before that message.
 //! - One waiting on the person's answer waits on (`SessionState::Waiting`):
 //!   nothing runs until they answer, and the answer is what its next turn
 //!   says ([`StartPath::answered`]).
@@ -898,6 +900,9 @@ impl Inner {
             st.inbox.entry(held.session.clone()).or_default().push_back(m);
             return Decision::Sent(SessionRef { message: Some(id), ..session_ref(&held) });
         }
+        // Given up on before it was told this (`give_up`): told now, first,
+        // under the limits it had.
+        let kept = work.next.clone().filter(|_| work.cut.is_none());
         // Idle: its next turn is its oldest unread message, this one unless
         // a turn that failed left some waiting. Claimed as running under the
         // lock, then run with the lock let go, so nothing else here waits on
@@ -911,17 +916,23 @@ impl Inner {
             }
             None => m,
         };
-        held.chat_turn = next.chat || any_chat(q);
+        let limits = next.chat || (kept.is_some() && confined(&was));
+        let text = match &kept {
+            Some(k) if next.text == GO_ON => k.clone(),
+            Some(k) => format!("{k}\n\n{}", next.text),
+            None => next.text.clone(),
+        };
+        held.chat_turn = limits || any_chat(q);
         (held.state, held.ended_ms) = (SessionState::Running, None);
-        self.held.hold(&held.session, held.clone(), Work { begun_as: work.begun_as.clone(), ..Work::default() });
-        if next.chat {
+        self.held.hold(&held.session, held.clone(), Work { begun_as: work.begun_as.clone(), next: kept.clone(), ..Work::default() });
+        if limits {
             st.chat_running.insert(held.session.clone());
         } else {
             st.chat_running.remove(&held.session);
         }
         let left = st.left.remove(&held.session);
         drop(st);
-        if let Err(r) = self.engine.deliver(&held, &next.text, next.chat, self.events(&held.title)) {
+        if let Err(r) = self.engine.deliver(&held, &text, limits, self.events(&held.title)) {
             let mut st = self.lock();
             if left {
                 st.left.insert(held.session.clone());
@@ -940,7 +951,7 @@ impl Inner {
                 let chat_turn = any_chat(q);
                 let state = if q.len() > waited && !super::start_engine::daemon_went(&r) { SessionState::Failed } else { was.state };
                 // What was cut short keeps the limits it ran under.
-                let cut = was.state == SessionState::Waiting || work.cut.is_some();
+                let cut = was.state == SessionState::Waiting || work.cut.is_some() || kept.is_some();
                 // Its last turn ended when it did: this one never ran.
                 let after = HeldSession { state, chat_turn: chat_turn || (cut && was.chat_turn), ended_ms: was.ended_ms, ..now };
                 if state == SessionState::Failed {
@@ -953,6 +964,11 @@ impl Inner {
             }
             drop(st);
             return Decision::Refused(r);
+        }
+        if kept.is_some() {
+            // Told: no later turn says it.
+            let _st = self.lock();
+            self.held.change(&held.session, &mut |_, w| w.next = w.next.take().filter(|n| Some(n) != kept.as_ref()));
         }
         self.stop_if_ended(&held.session);
         Decision::Sent(SessionRef { message: Some(id), ..session_ref(&held) })
@@ -1059,6 +1075,7 @@ impl Inner {
         // Idle behind a turn that failed, with no chat-held message left to
         // read: no turn's end comes to clear its mark (`chat_turn`).
         if !q.iter().any(|m| m.chat)
+            && self.held.work(&held.session).next.is_none()
             && let Some(h) = self.held.get(&held.session).filter(|h| h.state == SessionState::Idle && h.chat_turn)
         {
             self.held.put(HeldSession { chat_turn: false, ..h });
@@ -1215,12 +1232,15 @@ impl Inner {
     }
 
     /// What `session` was doing given up on, because of `why`: said once,
-    /// with a way to try again, its session taking the next message.
+    /// with a way to try again, its session taking the next message. What
+    /// it was never told (`Work::next`) is kept for that, with its limits.
     fn give_up(&self, st: &mut State, session: &str, why: &str) {
         let chat_turn = st.inbox.get(session).is_some_and(|q| q.iter().any(|m| m.chat));
         self.held.change(session, &mut |h, w| {
-            (h.state, h.chat_turn) = (SessionState::Idle, chat_turn);
+            let next = w.next.take();
+            (h.state, h.chat_turn) = (SessionState::Idle, chat_turn || (next.is_some() && h.chat_turn));
             w.clear();
+            w.next = next;
         });
         if let Some(h) = self.held.get(session) {
             self.held.tell(&h, End::GaveUp, Some(super::direction::reason(why)));
@@ -2782,6 +2802,66 @@ mod tests {
         // And one whose question went meanwhile goes on.
         let d = daemon(&dir, 1, NOTHING).up();
         assert_eq!((d.ran(), d.state()), (vec![GO_ON.to_string()], SessionState::Running));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: an answer whose turn was refused before it started (signed
+    /// out, say) is kept, a restart included, and is what trying again
+    /// says, once, however often that is refused too. Another message is
+    /// said after it, in the same turn; a stop drops it.
+    #[test]
+    fn oc04_an_answer_whose_turn_was_refused_is_said_on_the_next_try() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let asks: fn(&mut FakeEngine, &FakeHold) = |_, h| h.open.lock().unwrap().push((SESSION.into(), "Which way?".into()));
+        let refused = |h: HeldSession| {
+            let dir = crashed_in("refused", h);
+            let d = daemon(&dir, 1, asks).up();
+            d.told.lock().unwrap().clear();
+            d.engine.fail_deliver.store(true, SeqCst);
+            assert!(d.path.answered(SESSION, "Left"));
+            assert_eq!((d.told(), d.state()), (vec![(End::GaveUp, "The turn did not start".to_string())], SessionState::Idle));
+            (dir, d)
+        };
+        for restart in [false, true] {
+            let (dir, mut d) = refused(running());
+            if restart {
+                d = daemon(&dir, 1, NOTHING).up();
+                assert_eq!((d.ran(), d.told()), (vec![], vec![]), "it waits for the person");
+                d.engine.fail_deliver.store(true, SeqCst);
+            }
+            assert!(matches!(d.say(GO_ON), Decision::Refused(_)));
+            d.engine.fail_deliver.store(false, SeqCst);
+            assert!(matches!(d.say(GO_ON), Decision::Sent(_)));
+            d.path.turn_ended(SESSION);
+            d.say(GO_ON);
+            assert_eq!(d.ran(), ["Left", GO_ON], "once; restart: {restart}");
+        }
+        let (_, d) = refused(running());
+        d.engine.fail_deliver.store(false, SeqCst);
+        d.say("and the docs");
+        assert_eq!(d.ran(), ["Left\n\nand the docs"]);
+
+        // The daemon crashes as it hands it over again: the next one says it.
+        let (dir, _) = refused(running());
+        let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+        let d = daemon(&dir, 1, |e, _| e.deliver_gate = Some(gate.clone())).up();
+        std::thread::scope(|s| {
+            s.spawn(|| d.say(GO_ON));
+            until(|| gate.reached.load(SeqCst));
+            let next = daemon(&dir, 1, NOTHING).up();
+            gate.open();
+            assert_eq!(next.ran(), ["Left"]);
+        });
+
+        // D13: a chat-held one keeps the chat's limits, whoever tries again.
+        let (dir, _) = refused(HeldSession { chat_turn: true, ..running() });
+        let d = daemon(&dir, 1, NOTHING).up();
+        d.say(GO_ON);
+        assert_eq!((d.ran(), d.engine.confined.lock().unwrap().len()), (vec!["Left".to_string()], 1));
+
+        let (dir, d) = refused(running());
+        assert!(matches!(d.stop(), Decision::Sent(_)));
+        assert_eq!(d.store.work(SESSION).next, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
