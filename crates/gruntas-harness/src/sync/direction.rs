@@ -145,6 +145,33 @@ fn serves() {
     }
 }
 
+static PATH: OnceLock<StartPath> = OnceLock::new();
+
+/// Installs `path` as what runs turns in this machine's held sessions, for
+/// gruntas's own word to one (`told`): the first one installed stays.
+pub fn install_path(path: StartPath) -> bool {
+    PATH.set(path).is_ok()
+}
+
+/// How the session `session` started from a sentence stands, in the store of
+/// the daemon in `dir`: the open one in that daemon, else its record as it
+/// is written. None for any other session; why not when it does not read.
+pub(crate) fn state_in(dir: &std::path::Path, session: &str) -> Result<Option<SessionState>, String> {
+    let open = here().filter(|_| here_dir().as_deref() == Some(dir));
+    let held = match open {
+        Some(h) => h.get(session),
+        None => super::held_store::read(dir)?.into_iter().find(|h| h.session == session),
+    };
+    Ok(held.map(|h| h.state))
+}
+
+/// `text`, gruntas's own word to the idle `session`, given a turn by this
+/// daemon's start path (`StartPath::told`): whether it was. Never in another
+/// process, nor before the action is installed: it is tried again.
+pub(crate) fn told(session: &str, text: &str) -> bool {
+    PATH.get().is_some_and(|p| p.told(session, text))
+}
+
 /// Installs `here` as this machine's held sessions, which its
 /// announcement names: the first one installed stays.
 pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {

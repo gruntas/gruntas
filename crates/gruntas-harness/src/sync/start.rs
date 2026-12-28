@@ -388,6 +388,15 @@ impl StartPath {
         self.inner.answered(session, text)
     }
 
+    /// gruntas's own word to `session`, that what it delegated ended (OC08,
+    /// `crate::handles`), as its next turn, under the limits its own work
+    /// has: whether that runs. Only for one idle with nothing left to do:
+    /// one cut short is taken up again by [`StartPath::go_on`] alone, and
+    /// one given up on, or waiting on the person, by the person.
+    pub fn told(&self, session: &str, text: &str) -> bool {
+        self.inner.told(session, text)
+    }
+
     /// Any session here ended, the person's own included: the daemon's
     /// hook, so a start queued for its slot begins.
     pub fn room_freed(&self) {
@@ -877,19 +886,36 @@ impl Inner {
         if chat && !self.engine.sandbox() {
             return Decision::Refused(no_sandbox());
         }
-        let m = Message { id: gruntas_store::new_id(), text: request.sentence.clone(), chat };
+        self.say(&held.session, request.sentence.clone(), chat, false)
+    }
+
+    /// `StartPath::told`.
+    fn told(self: &Arc<Self>, session: &str, text: &str) -> bool {
+        let Some(held) = self.current(&self.lock(), session) else { return false };
+        let chat = confined(&held);
+        (!chat || self.engine.sandbox()) && matches!(self.say(&held.session, text.to_string(), chat, true), Decision::Sent(_))
+    }
+
+    /// `text` said to `session` as its next turn, or kept for it while it is
+    /// at work; with `idle`, refused unless it is idle and nothing of it is
+    /// left to take up, by gruntas or by the person.
+    fn say(self: &Arc<Self>, session: &str, text: String, chat: bool, idle: bool) -> Decision {
+        let m = Message { id: gruntas_store::new_id(), text, chat };
         let id = m.id.clone();
         let any_chat = |q: &VecDeque<Message>| q.iter().any(|m| m.chat);
         let mut st = self.lock();
         // Re-read under the lock: the record's one writer is here.
         // Gone since: a start that did not begin, which no turn reads.
-        let Some(mut held) = self.current(&st, &held.session) else { return Decision::Refused(no_session()) };
+        let Some(mut held) = self.current(&st, session) else { return Decision::Refused(no_session()) };
         if held.state == SessionState::Ended {
             return Decision::Refused(no_session());
         }
         // Not at work: idle, or waiting on the person since before a
         // restart. One about to be taken up again reads this after that.
         let (was, work) = (held.clone(), self.held.work(&held.session));
+        if idle && (was.state != SessionState::Idle || work.cut.is_some() || work.gave_up || st.inbox.get(&held.session).is_some_and(|q| !q.is_empty())) {
+            return Decision::Refused(no_session());
+        }
         if !matches!(was.state, SessionState::Idle | SessionState::Waiting) || (work.cut.is_some() && !st.left.contains(&held.session)) {
             // Marked before the harness has it, so no call its turn makes
             // finds the mark unset (`HeldSession::chat_turn`).
@@ -1240,7 +1266,7 @@ impl Inner {
             let next = w.next.take();
             (h.state, h.chat_turn) = (SessionState::Idle, chat_turn || (next.is_some() && h.chat_turn));
             w.clear();
-            w.next = next;
+            (w.next, w.gave_up) = (next, true);
         });
         if let Some(h) = self.held.get(session) {
             self.held.tell(&h, End::GaveUp, Some(super::direction::reason(why)));
@@ -2903,6 +2929,48 @@ mod tests {
         });
         assert_eq!((d.state(), d.engine.running.lock().unwrap().len()), (SessionState::Ended, 0));
         assert_eq!(d.told(), [(End::Stopped, String::new())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04, OC08: gruntas's own word to a session, that what it delegated
+    /// ended, begins a turn only in one idle with nothing left to do: never
+    /// in one cut short, taken up again once, by `go_on`; nor in one given up
+    /// on, waiting on the person or stopped, a restart included.
+    #[test]
+    fn oc04_a_delegated_tasks_end_takes_up_no_session_cut_short_or_given_up_on() {
+        let end = "The task you delegated is done";
+        let dir = crashed_in("told", running());
+        let d = daemon(&dir, 1, NOTHING);
+        assert!(!d.path.told(SESSION, end), "before it is taken up");
+        d.path.take_up();
+        d.path.go_on();
+        assert!(!d.path.told(SESSION, end), "at work: it takes it in that turn");
+        assert_eq!((d.ran(), d.told()[0].0, d.told().len()), (vec![GO_ON.to_string()], End::Resumed, 1));
+        d.path.turn_ended(SESSION);
+        assert!(d.path.told(SESSION, end));
+        assert_eq!((d.ran()[1].as_str(), d.state()), (end, SessionState::Running));
+        drop(d);
+        // Cut short in that turn: taken up again as any other is, once.
+        drop(daemon(&dir, 1, NOTHING).up());
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert_eq!((d.told()[0].0, d.path.told(SESSION, end)), (End::GaveUp, false));
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert!(!d.path.told(SESSION, end), "after a restart too: the person tries again");
+        d.say(GO_ON);
+        d.path.turn_ended(SESSION);
+        assert!(d.path.told(SESSION, end));
+        assert_eq!(d.ran(), [GO_ON, end]);
+        d.stop();
+        assert!(!d.path.told(SESSION, end));
+
+        let dir = crashed_in("told", running());
+        let d = daemon(&dir, 1, |_, h| h.open.lock().unwrap().push((SESSION.into(), "Which way?".into()))).up();
+        assert!(!d.path.told(SESSION, end) && d.state() == SessionState::Waiting && d.ran().is_empty());
+        // D13: under the limits its own work has, or not at all.
+        let dir = crashed_in("told", HeldSession { profile: Profile::Chat, state: SessionState::Idle, ..running() });
+        assert!(!daemon(&dir, 1, |e, _| e.sandbox = false).path.told(SESSION, end));
+        let d = daemon(&dir, 1, NOTHING);
+        assert!(d.path.told(SESSION, end) && d.engine.confined.lock().unwrap().len() == 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

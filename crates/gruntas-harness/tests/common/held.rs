@@ -74,6 +74,12 @@ impl Held {
         self.path.go_on();
     }
 
+    /// This start path installed as the daemon's, for a delegated task's end.
+    #[allow(dead_code)] // Not by every test binary.
+    pub fn install(&self) {
+        assert!(gruntas_harness::sync::direction::install_path(self.path.clone()));
+    }
+
     /// Every end told, once there are `n`.
     pub fn told(&self, n: usize) -> Told {
         let deadline = Instant::now() + Duration::from_secs(20);

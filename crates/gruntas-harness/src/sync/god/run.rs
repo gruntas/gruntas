@@ -119,8 +119,9 @@ pub async fn deliver_on(socket: &Path, version: &str, session: &str, s: &Steer) 
 /// `text`, gruntas's own word to `session`, a session gruntas runs, given to
 /// its running turn, or to a turn of its own when none runs, in the mode its
 /// last one ran in: it goes on with its own work (OC08, `crate::handles`).
-/// Nobody steers it, so the command names no origin.
-pub fn wake(socket: &Path, version: &str, sessions: &Path, session: &str, text: &str) -> HostAnswer {
+/// Nobody steers it, so the command names no origin. Without `begins`, only
+/// to a running turn: `nothing_running` when none is.
+pub fn wake(socket: &Path, version: &str, sessions: &Path, session: &str, text: &str, begins: bool) -> HostAnswer {
     let mode = crate::log::read_events(&sessions.join(session).join(crate::log::EVENTS_FILE)).ok().and_then(|events| events.iter().rev().find_map(|e| match &e.body {
         LogBody::TurnStarted { permission_mode, .. } => Some(*permission_mode),
         _ => None,
@@ -136,6 +137,7 @@ pub fn wake(socket: &Path, version: &str, sessions: &Path, session: &str, text: 
         };
         match d.execute(Command::Steer { session_id: session.to_string(), text: text.to_string(), images: Vec::new(), origin: None }, tokio::sync::mpsc::channel(1).0).await {
             Ok(_) => HostAnswer::Delivered { session: session.to_string() },
+            Err(e) if e.code == "no_running_turn" && !begins => HostAnswer::refused(refusal::NOTHING_RUNNING, format!("nothing is running in session {session}")),
             Err(e) if e.code == "no_running_turn" => send(&d, session, text.to_string(), mode.unwrap_or(PermissionMode::Default), None).await,
             Err(e) => refused(e),
         }

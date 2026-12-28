@@ -247,6 +247,10 @@ pub struct Work {
     /// a turn finished, or the person said something to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<Cut>,
+    /// Given up on, after it was taken up again: only the person has it go
+    /// on. Until its next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gave_up: bool,
     /// What the turn that takes it up again says, when it is not
     /// [`GO_ON`]: the person's answer, or a message no turn had read. Kept
     /// when that turn never started and the work was given up on: the turn

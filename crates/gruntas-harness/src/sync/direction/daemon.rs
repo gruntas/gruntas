@@ -220,6 +220,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         ask_first: Box::new(move || crate::start_settings::dial(&dial_home) == crate::start_settings::Dial::Ask),
         on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), outcomes, worktree_changed),
     });
+    super::install_path(path.clone());
     let approve = Approve { socket: c.socket.clone(), version: c.version.clone(), path: path.clone() };
     std::thread::spawn(move || {
         super::serves();
