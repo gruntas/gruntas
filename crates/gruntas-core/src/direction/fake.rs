@@ -392,6 +392,8 @@ pub fn held_session() -> HeldSession {
         rollover: true,
         started_by: StartedBy::Chat,
         started_ms: 1_790_000_000_000,
+        ended_ms: None,
+        accepted_as: None,
         state: SessionState::Running,
         chat_turn: false,
     }

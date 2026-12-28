@@ -94,6 +94,26 @@ fn a_session_ends_when_its_record_says_so() {
     assert_eq!(*told.lock().unwrap(), [End::Done, End::Stopped]);
 }
 
+/// When a turn ended is written with its end, kept while it stays idle, and
+/// gone once it runs again: a chat's focus lasts 15 minutes past it (D5).
+#[test]
+fn a_sessions_end_is_written_with_its_time() {
+    use gruntas_client::direction::SessionState::*;
+    let store = Ending { store: Arc::new(FakeHeld::default()), on_end: Arc::new(|_, _| {}) };
+    let h = fake::held_session();
+    let ended = || store.get(&h.session).unwrap().ended_ms;
+    let from = jiff::Timestamp::now().as_millisecond();
+    store.put(h.clone());
+    assert_eq!(ended(), None);
+    store.put(HeldSession { state: Idle, ..h.clone() });
+    let at = ended().expect("its turn ended");
+    assert!(at >= from);
+    store.put(HeldSession { state: Idle, title: "Renamed".into(), ..h.clone() });
+    assert_eq!(ended(), Some(at), "a later write is no later end");
+    store.put(HeldSession { ended_ms: Some(at), ..h.clone() });
+    assert_eq!(ended(), None, "running again");
+}
+
 // ---- U11's local path (moved from gruntas-core's direction_pending.rs) ----
 
 /// A machine named `name`, with a trusted clone of `cloud` and `shop` and
@@ -272,8 +292,48 @@ fn u11_held_sessions_are_announced_to_the_persons_devices_only() {
     a.check().unwrap();
     let back: Announcement = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
     assert_eq!(back.held, a.held, "it round-trips");
+    // What a chat's follow-up is routed by crosses too; a host older than it
+    // leaves the entrance unknown, which routing asks about.
+    let done = HeldSession { ended_ms: Some(7), accepted_as: Some(OTHER.into()), ..fake::held_session() };
+    let mut older = Announcement { held: held_to_announce(&[done]), ..Default::default() };
+    let there = held_announced(&older).remove(0);
+    assert_eq!((there.entrance, there.ended_ms, there.accepted_as.as_deref()), (Entrance::Chat, Some(7), Some(OTHER)));
+    older.held[0].entrance = None;
+    assert_eq!(held_announced(&older)[0].entrance, Entrance::Unknown);
     a.teammates = Some(Teammates::default());
     assert!(a.for_teammates(0).unwrap().held.is_empty(), "a title is content: never a teammate's");
+}
+
+/// A session running for hours is announced ahead of newer idle ones: it is
+/// neither past the cap nor the first cut from a record too long, or a
+/// follow-up on another machine would start a second one (D5).
+#[test]
+fn a_long_running_session_is_the_last_left_out_of_an_announcement() {
+    use gruntas_client::presence::{MAX_HELD, MAX_HELD_TEXT, MAX_JSON};
+    use SessionState::*;
+    let at = |n: usize, state: SessionState| HeldSession { session: format!("0190f3c2-0000-7000-8000-{n:012}"), title: "t".repeat(MAX_HELD_TEXT), project: "p".repeat(MAX_HELD_TEXT), state, started_ms: n as i64, ..fake::held_session() };
+    let going = [Queued, Cloning, Running, Waiting];
+    let mut held: Vec<HeldSession> = going.iter().enumerate().map(|(n, s)| at(n, *s)).collect();
+    held.extend((10..10 + 2 * MAX_HELD).map(|n| at(n, if n % 2 == 0 { Idle } else { Failed })));
+    let mut a = Announcement { device: "00".repeat(16), name: "studio".into(), os: "linux".into(), version: "dev".into(), held: held_to_announce(&held), ..Default::default() };
+    assert_eq!(a.held.len(), MAX_HELD);
+    let first = |a: &Announcement| a.held.iter().take(4).map(|h| h.state).collect::<Vec<_>>();
+    assert_eq!(first(&a), [Waiting, Running, Cloning, Queued], "newest first");
+    assert_eq!(a.held[4].started_ms, 9 + 2 * MAX_HELD as i64, "then the rest, newest first");
+    crate::sync::announce::fit(&mut a);
+    assert!(serde_json::to_vec(&a).unwrap().len() <= MAX_JSON);
+    assert!((4..MAX_HELD).contains(&a.held.len()), "cut to fit: {}", a.held.len());
+    assert_eq!(first(&a), [Waiting, Running, Cloning, Queued]);
+}
+
+/// A held session as a machine older than the entrance announces it, byte
+/// for byte, still reads: what started it is unknown.
+#[test]
+fn an_older_machines_held_session_still_reads() {
+    let json = r#"{"session":"0190f3c2-0000-7000-8000-000000000001","title":"Fix it","project":"cloud","state":"running","startedMs":7}"#;
+    let a = Announcement { held: vec![serde_json::from_str(json).unwrap()], ..Default::default() };
+    let there = held_announced(&a).remove(0);
+    assert_eq!((there.entrance, there.ended_ms, there.accepted_as, there.started_ms), (Entrance::Unknown, None, None, 7));
 }
 
 /// Review round 1 (security m7): a request that waits on its turn, sent to

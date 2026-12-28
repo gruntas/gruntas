@@ -544,6 +544,8 @@ impl Inner {
             rollover: plan.rollover,
             started_by: plan.started_by,
             started_ms: now_ms(),
+            ended_ms: None,
+            accepted_as: None,
             state,
             chat_turn: false,
         };
@@ -634,6 +636,8 @@ impl Inner {
             rollover: plan.rollover,
             started_by: plan.started_by,
             started_ms: waiting.as_ref().map_or_else(now_ms, |h| h.started_ms),
+            ended_ms: None,
+            accepted_as: (begun.session != plan.held_as).then(|| plan.held_as.clone()),
             state: if stopped { SessionState::Ended } else { SessionState::Running },
             chat_turn: false,
         };
@@ -851,7 +855,8 @@ impl Inner {
                 }
                 let chat_turn = any_chat(q);
                 let state = if q.len() > waited && !super::start_engine::daemon_went(&r) { SessionState::Failed } else { SessionState::Idle };
-                let after = HeldSession { state, chat_turn, ..now };
+                // `held` still says when its last turn ended: this one never ran.
+                let after = HeldSession { state, chat_turn, ended_ms: held.ended_ms, ..now };
                 if state == SessionState::Failed {
                     super::direction::failed_because(&after.session, &r.line);
                     self.held.put(after);
@@ -1764,6 +1769,9 @@ mod tests {
         w.path.room_freed();
         // The watch may have begun it first, and still be inside the begin.
         until(|| w.engine.begun.lock().unwrap().len() == 1);
+        // Held under its harness's id, it still says the one it was answered
+        // with: a chat's focus on it follows (D5).
+        until(|| w.held.list().iter().any(|h| h.session != s.session && h.accepted_as.as_deref() == Some(&*s.session)));
         // With no hook called, the watch finds it.
         let w = here(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 0);
         w.path.start(&Request::new("fix it", Entrance::Terminal), &start_in("gruntas", "Fix it"));
@@ -2041,6 +2049,26 @@ mod tests {
         assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
         path.turn_ended(SESSION);
         assert_eq!(*ends.lock().unwrap(), [gruntas_client::direction::End::Done]);
+    }
+
+    /// Such a message leaves when the session's last turn ended as it was,
+    /// so a chat's focus still lasts 15 minutes past that; a turn that
+    /// breaks writes its own end.
+    #[test]
+    fn a_refused_delivery_keeps_when_the_last_turn_ended() {
+        let idle = HeldSession { state: SessionState::Idle, ended_ms: Some(7), ..held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe) };
+        let (path, engine, store, _) = telling(idle, |_| {});
+        let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+        engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Refused(_)));
+        let h = store.get(SESSION).unwrap();
+        assert_eq!((h.state, h.ended_ms), (SessionState::Idle, Some(7)));
+        engine.fail_deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
+        assert_eq!(store.get(SESSION).unwrap().ended_ms, None, "going");
+        path.turn_over(SESSION, TurnOver::Failed("no".into()));
+        let h = store.get(SESSION).unwrap();
+        assert!(h.state == SessionState::Idle && h.ended_ms.is_some_and(|at| at > 7), "{h:?}");
     }
 
     /// Every end the store's `Ending` told, with why.

@@ -62,21 +62,25 @@ pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
 }
 
 /// This machine's held sessions, as its announcement names them to the
-/// person's other machines (D5): every one not ended, newest first, at
-/// most `presence::MAX_HELD`. None before the action is installed.
+/// person's other machines (D5): every one not ended, the ones going first,
+/// newest first, at most `presence::MAX_HELD`. None before the action is installed.
 pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
     HERE.get().map(|h| held_to_announce(&h.list())).unwrap_or_default()
 }
 
-/// `held` as an announcement names it.
+/// `held` as an announcement names it: the queued, running and waiting
+/// ones ahead of the idle and failed, each newest first, since the last are
+/// the ones left out where there is no room (here, and in
+/// `announce::fit`). A follow-up on another machine needs the work under way.
 pub fn held_to_announce(held: &[HeldSession]) -> Vec<gruntas_client::presence::AnnouncedHeld> {
     let mut all: Vec<&HeldSession> = held.iter().filter(|h| h.state != SessionState::Ended).collect();
-    all.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
-    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms }).collect()
+    all.sort_by_key(|h| (matches!(h.state, SessionState::Idle | SessionState::Failed), std::cmp::Reverse(h.started_ms)));
+    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms, entrance: Some(h.entrance), ended_ms: h.ended_ms, accepted_as: h.accepted_as.clone() }).collect()
 }
 
 /// The held sessions `a`'s machine announces, as routing and naming read
-/// them: by title, project, state and machine, nothing else known.
+/// them: by title, project, state and machine, with the entrance it came
+/// from and when its turn ended; nothing else known.
 pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSession> {
     use gruntas_client::direction::{Entrance, Harness};
     use gruntas_client::direction::hooks::{Profile, StartedBy};
@@ -89,13 +93,15 @@ pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSes
             machine: a.name.clone(),
             worktree: String::new(),
             branch: String::new(),
-            entrance: Entrance::Unknown,
+            entrance: h.entrance.unwrap_or(Entrance::Unknown),
             origin: None,
             harness: Harness::Unknown,
             profile: Profile::Unknown,
             rollover: false,
             started_by: StartedBy::Unknown,
             started_ms: h.started_ms,
+            ended_ms: h.ended_ms,
+            accepted_as: h.accepted_as.clone(),
             state: h.state,
             chat_turn: false,
         })
@@ -206,18 +212,25 @@ fn reason_of(session: &str) -> Option<String> {
 pub type OnEnd = Arc<dyn Fn(SessionEnded, HeldSession) + Send + Sync>;
 
 /// The held-session store the start path writes through: each write that
-/// ends a session (`ended_by`) is told to `on_end`, after it is written.
+/// ends a session (`ended_by`) is told to `on_end`, after it is written
+/// with when (`HeldSession::ended_ms`).
 pub struct Ending {
     pub store: Arc<dyn HeldSessions>,
     pub on_end: OnEnd,
 }
 
 impl Ending {
-    /// `held` written; and when that ends the session, its end told: `how`
-    /// and why, when the start path said, else as the states say.
-    fn write(&self, held: HeldSession, how: Option<(End, Option<String>)>) {
-        let before = self.store.get(&held.session).map(|h| h.state);
-        let end = ended_by(before, held.state);
+    /// `held` written, with when its last turn ended; and when that ends the
+    /// session, its end told: `how` and why, when the start path said, else
+    /// as the states say.
+    fn write(&self, mut held: HeldSession, how: Option<(End, Option<String>)>) {
+        let was = self.store.get(&held.session);
+        let end = ended_by(was.as_ref().map(|h| h.state), held.state);
+        held.ended_ms = match held.state {
+            SessionState::Idle | SessionState::Failed | SessionState::Ended if end.is_some() => Some(jiff::Timestamp::now().as_millisecond()),
+            SessionState::Idle | SessionState::Failed | SessionState::Ended => was.and_then(|h| h.ended_ms),
+            _ => None,
+        };
         self.store.put(held.clone());
         let Some(end) = end else { return };
         let (end, reason) = how.unwrap_or_else(|| (end, (end == End::Failed).then(|| reason_of(&held.session)).flatten()));
