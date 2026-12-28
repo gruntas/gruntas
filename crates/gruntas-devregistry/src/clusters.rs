@@ -278,7 +278,7 @@ pub fn put_teammate_presence(app: &App, req: &mut Req, ws: &str, device: &str) -
         let person = crate::store::person_for(&crate::auth::token(req).unwrap_or_default());
         let w = s.sync.workspaces.entry(ws.to_owned()).or_default();
         let created_at = w.teammate_presences.get(device).map_or(now, |(_, p)| p.created_at);
-        w.teammate_presences.insert(device.to_owned(), (person, crate::sync::Presence { sealed, created_at, updated_at: now, expires_at }));
+        w.teammate_presences.insert(device.to_owned(), (person, crate::sync::Presence { sealed, working: None, created_at, updated_at: now, expires_at }));
         let answer = Json::map([("device", Json::str(device)), ("expires_at", Json::str(crate::store::rfc3339_nano(expires_at)))]);
         Ok(Resp::json(200, &Json::map([("presence", answer)])))
     };

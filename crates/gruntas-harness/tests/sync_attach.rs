@@ -4508,6 +4508,50 @@ async fn fl10_a_machine_about_to_sleep_says_so_before_it_returns() {
     auto.stop(Duration::from_secs(10)).await;
 }
 
+/// OC09: beside its sealed announcement a machine says one thing in the
+/// clear, whether it runs work: true while a task runs in a process of its
+/// own, false idle, before it sleeps and once the task ended; and a clean
+/// stop leaves nothing of it. The person's own machines read the same,
+/// sealed.
+#[tokio::test]
+async fn oc09_a_machine_says_in_the_clear_only_whether_it_works() {
+    use gruntas_harness::detached;
+    let w = World::new("presence-works");
+    let (a, b) = (w.device("presence-worker"), w.device("presence-b"));
+    let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
+    let held = || {
+        let out = presences_held(&w);
+        let v: serde_json::Value = serde_json::from_str(&out[out.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        v["presences"].as_array().unwrap().iter().find(|p| p["device"] == a.key.id().to_string()).cloned()
+    };
+    let until = |works: bool| {
+        let by = Instant::now() + Duration::from_secs(10);
+        while held().is_none_or(|p| p["working"] != works) {
+            assert!(Instant::now() < by, "never {works}: {:?}", held());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, got| p.online && !got.working).await;
+    until(false);
+    let mut keys: Vec<String> = held().unwrap().as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["created_at", "device", "expires_at", "sealed", "updated_at", "working"], "and nothing else");
+
+    let home = w.root.join("home/.gruntas");
+    let dir = detached::create(&home, &detached::Record::new("0190f3c2-0000-7000-8000-0000000000d1", detached::Kind::Backlog, "tidy the docs"), None).unwrap().0;
+    let task = detached::claim(&dir).unwrap();
+    until(true);
+    w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |_, got| got.working).await;
+    assert!(auto.handle.as_ref().unwrap().sleeping(true, Duration::from_secs(5)));
+    assert_eq!(held().unwrap()["working"], false, "before it sleeps");
+    assert!(auto.handle.as_ref().unwrap().sleeping(false, Duration::from_secs(5)));
+    until(true);
+    task.end();
+    until(false);
+    auto.stop(Duration::from_secs(10)).await;
+    assert_eq!(held(), None, "a clean stop");
+}
+
 /// A machine's network as a test has it: one wired interface, Wake-on `g`,
 /// and the wake packets it is asked to send, captured.
 struct Wired {

@@ -9,6 +9,9 @@
 //! writer read: claiming a task (`Waiting` to `Running`) is such a write, so
 //! two machines never both start it (`Changed::Conflict`).
 //!
+//! **A machine gone silent** (OC09, `super::takeover`) is kept in a record
+//! of its own beside its tasks (`Quiet`), changed the same way.
+//!
 //! **Accepted risk**: every record is sealed and signed, so the registry
 //! can neither read a task nor forge or alter one; it can serve an older
 //! version of one (a rollback), which can make a task run again. No pin is
@@ -23,7 +26,7 @@ use gruntas_api::state::{conflict_version, Kind as Wire, Put};
 use gruntas_api::Client;
 use gruntas_client::device_chain::Chain;
 use gruntas_client::e2e::{DeviceId, SigningKey};
-use gruntas_client::store::backlog::{open_backlog, seal_backlog, BacklogTask, TaskState};
+use gruntas_client::store::backlog::{open_held, seal_backlog, seal_silence, BacklogTask, Held, Moved, Silence, TaskState};
 use gruntas_client::store::{id_key, IdKey, Kind as StoreKind, Reader, RecordId, Stored, Writer, FIRST_VERSION};
 use gruntas_client::user_key::UserKeys;
 use std::collections::BTreeMap;
@@ -36,6 +39,33 @@ pub struct Entry {
     pub task: BacklogTask,
     pub version: u64,
     pub sealed: Vec<u8>,
+}
+
+/// A machine's silence as the store holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quiet {
+    pub silence: Silence,
+    pub version: u64,
+    pub sealed: Vec<u8>,
+}
+
+/// Everything the backlog holds, read at once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Read {
+    /// Oldest queued first.
+    pub tasks: Vec<Entry>,
+    pub silences: Vec<Quiet>,
+}
+
+impl Read {
+    pub fn task(&self, id: &str) -> Option<&Entry> {
+        self.tasks.iter().find(|e| e.task.task == id)
+    }
+
+    /// The silence of the machine `device` that is not over.
+    pub fn silence(&self, device: &str) -> Option<&Quiet> {
+        self.silences.iter().find(|q| !q.silence.over && q.silence.silent.eq_ignore_ascii_case(device))
+    }
 }
 
 /// Why a change was not written.
@@ -145,19 +175,33 @@ impl<'a> Backlog<'a> {
     /// (another device's forgery, a record this build cannot read) is left
     /// out.
     pub fn all(&self) -> Result<Vec<Entry>, String> {
+        Ok(self.read()?.tasks)
+    }
+
+    /// Every task and every silence that opens.
+    pub fn read(&self) -> Result<Read, String> {
         let reader = Reader { keys: self.keys, chain: self.chain };
-        let mut out: Vec<Entry> = self
-            .store
-            .records()?
-            .into_iter()
-            .filter_map(|r| {
-                let stored = Stored { id: RecordId::parse(&r.id)?, kind: StoreKind::Backlog, version: r.version, sealed: r.sealed.clone() };
-                let (opened, task) = open_backlog(&stored, &self.ids, &reader).ok()?;
-                Some(Entry { task, version: opened.version, sealed: r.sealed })
-            })
-            .collect();
-        out.sort_by(|a, b| a.task.queued_at_ms.cmp(&b.task.queued_at_ms).then_with(|| a.task.task.cmp(&b.task.task)));
+        let mut out = Read::default();
+        for r in self.store.records()? {
+            let Some(id) = RecordId::parse(&r.id) else { continue };
+            let stored = Stored { id, kind: StoreKind::Backlog, version: r.version, sealed: r.sealed.clone() };
+            match open_held(&stored, &self.ids, &reader) {
+                Ok((opened, Held::Task(task))) => out.tasks.push(Entry { task: *task, version: opened.version, sealed: r.sealed }),
+                Ok((opened, Held::Silence(silence))) => out.silences.push(Quiet { silence, version: opened.version, sealed: r.sealed }),
+                Err(_) => {}
+            }
+        }
+        out.tasks.sort_by(|a, b| a.task.queued_at_ms.cmp(&b.task.queued_at_ms).then_with(|| a.task.task.cmp(&b.task.task)));
         Ok(out)
+    }
+
+    /// `silence` written over `was`, the version it was read at, or as the
+    /// machine's first.
+    pub fn say_silence(&self, was: Option<&Quiet>, silence: &Silence) -> Result<Quiet, Changed> {
+        let version = was.map_or(FIRST_VERSION, |q| q.version + 1);
+        let (id, sealed) = seal_silence(silence, version, was.map(|q| q.sealed.as_slice()), &self.ids, &self.writer()).map_err(|e| Changed::Failed(e.to_string()))?;
+        self.store.put(&Put { id: &id.to_string(), kind: Wire::Backlog, version, replaces: version - 1, hint: gruntas_api::state::Hint::None, sealed: &sealed.bytes })?;
+        Ok(Quiet { silence: silence.clone(), version, sealed: sealed.bytes })
     }
 
     /// The task `id`, or the one task whose id starts with it.
@@ -191,7 +235,23 @@ impl<'a> Backlog<'a> {
             return Err(Changed::Conflict);
         }
         let by = self.me();
-        self.change(e, |t| t.state = TaskState::Running { by, at_ms: now_ms, unreachable: false })
+        self.change(e, |t| {
+            t.state = TaskState::Running { by, at_ms: now_ms, unreachable: false };
+            t.yields = true;
+        })
+    }
+
+    /// `e`, a task of a machine gone silent, taken over by this device in
+    /// `silence` (OC09), only if no other device changed it since it was
+    /// read: of two that try, one does. One taken over before is not.
+    pub fn take_over(&self, e: &Entry, silence: &str, now_ms: i64) -> Result<Entry, Changed> {
+        let by = self.me();
+        let from = e.task.held_by().filter(|from| *from != by && e.task.moved.is_none()).ok_or(Changed::Conflict)?.to_string();
+        self.change(e, |t| {
+            t.state = TaskState::Running { by, at_ms: now_ms, unreachable: false };
+            t.yields = true;
+            t.moved = Some(Moved { from, silence: silence.into(), lost_in: None });
+        })
     }
 
     /// `e` taken out of the backlog.
@@ -226,6 +286,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub struct Fake {
         pub rows: Mutex<BTreeMap<String, gruntas_api::state::Stored>>,
+        /// How many of the next writes are kept, and their answers lost.
+        pub unheard: Mutex<u32>,
     }
 
     impl Store for Fake {
@@ -236,6 +298,11 @@ pub(crate) mod tests {
                 return Err(Changed::Conflict);
             }
             rows.insert(put.id.into(), gruntas_api::state::Stored { id: put.id.into(), kind: put.kind, version: put.version, sealed: put.sealed.to_vec(), ..Default::default() });
+            let mut unheard = self.unheard.lock().unwrap();
+            if *unheard > 0 {
+                *unheard -= 1;
+                return Err(Changed::Failed("no answer".into()));
+            }
             Ok(())
         }
         fn remove(&self, id: &str, version: u64) -> Result<(), Changed> {
@@ -255,7 +322,7 @@ pub(crate) mod tests {
     use gruntas_client::store::backlog::Priority;
 
     pub fn task(id: &str, priority: Priority, queued_at_ms: i64) -> BacklogTask {
-        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority, queued_at_ms, queued_by: "aa".repeat(16), asked_by: None, job: "am9i".into(), state: TaskState::Waiting }
+        BacklogTask { task: id.into(), description: "tidy the docs".into(), prompt: format!("secret prompt {id}"), origin: "github.com/acme/app".into(), clone_url: "https://github.com/acme/app.git".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority, queued_at_ms, queued_by: "aa".repeat(16), asked_by: None, yields: false, moved: None, waits: None, job: "am9i".into(), state: TaskState::Waiting }
     }
 
     /// FL19: a task queued on one machine is in the backlog another reads;

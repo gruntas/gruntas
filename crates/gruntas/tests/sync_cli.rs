@@ -304,6 +304,11 @@ impl Machine {
         self.home.join(".local/share/gruntas/worktrees")
     }
 
+    /// This machine's device id, as the registry knows it.
+    fn device(&self) -> String {
+        Keystore::new(&self.home.join(".gruntas")).device().unwrap().unwrap().id().to_string()
+    }
+
     /// The one session this machine has logged.
     fn session(&self) -> String {
         let dir = self.home.join(".gruntas/sessions");
@@ -2926,6 +2931,247 @@ fn oc08_a_killed_task_waits_for_room_or_goes_on_elsewhere() {
     let went = a.tasks().into_iter().find(|t| t.id == task.id).unwrap();
     assert!(went.back.unwrap().away.is_some(), "on another machine");
     assert_eq!(b.tasks().iter().filter(|t| t.kind == gruntas_harness::detached::Kind::Run).count(), 1, "on B");
+}
+
+/// The registry as a machine reaches it, until `cut`: the network that goes
+/// from under it, and comes back.
+struct Wire {
+    api: String,
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    open: std::sync::Arc<std::sync::Mutex<Vec<std::net::TcpStream>>>,
+}
+
+impl Wire {
+    fn to(api: &str) -> Wire {
+        let to = api.trim_start_matches("http://").trim_end_matches("/v1").to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let w = Wire { api: format!("http://{}/v1", listener.local_addr().unwrap()), cut: Default::default(), open: Default::default() };
+        let (cut, open) = (w.cut.clone(), w.open.clone());
+        std::thread::spawn(move || {
+            for from in listener.incoming().flatten() {
+                if cut.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                let Ok(there) = std::net::TcpStream::connect(&to) else { continue };
+                open.lock().unwrap().extend([from.try_clone().unwrap(), there.try_clone().unwrap()]);
+                for (mut a, mut b) in [(from.try_clone().unwrap(), there.try_clone().unwrap()), (there, from)] {
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut a, &mut b);
+                        let _ = b.shutdown(std::net::Shutdown::Write);
+                    });
+                }
+            }
+        });
+        w
+    }
+
+    fn cut(&self, cut: bool) {
+        self.cut.store(cut, std::sync::atomic::Ordering::SeqCst);
+        if cut {
+            self.open.lock().unwrap().drain(..).for_each(|c| drop(c.shutdown(std::net::Shutdown::Both)));
+        }
+    }
+}
+
+/// The backlog task `id` as `m` shows it, once it is `state`.
+fn backlog_is(m: &Machine, id: &str, state: &str, within: u64) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(within);
+    loop {
+        let out = m.command(&["backlog", "show", id, "--json"]).stdin(Stdio::null()).output().unwrap();
+        let t = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or_default()["data"].clone();
+        if t["state"] == state {
+            return t;
+        }
+        assert!(Instant::now() < deadline, "{id} is not {state}: {t}\n{}{:#?}", String::from_utf8_lossy(&out.stderr), m.tasks());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// What the person's chat was sent that names `what`.
+fn chat_of(w: &World, what: &str) -> Vec<String> {
+    let body = ureq::get(&format!("{}/_chat", w.api.trim_end_matches("/v1"))).call().unwrap().body_mut().read_to_string().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    v["sends"].as_array().unwrap().iter().filter_map(|s| s["send"]["text"].as_str()).filter(|t| t.contains(what)).map(String::from).collect()
+}
+
+/// The files the last commit of `branch` changed in `m`'s repository.
+fn on_branch(m: &Machine, branch: &str) -> Vec<String> {
+    let out = Command::new("git").args(["show", "--name-only", "--format=", branch]).current_dir(&m.repo).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+}
+
+/// A and B with servers of their own, B's registry behind a `Wire`, and each
+/// taking the other for silent after `silent` seconds; B's `claude` plays
+/// `on_b` before what A's does.
+fn watching(w: &World, silent: &str, on_b: &str) -> (Machine, Machine, Wire, [Running; 2]) {
+    let (mut a, mut b, serve) = allocating(w);
+    drop(serve);
+    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let wire = Wire::to(&w.api);
+    serves(&mut b);
+    let scenario = w.root.join("on-b.jsonl");
+    std::fs::write(&scenario, format!("{on_b}\n---\n{}", scenario_text())).unwrap();
+    b.env.retain(|(k, _)| k != "GRUNTAS_API_URL" && k != "FAKE_CLAUDE_SCENARIO");
+    b.env.extend([("GRUNTAS_API_URL".into(), wire.api.clone()), ("FAKE_CLAUDE_SCENARIO".into(), scenario.display().to_string())]);
+    for m in [&mut a, &mut b] {
+        m.env.push((gruntas_harness::sync::takeover::SILENT_SECS.into(), silent.into()));
+    }
+    let servers = [&a, &b].map(|m| Running::spawn(m.command(&["host", "serve"])));
+    for (m, name) in [(&b, "a"), (&a, "b")] {
+        let _ = machines_row(m, name, |m| m["online"] == true && m["accepting"] == true && m["runsCommands"] == true && m["repositories"].as_array().is_some_and(|r| !r.is_empty()));
+    }
+    (a, b, wire, servers)
+}
+
+/// OC09: B, running two backlog tasks, is cut off without warning. A takes
+/// both over, once, and runs them from the start; the person is told once,
+/// with where they went. One of B's copies ends meanwhile, and one is still
+/// at it as B returns: within a minute both have stopped, what they did is
+/// on branches of B's, and A's results stand. The session on B that queued
+/// them hears A's outcomes.
+#[test]
+fn oc09_a_machine_cut_off_and_back_leaves_its_tasks_to_the_other() {
+    let w = World::new("oc09-cut");
+    let long = "a-task-b-never-ends-6d02";
+    let on_b = format!("@when {long}\n@touch copy.txt\n@sleep 900\n{}\n---\n@when {DELEGATED}\n@touch ended.txt\n@sleep 20\n{}", fake::answer("never said"), fake::answer("ended on b"));
+    let (a, b, wire, _servers) = watching(&w, "30", &on_b);
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let mut queue = |task: &str| {
+        let (said, err, queued) = mcp.call("gruntas_delegate", serde_json::json!({"task": task, "detach": true}));
+        assert!(!err, "{said}");
+        queued["task_id"].as_str().unwrap().to_string()
+    };
+    let (cut, ends) = (queue(long), queue(DELEGATED));
+    for (id, file) in [(&cut, "copy.txt"), (&ends, "ended.txt")] {
+        let task = task_is(&b, id, "at work", |t| t.session.is_some());
+        in_its_worktree(&b, &task, file);
+    }
+    wire.cut(true);
+    let (first, second) = (backlog_is(&a, &cut, "done", 180), backlog_is(&a, &ends, "done", 180));
+    for t in [&first, &second] {
+        assert_eq!((&t["detail"]["by"], &t["taken_over_from"]), (&a.device().into(), &b.device().into()), "{t}");
+    }
+    assert_eq!(a.tasks().iter().filter(|t| t.kind == gruntas_harness::detached::Kind::Backlog).count(), 2, "each started once: {:#?}", a.tasks());
+    assert_eq!(on_branch(&a, &format!("gruntas/backlog/{ends}")), ["delegated.txt"]);
+    let since = Instant::now();
+    while chat_of(&w, "**b** has gone silent").is_empty() {
+        assert!(since.elapsed() < Duration::from_secs(60), "nobody told the person");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let said = chat_of(&w, "**b** has gone silent");
+    assert!(said[0].contains("2 backlog tasks moved to a, and started again there."), "{said:?}");
+    // B's are still at it: one at its work, one trying to say it is done.
+    assert!(b.tasks().iter().all(|t| t.ended.is_none()), "{:#?}", b.tasks());
+
+    wire.cut(false);
+    let back = Instant::now();
+    for id in [&cut, &ends] {
+        task_is(&b, id, "stopped", |t| t.ended.is_some());
+    }
+    assert!(back.elapsed() < Duration::from_secs(60), "{:?}", back.elapsed());
+    assert_eq!(on_branch(&b, &format!("gruntas/backlog/{cut}-copy")), ["copy.txt"]);
+    assert_eq!(on_branch(&b, &format!("gruntas/backlog/{ends}")), ["ended.txt"]);
+    let heard = me.hears(&ends, 60);
+    assert!(heard.contains("is done.") && heard.contains("made delegated.txt") && heard.contains("taken over from device"), "{heard}");
+    assert!(me.hears(&cut, 60).contains("is done."));
+    std::thread::sleep(Duration::from_secs(20));
+    for (id, was) in [(&cut, &first), (&ends, &second)] {
+        assert_eq!(backlog_is(&b, id, "done", 30)["detail"], was["detail"], "A's result stands");
+        assert_eq!(me.of(id).len(), 1, "{:?}", me.of(id));
+    }
+    assert_eq!(chat_of(&w, "**b**").len(), 1, "{:?}", chat_of(&w, "**b**"));
+}
+
+/// OC09, OC07: a machine whose server is stopped is no dead one: its backlog
+/// task runs on, answers the machine that asks, and ends where it was, with
+/// nothing said to the person.
+#[test]
+fn oc09_a_stopped_servers_task_is_left_to_it() {
+    let w = World::new("oc09-stopped");
+    let slow = "a-task-that-outlives-its-server-1c77";
+    let on_b = format!("@when {slow}\n@touch started.txt\n@sleep 100\n@touch ended.txt\n{}", fake::answer("ended on b"));
+    let (a, b, _wire, [_there, here]) = watching(&w, "30", &on_b);
+    let mut mcp = Mcp::start(&b);
+    let (said, err, queued) = mcp.call("gruntas_delegate", serde_json::json!({"task": slow, "detach": true}));
+    assert!(!err, "{said}");
+    let id = queued["task_id"].as_str().unwrap().to_string();
+    let task = task_is(&b, &id, "at work", |t| t.session.is_some());
+    in_its_worktree(&b, &task, "started.txt");
+    assert!(b.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+    drop(here);
+    let done = backlog_is(&a, &id, "done", 180);
+    assert_eq!((&done["detail"]["by"], &done["taken_over_from"]), (&b.device().into(), &serde_json::Value::Null), "{done}");
+    assert_eq!(on_branch(&b, &format!("gruntas/backlog/{id}")), ["ended.txt", "started.txt"]);
+    assert!(a.tasks().is_empty(), "{:#?}", a.tasks());
+    assert_eq!(chat_of(&w, "**b**"), Vec::<String>::new());
+}
+
+/// OC09: B restarts, everything on it gone at once and what its runtime
+/// directory held with it, its network up only a while later. Its server
+/// settles what it had: a task killed for the first time goes on, one that
+/// had been before is lost, and the result of one it had sent to A lands;
+/// each said once to the session that asked.
+#[test]
+fn oc09_after_a_reboot_every_task_is_settled_and_said_once() {
+    let w = World::new("oc09-reboot");
+    let (a, b, wire, [_there, mut here]) = watching(&w, "900", "@when no-such-task-0000\n@sleep 1");
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let mut start = |args: serde_json::Value| {
+        let (said, err, started) = mcp.call("gruntas_delegate", args);
+        assert!(!err, "{said}");
+        started["task_id"].as_str().unwrap().to_string()
+    };
+    let half = |id: &str| {
+        let task = task_is(&b, id, "at work", |t| t.session.is_some());
+        in_its_worktree(&b, &task, "half.txt");
+        task
+    };
+    let twice = start(serde_json::json!({"task": format!("{HALF_TASK} twice"), "detach": true}));
+    let queued = start(serde_json::json!({"task": format!("{HALF_TASK} queued"), "detach": true}));
+    let here_too = start(serde_json::json!({"task": format!("{HALF_TASK} here"), "host": "b"}));
+    let sent = start(serde_json::json!({"task": QUIET_TASK, "host": "a"}));
+    let _ = tasks_running(&a, 1);
+    half(&queued);
+    half(&here_too);
+    b.kill_agent(&half(&twice));
+    let again = task_is(&b, &twice, "gone on", went_on);
+    in_its_worktree(&b, &again, "rest.txt");
+    // The power goes: every process of B's, its session's too.
+    me.away.store(true, std::sync::atomic::Ordering::SeqCst);
+    wire.cut(true);
+    here.child.kill().unwrap();
+    let _ = here.child.wait();
+    mcp.child.kill().unwrap();
+    let _ = mcp.child.wait();
+    b.kill_tasks();
+    for e in std::fs::read_dir(&b.run).unwrap().flatten() {
+        let _ = std::fs::remove_dir_all(e.path());
+        let _ = std::fs::remove_file(e.path());
+    }
+    let _again = Running::spawn(b.command(&["host", "serve"]));
+    // Long enough for more than one of the few runs a killed task has to
+    // come back in, were each to give up with no network.
+    std::thread::sleep(Duration::from_secs(50));
+    let waits = b.tasks().into_iter().find(|t| t.id == queued).unwrap();
+    assert!(waits.ended.is_none() && waits.back.as_ref().is_some_and(|b| b.starts == 1), "one run waits for the network: {waits:?}");
+    wire.cut(false);
+    let _ = registered(&b, gruntas_harness::protocol::PluginHarness::Pi);
+    me.away.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let went = backlog_is(&b, &queued, "done", 120);
+    assert_eq!(on_branch(&b, went["detail"]["branch"].as_str().unwrap()), ["half.txt", "rest.txt"], "{went}");
+    let lost = backlog_is(&b, &twice, "lost", 60);
+    assert!(lost["detail"]["reason"].as_str().unwrap().contains("its process is gone"), "{lost}");
+    for (id, what) in [(&queued, "is done."), (&twice, "was lost."), (&here_too, "is done."), (&sent, "is done.")] {
+        assert!(me.hears(id, 120).contains(what), "{id}: {:?}", me.of(id));
+    }
+    assert!(b.repo.join("survived.txt").exists(), "what A did landed");
+    std::thread::sleep(Duration::from_secs(12));
+    for id in [&queued, &twice, &here_too, &sent] {
+        assert_eq!(me.of(id).len(), 1, "{:?}", me.of(id));
+    }
 }
 
 /// OC08, on Linux with a systemd user manager: a task's scope killed whole,

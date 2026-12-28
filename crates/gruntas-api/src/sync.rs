@@ -1085,7 +1085,20 @@ impl Client {
     /// key's own; the registry carries the bytes and never opens them.
     /// Retried: a refresh sent twice leaves the same state.
     pub fn put_presence(&self, sealed: &[u8], ttl_seconds: u64) -> Result<PresencePut, Error> {
-        let body = json!({ "presence": { "sealed": crate::client::hex(sealed), "ttl": ttl_seconds } });
+        self.put_presence_body(json!({ "sealed": crate::client::hex(sealed), "ttl": ttl_seconds }))
+    }
+
+    /// `put_presence`, saying in the clear whether this machine runs work
+    /// now (`working`): the one thing the registry learns of what a machine
+    /// does, so that it can tell the person when every machine of theirs
+    /// has gone and one of them was at work (OC09). A registry older than
+    /// it reads `sealed` and `ttl` and ignores the rest.
+    pub fn put_presence_working(&self, sealed: &[u8], ttl_seconds: u64, working: bool) -> Result<PresencePut, Error> {
+        self.put_presence_body(json!({ "sealed": crate::client::hex(sealed), "ttl": ttl_seconds, "working": working }))
+    }
+
+    fn put_presence_body(&self, presence: Value) -> Result<PresencePut, Error> {
+        let body = json!({ "presence": presence });
         let (answer, _): (PresencePutAnswer, u16) = self.call_as_device("PUT", "/key/device/presence", Some(body), ATTEMPTS, None)?;
         Ok(PresencePut { expires_at: answer.presence.expires_at, commands: answer.commands, pairing_requests: answer.pairing_requests, pairing_codes: answer.pairing_codes, join_requests: answer.join_requests })
     }

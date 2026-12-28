@@ -145,6 +145,13 @@ pub struct Announcement {
     /// older than it ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
+    /// It runs a task, a backlog task or a turn now (OC09), so that one that
+    /// goes silent is known to have been at work. False from a host older
+    /// than it; a reader older than it ignores it. The registry reads the
+    /// same bit in the clear beside this record
+    /// (`gruntas_api::sync::Client::put_presence_working`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working: bool,
     /// What it can run, as short tags (FL12): its OS and processor
     /// (`linux`, `arm64`) and the tools it has (`xcode`, `cuda`, `gpu`,
     /// `docker`, `browser`, `android`), so a task names what it needs and
@@ -545,6 +552,9 @@ impl Announcement {
             teammates: Some(offer),
             auto_upgrade: None,
             asleep: self.asleep,
+            // The owner's other machines act on it (OC09), never a
+            // teammate's.
+            working: false,
             features: self.features.clone(),
             attended: self.attended,
             bookable_memory: self.bookable_memory,

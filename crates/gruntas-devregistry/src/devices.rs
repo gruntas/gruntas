@@ -226,8 +226,8 @@ const DEFAULT_PRESENCE_TTL: i64 = 30;
 /// the device the key speaks for, published and refreshed by that device
 /// itself, for `ttl` seconds from the stand-in's clock. Refused as the push
 /// token is: the key, the paid gate, the key's device active, a signature
-/// by that same device, then the keyed ceiling. Only `sealed` and `ttl` are
-/// read; a ttl out of range is refused, never clamped. A PUT answers the
+/// by that same device, then the keyed ceiling. Only `sealed`, `ttl` and
+/// `working` (OC09: true or false, shown by `/_presences` alone) are read; a ttl out of range is refused, never clamped. A PUT answers the
 /// device and its times, and the commands waiting for it (R-HOST-4); a
 /// DELETE is 204 whether or not there was one.
 pub fn presence(app: &App, req: &mut Req) -> Resp {
@@ -257,8 +257,12 @@ pub fn presence(app: &App, req: &mut Req) -> Resp {
             _ => return Err(invalid("sealed", "must be hex")),
         };
         let expires_at = now + crate::sync::ttl_within(&f, DEFAULT_PRESENCE_TTL, PRESENCE_TTL)?;
+        let working = match f.get_value("working") {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        };
         let created_at = s.sync.presences.get(&device).map_or(now, |p| p.created_at);
-        s.sync.presences.insert(device.clone(), crate::sync::Presence { sealed, created_at, updated_at: now, expires_at });
+        s.sync.presences.insert(device.clone(), crate::sync::Presence { sealed, working, created_at, updated_at: now, expires_at });
         let answer = Json::map([("device", Json::str(&device)), ("expires_at", Json::str(rfc3339_nano(expires_at))), ("updated_at", Json::str(rfc3339_nano(now)))]);
         // The commands waiting for the host ride along (R-HOST-4).
         let commands = crate::commands::waiting(&s.sync, &device, now);
@@ -302,9 +306,9 @@ pub fn presences(app: &App, req: &Req) -> Resp {
 }
 
 /// `GET /_presences`: every presence the stand-in holds, as stored — the
-/// device, the bytes as hex and the times — for a test reaching it only
-/// over HTTP to see that nothing beside the sealed bytes was kept
-/// (R-HOST-3). Stand-in only: the real registry has no such read.
+/// device, the bytes as hex, the times and, where the machine said it,
+/// whether it works (OC09) — for a test reaching it only over HTTP to see
+/// that nothing beside those was kept (R-HOST-3). Stand-in only: the real registry has no such read.
 pub fn presences_seen(app: &App) -> Resp {
     let s = app.lock();
     let mut held: Vec<(&String, &crate::sync::Presence)> = s.sync.presences.iter().collect();
@@ -312,13 +316,15 @@ pub fn presences_seen(app: &App) -> Resp {
     let held = held
         .into_iter()
         .map(|(d, p)| {
-            Json::map([
+            let mut row: Vec<(&str, Json)> = vec![
                 ("device", Json::str(d)),
                 ("sealed", Json::str(hex(&p.sealed))),
                 ("created_at", Json::str(rfc3339_nano(p.created_at))),
                 ("updated_at", Json::str(rfc3339_nano(p.updated_at))),
                 ("expires_at", Json::str(rfc3339_nano(p.expires_at))),
-            ])
+            ];
+            row.extend(p.working.map(|w| ("working", Json::Raw(w.to_string()))));
+            Json::map_of(row.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
         })
         .collect();
     Resp::json(200, &Json::map([("presences", Json::Arr(held))]))

@@ -560,6 +560,10 @@ impl Fleet for Registry {
         crate::sizes::size(self.home.as_deref()?, &crate::sizes::task_kind(origin))
     }
 
+    fn reached(&self) -> bool {
+        self.presences_now().is_some()
+    }
+
     fn asleep(&self, device: &str) -> bool {
         let a = &self.announcer;
         let Some(presences) = self.presences_now() else { return false };
