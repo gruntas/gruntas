@@ -14,15 +14,27 @@ use gruntas_harness::sync::placement::{self, Failure, Here, Outcome, Placer, Pro
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often a driver looks for a request to stop.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// Longer than an end takes to be sent, or to be given up on.
+const SENT_WITHIN: Duration = Duration::from_secs(30);
 
 /// A `gruntas_collect` of the task `id` waits for as long as this lives: its
-/// session hears the end from that, and no process wakes it with it too.
-pub(crate) fn collecting(id: &str) -> Option<detached::Lock> {
-    handles::collecting(&kept(id)?.0)
+/// session hears the end from that, and no process wakes it with it too. An
+/// end being sent as it is asked for is waited out first, unless the asker is
+/// `gone`: the session takes that message, or never will.
+pub(crate) fn collecting(id: &str, gone: &dyn Fn() -> bool) -> Option<detached::Lock> {
+    let (dir, _) = kept(id)?;
+    let begun = Instant::now();
+    loop {
+        let here = handles::collecting(&dir);
+        if here.is_some() || gone() || begun.elapsed() >= SENT_WITHIN {
+            return here;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn clean(s: &str) -> String {

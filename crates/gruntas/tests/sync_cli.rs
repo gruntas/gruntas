@@ -1790,7 +1790,8 @@ fn machines_row(m: &Machine, name: &str, want: impl Fn(&serde_json::Value) -> bo
 /// gruntas-mcp on `m`, in its repository, spoken to a line at a time.
 struct Mcp {
     child: Child,
-    stdin: std::process::ChildStdin,
+    /// None once closed, as by a client that went.
+    stdin: Option<std::process::ChildStdin>,
     out: mpsc::Receiver<serde_json::Value>,
     next: u64,
 }
@@ -1802,7 +1803,7 @@ impl Mcp {
 
     fn start_in(m: &Machine, env: &[(&str, &str)]) -> Mcp {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(m.env.iter().map(|(k, v)| (k, v))).envs(env.iter().copied()).current_dir(&m.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, out) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1816,9 +1817,39 @@ impl Mcp {
     }
 
     fn ask(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        self.next += 1;
-        writeln!(self.stdin, "{}", serde_json::json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
+        self.send(method, params);
         self.out.recv_timeout(Duration::from_secs(400)).expect("gruntas-mcp answered")
+    }
+
+    /// A request, its answer not waited for: its id.
+    fn send(&mut self, method: &str, params: serde_json::Value) -> u64 {
+        self.next += 1;
+        writeln!(self.stdin.as_mut().unwrap(), "{}", serde_json::json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
+        self.next
+    }
+
+    /// A tool called and, once it is under way, cancelled, as by Esc in the
+    /// client: gruntas-mcp answers the next request at once, and not that one.
+    fn cancelled(&mut self, tool: &str, arguments: serde_json::Value) {
+        let id = self.send("tools/call", serde_json::json!({"name": tool, "arguments": arguments}));
+        assert!(self.out.recv_timeout(Duration::from_secs(2)).is_err(), "{tool} waits");
+        writeln!(self.stdin.as_mut().unwrap(), "{}", serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})).unwrap();
+        let ping = self.send("ping", serde_json::json!({}));
+        let next = self.out.recv_timeout(Duration::from_secs(5)).expect("answered while the task goes on");
+        assert_eq!(next["id"], ping, "{next}");
+    }
+
+    /// Its client gone: whether it ends by itself, soon.
+    fn left(&mut self) -> bool {
+        self.stdin = None;
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(5) {
+            if self.child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
 
     /// A tool's result: its text, and whether it is an error.
@@ -2680,6 +2711,104 @@ fn oc08_a_collect_after_a_restart_is_the_only_word_of_the_end() {
     // As long as whoever would tell it goes on trying.
     std::thread::sleep(Duration::from_secs(12));
     assert_eq!(me.of(&id), Vec::<String>::new(), "it collected the end itself");
+}
+
+/// OC08: an end is not heard from a collect nobody waits for any more: its
+/// session is told it, once, when it cancelled the collect, or the command
+/// it waited for, and when it went while it waited, and came back.
+#[test]
+fn oc08_an_end_a_collect_was_cut_off_from_is_told() {
+    let w = World::new("oc08-cutoff");
+    let (_a, mut b, _serve) = allocating(&w);
+    serves(&mut b);
+    let _here = Running::spawn(b.command(&["host", "serve"]));
+    let me = Hearing::on(&b);
+    let mut mcp = Mcp::start(&b);
+    let start = |mcp: &mut Mcp| {
+        let (said, err, started) = mcp.call("gruntas_delegate", serde_json::json!({"task": SLOW_TASK, "host": "a"}));
+        assert!(!err && said.contains("You are told when it ends"), "{said}");
+        started["task_id"].as_str().unwrap().to_string()
+    };
+    let cancelled = start(&mut mcp);
+    mcp.cancelled("gruntas_collect", serde_json::json!({"task_id": cancelled}));
+    let heard = me.hears(&cancelled, 90);
+    assert!(heard.contains("is done.") && heard.contains("made survived.txt"), "{heard}");
+    mcp.cancelled("gruntas_run", serde_json::json!({"command": "sleep 6; echo ran", "host": "a"}));
+    let ran = me.hears("(run: sleep 6; echo ran)", 90);
+    assert!(ran.contains("is done."), "{ran}");
+    let gone = start(&mut mcp);
+    while !mcp.call("gruntas_collect", serde_json::json!({"task_id": gone, "wait_seconds": 1})).0.contains("running on a") {}
+    mcp.send("tools/call", serde_json::json!({"name": "gruntas_collect", "arguments": {"task_id": gone}}));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(mcp.left(), "it waits for nobody");
+    let heard = me.hears(&gone, 90);
+    assert!(heard.contains("is done."), "{heard}");
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!((me.of(&cancelled).len(), me.of("(run: sleep 6; echo ran)").len(), me.of(&gone).len()), (1, 1, 1), "{:?}", me.heard.lock().unwrap());
+}
+
+/// OC08: a collect of a task from before its gruntas-mcp has its session
+/// hear the end once its answer is written, and not when it was cancelled,
+/// its client went, or nobody reads what it writes; and one asked for as the
+/// end is being sent waits for that.
+#[test]
+fn oc08_an_end_is_heard_once_its_answer_is_read() {
+    use gruntas_harness::handles::{self, End, Handle, Kind};
+    let w = World::new("oc08-heard");
+    let b = w.machine("b");
+    let home = b.home.join(".gruntas");
+    // One this test drives, as another process would.
+    let driven = || {
+        let h = Handle::new(&gruntas_store::new_id(), Kind::Task, "tidy the docs", Some(SESSION.into()));
+        let dir = handles::create(&home, &h, None).unwrap();
+        let mine = handles::drive(&dir).unwrap();
+        (h.id, dir, mine)
+    };
+    let end = |dir: &std::path::Path| handles::end(dir, End::new("done", "tidied", serde_json::json!({"status": "done"})));
+    let heard = |dir: &std::path::Path| {
+        // Marked just after the answer is written.
+        std::thread::sleep(Duration::from_millis(500));
+        handles::read(dir).unwrap().heard_ms.is_some()
+    };
+    let alone = |dir: &std::path::Path| {
+        let f = std::fs::File::create(dir.join("tell.lock")).unwrap();
+        f.try_lock().map(|()| f)
+    };
+    let collect = |id: &str| serde_json::json!({"name": "gruntas_collect", "arguments": {"task_id": id}});
+
+    let mut mcp = Mcp::start(&b);
+    let (id, dir, _mine) = driven();
+    mcp.cancelled("gruntas_collect", serde_json::json!({"task_id": id}));
+    end(&dir);
+    assert!(!heard(&dir), "cancelled");
+    drop(alone(&dir).expect("whoever tells it can"));
+    // Being sent as it is asked for.
+    let sending = alone(&dir).unwrap();
+    mcp.send("tools/call", collect(&id));
+    assert!(mcp.out.recv_timeout(Duration::from_secs(2)).is_err(), "answered while it is being sent");
+    drop(sending);
+    let answer = mcp.out.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(answer["result"]["content"][0]["text"] == "tidied" && heard(&dir), "{answer}");
+
+    let (id, dir, _mine) = driven();
+    mcp.send("tools/call", collect(&id));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(mcp.left(), "it waits for nobody");
+    end(&dir);
+    assert!(!heard(&dir) && alone(&dir).is_ok(), "its client went");
+
+    let (id, dir, _mine) = driven();
+    end(&dir);
+    let mut unread = Command::new(env!("CARGO_BIN_EXE_gruntas-mcp")).env_clear().envs(b.env.iter().map(|(k, v)| (k, v))).current_dir(&b.repo).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    drop(unread.stdout.take());
+    writeln!(unread.stdin.as_mut().unwrap(), "{}", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": collect(&id)})).unwrap();
+    // Its stdin stays open: `wait` would close it.
+    let since = Instant::now();
+    while unread.try_wait().unwrap().is_none() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it goes on with nobody reading");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!heard(&dir) && alone(&dir).is_ok(), "nobody read it");
 }
 
 /// OC08: a session nothing can be sent to is not promised word of a task's

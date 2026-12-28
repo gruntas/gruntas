@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 /// The god agent's tools (D1, D2).
 #[cfg(all(feature = "harness", unix))]
@@ -201,62 +203,154 @@ fn rpc_error(code: i64, message: &str) -> Value {
     json!({ "code": code, "message": message })
 }
 
-impl Server<'_> {
-    /// One JSON-RPC message per line, answered in order; notifications (no id)
-    /// are dispatched and not answered.
-    pub fn serve(&self, input: impl BufRead, out: &mut impl Write) -> std::io::Result<()> {
-        let mut input = input;
+/// The requests read and not answered yet, and whether their client is still
+/// there: kept by the thread that reads them, so a tool that waits knows when
+/// nobody waits for it any more.
+#[derive(Default)]
+struct Open {
+    /// Nothing more is read: the client closed its end, or went.
+    closed: AtomicBool,
+    /// Each request's id, and whether the client cancelled it.
+    ids: Mutex<Vec<(Value, bool)>>,
+}
+
+impl Open {
+    fn ids(&self) -> std::sync::MutexGuard<'_, Vec<(Value, bool)>> {
+        self.ids.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cancelled(&self, id: Option<&Value>) -> bool {
+        id.is_some_and(|id| self.ids().iter().any(|(i, cancelled)| i == id && *cancelled))
+    }
+
+    fn gone(&self, id: Option<&Value>) -> bool {
+        self.closed.load(Ordering::SeqCst) || self.cancelled(id)
+    }
+
+    fn answered(&self, id: Option<&Value>) {
+        let mut ids = self.ids();
+        if let Some(n) = id.and_then(|id| ids.iter().position(|(i, _)| i == id)) {
+            ids.remove(n);
+        }
+    }
+
+    /// Every message of `input` sent to `to` as it is read, until it ends or
+    /// cannot be read; a cancellation is noted at once, not queued behind
+    /// the request it is for.
+    fn read(&self, mut input: impl BufRead, to: &mpsc::Sender<std::io::Result<Result<Request, Value>>>) {
         loop {
-            // Bounded before it is buffered: a peer that never sends a
-            // newline costs MAX_LINE bytes, not whatever it sends.
-            let mut line = Vec::new();
-            let n = std::io::Read::take(&mut input, MAX_LINE as u64 + 1).read_until(b'\n', &mut line)?;
-            if n == 0 {
-                break;
-            }
-            if line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.len() > MAX_LINE {
-                return Err(std::io::Error::other(format!("mcp: message longer than {MAX_LINE} bytes")));
-            }
-            if line.iter().all(u8::is_ascii_whitespace) {
-                continue;
-            }
-            let response = match serde_json::from_slice::<Request>(&line) {
-                Err(_) => {
-                    let message = if serde_json::from_slice::<Value>(&line).is_ok() {
-                        rpc_error(-32600, "the message is JSON but not a Request object")
-                    } else {
-                        rpc_error(-32700, "the message is not JSON")
-                    };
-                    Some(json!({ "jsonrpc": "2.0", "id": null, "error": message }))
-                }
-                Ok(req) if req.method.is_empty() => Some(json!({
-                    "jsonrpc": "2.0", "id": null,
-                    "error": rpc_error(-32600, "the message is JSON but not a Request object"),
-                })),
-                Ok(req) => {
-                    // A tool that waits says how it goes meanwhile:
-                    // notifications written as they come, before its answer.
-                    let result = self.dispatch(&req, &mut |note| {
-                        let _ = writeln!(out, "{note}").and_then(|()| out.flush());
-                    });
-                    req.id.filter(|id| !id.is_null()).map(|id| match result {
-                        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
-                    })
+            let message = match next_message(&mut input) {
+                Ok(None) => break,
+                Ok(Some(m)) => m,
+                Err(e) => {
+                    let _ = to.send(Err(e));
+                    break;
                 }
             };
-            if let Some(response) = response {
-                writeln!(out, "{response}")?;
-                out.flush()?;
+            if let Ok(req) = &message {
+                match req.id.as_ref().filter(|id| !id.is_null()) {
+                    Some(id) => self.ids().push((id.clone(), false)),
+                    None if req.method == "notifications/cancelled" => {
+                        let of = req.params.as_ref().and_then(|p| p.get("requestId"));
+                        self.ids().iter_mut().filter(|(id, _)| Some(id) == of).for_each(|(_, cancelled)| *cancelled = true);
+                        continue;
+                    }
+                    None => {}
+                }
             }
+            if to.send(Ok(message)).is_err() {
+                break;
+            }
+        }
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The next message of `input`, or the error one that is no request is
+/// answered with; none at its end.
+fn next_message(input: &mut impl BufRead) -> std::io::Result<Option<Result<Request, Value>>> {
+    loop {
+        // Bounded before it is buffered: a peer that never sends a
+        // newline costs MAX_LINE bytes, not whatever it sends.
+        let mut line = Vec::new();
+        let n = std::io::Read::take(&mut *input, MAX_LINE as u64 + 1).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        if line.len() > MAX_LINE {
+            return Err(std::io::Error::other(format!("mcp: message longer than {MAX_LINE} bytes")));
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        return Ok(Some(match serde_json::from_slice::<Request>(&line) {
+            Ok(req) if !req.method.is_empty() => Ok(req),
+            Err(_) if serde_json::from_slice::<Value>(&line).is_err() => Err(rpc_error(-32700, "the message is not JSON")),
+            _ => Err(rpc_error(-32600, "the message is JSON but not a Request object")),
+        }));
+    }
+}
+
+/// The request a tool answers, for one that waits, or whose answer is itself
+/// the news (`gruntas_collect`).
+#[cfg_attr(not(all(feature = "harness", unix)), allow(dead_code))]
+struct Asking<'a> {
+    /// Whether nobody waits for the answer any more: the request was
+    /// cancelled, or the client went.
+    gone: &'a dyn Fn() -> bool,
+    /// Called once the answer is written to a client still there; dropped
+    /// uncalled when it is not.
+    said: Option<Box<dyn FnOnce()>>,
+}
+
+impl Server<'_> {
+    /// One JSON-RPC message per line, answered in order; notifications (no id)
+    /// are dispatched and not answered, nor is a request its client cancelled.
+    /// `input` is read on a thread of its own, so one that is being answered
+    /// can be cancelled, and is known to be when the client goes.
+    pub fn serve(&self, input: impl BufRead + Send + 'static, out: &mut impl Write) -> std::io::Result<()> {
+        let open = Arc::new(Open::default());
+        let (to, messages) = mpsc::channel();
+        let reads = open.clone();
+        std::thread::Builder::new().name("gruntas-mcp-in".into()).spawn(move || reads.read(input, &to))?;
+        for message in messages {
+            let req = match message? {
+                Ok(req) => req,
+                Err(error) => {
+                    writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": null, "error": error }))?;
+                    out.flush()?;
+                    continue;
+                }
+            };
+            let id = req.id.as_ref().filter(|id| !id.is_null());
+            if !open.cancelled(id) {
+                let mut asking = Asking { gone: &|| open.gone(id), said: None };
+                // A tool that waits says how it goes meanwhile:
+                // notifications written as they come, before its answer.
+                let result = self.dispatch(&req, &mut asking, &mut |note| {
+                    let _ = writeln!(out, "{note}").and_then(|()| out.flush());
+                });
+                if let Some(id) = id.filter(|id| !open.cancelled(Some(*id))) {
+                    let response = match result {
+                        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+                    };
+                    writeln!(out, "{response}")?;
+                    out.flush()?;
+                    if let Some(said) = asking.said.take().filter(|_| !open.gone(Some(id))) {
+                        said();
+                    }
+                }
+            }
+            open.answered(id);
         }
         Ok(())
     }
 
-    fn dispatch(&self, req: &Request, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
+    fn dispatch(&self, req: &Request, asking: &mut Asking, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
         match req.method.as_str() {
             "initialize" => {
                 let requested = req.params.as_ref().and_then(|p| p.get("protocolVersion")).and_then(Value::as_str).unwrap_or_default();
@@ -275,17 +369,17 @@ impl Server<'_> {
             "notifications/initialized" => Ok(Value::Null),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_schemas() })),
-            "tools/call" => self.call(req.params.as_ref(), notify),
+            "tools/call" => self.call(req.params.as_ref(), asking, notify),
             other => Err(rpc_error(-32601, &format!("unknown method {other}"))),
         }
     }
 
-    fn call(&self, params: Option<&Value>, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
+    fn call(&self, params: Option<&Value>, asking: &mut Asking, notify: &mut dyn FnMut(Value)) -> Result<Value, Value> {
         let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).ok_or_else(|| rpc_error(-32602, "tools/call needs a name and arguments"))?;
         let args = params.and_then(|p| p.get("arguments")).cloned().unwrap_or(Value::Null);
         // Only gruntas_collect waits long enough to say how it goes.
         #[cfg(not(all(feature = "harness", unix)))]
-        let _ = notify;
+        let _ = (asking, notify);
         let outcome = match name {
             "gruntas_push" => self.push(&args),
             "gruntas_list_artifacts" => self.list_artifacts(&args),
@@ -297,9 +391,9 @@ impl Server<'_> {
             #[cfg(all(feature = "harness", unix))]
             "gruntas_delegate" => delegate(&args),
             #[cfg(all(feature = "harness", unix))]
-            "gruntas_collect" => collect(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
+            "gruntas_collect" => collect(&args, asking, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
             #[cfg(all(feature = "harness", unix))]
-            "gruntas_run" => run(&args, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
+            "gruntas_run" => run(&args, asking, progress_sink(params, notify).as_mut().map(|s| s as &mut dyn FnMut(f64, u64, String))),
             #[cfg(all(feature = "harness", unix))]
             "gruntas_machines" => machines(),
             #[cfg(all(feature = "harness", unix))]
@@ -862,7 +956,6 @@ mod delegation {
     use gruntas_harness::handles::Kind;
     use gruntas_harness::sync::placement::{self, Failure, Handle, HostPin, Progress};
     use gruntas_harness::protocol::PermissionMode;
-    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     /// How long gruntas_collect waits when it is not told, and the most it
@@ -871,6 +964,8 @@ mod delegation {
     const WAIT_MOST: u64 = 1500;
     /// How often a wait says how it goes, to a caller that asked.
     const PROGRESS_EVERY: Duration = Duration::from_secs(30);
+    /// How often a wait looks whether anybody still waits for its answer.
+    const GONE_EVERY: Duration = Duration::from_millis(200);
     /// The tasks this connection delegated, oldest first, with when.
     static DELEGATED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     const DELEGATED_KEPT: usize = 256;
@@ -1023,7 +1118,7 @@ mod delegation {
     /// and no model against this working tree's state, and waited for as
     /// gruntas_collect waits: the answer inline when it ends within the
     /// wait, else its task_id, which gruntas_collect takes.
-    pub fn run(args: &Value, progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
+    pub fn run(args: &Value, asking: &mut Asking, progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
         let a: RunArgs = arguments(args, "gruntas_run takes a command, and optionally host, needs, artifacts and wait_seconds")?;
         let command = a.command.trim().to_string();
         if command.is_empty() {
@@ -1060,7 +1155,7 @@ mod delegation {
             }
             runs.push(h.id.clone());
         }
-        collect(&json!({ "task_id": h.id, "wait_seconds": a.wait_seconds }), progress).map(|(text, mut data)| match left {
+        collect(&json!({ "task_id": h.id, "wait_seconds": a.wait_seconds }), asking, progress).map(|(text, mut data)| match left {
             Some(note) => {
                 data["left_out"] = json!(own.left);
                 (format!("{text}\n\n{}", note.replacen("The task starts", "The command ran", 1).replacen("if it needs them", "if it needed them", 1)), data)
@@ -1082,17 +1177,22 @@ mod delegation {
 
     /// Up to `most` for the task, `wait`ed on a slice of `every` at a
     /// time; after each slice it is still going, `tick` is told how long
-    /// this has waited and where the task is.
-    fn waiting(most: Duration, every: Duration, mut wait: impl FnMut(Duration) -> Result<Progress, Failure>, mut tick: impl FnMut(Duration, &Progress)) -> Result<Progress, Failure> {
+    /// this has waited and where the task is. Ended early once `gone`:
+    /// nobody waits for it any more.
+    fn waiting(most: Duration, every: Duration, gone: &dyn Fn() -> bool, mut wait: impl FnMut(Duration) -> Result<Progress, Failure>, mut tick: impl FnMut(Duration, &Progress)) -> Result<Progress, Failure> {
         let start = Instant::now();
+        let mut said = start;
         loop {
             let left = most.saturating_sub(start.elapsed());
-            let p = wait(left.min(every))?;
+            let p = wait(left.min(every.saturating_sub(said.elapsed())).min(GONE_EVERY))?;
             // Done, or placed here: nothing more comes of waiting.
-            if matches!(p, Progress::Done(_) | Progress::Here { .. }) || start.elapsed() >= most {
+            if matches!(p, Progress::Done(_) | Progress::Here { .. }) || start.elapsed() >= most || gone() {
                 return Ok(p);
             }
-            tick(start.elapsed(), &p);
+            if said.elapsed() >= every {
+                said = Instant::now();
+                tick(start.elapsed(), &p);
+            }
         }
     }
 
@@ -1102,7 +1202,7 @@ mod delegation {
         started.iter().rev().map(|(id, _)| id).find(|id| unfinished(id)).cloned()
     }
 
-    pub fn collect(args: &Value, mut progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
+    pub fn collect(args: &Value, asking: &mut Asking, mut progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
         let a: CollectArgs = arguments(args, "gruntas_collect takes a task_id, and optionally wait_seconds")?;
         let none_running = || fail("bad_arguments", "gruntas_collect needs a task_id: no task delegated from this connection is still running. Pass the task_id gruntas_delegate returned.");
         let (id, picked) = match a.task_id.trim() {
@@ -1118,11 +1218,17 @@ mod delegation {
         };
         let h = handle(&id)?;
         let unknown = || fail("unknown_task", Failure::Unknown(h.id.clone()).to_string() + " Pass the task_id gruntas_delegate returned on this machine; an ended task is kept for 7 days.");
-        // Its session hears of its end from this call, once it says it.
-        let _here = handles::collecting(&h.id);
+        // Its session hears of its end from this call, once its answer is
+        // written: until then nobody else says it, and when nobody is there
+        // to read the answer, whoever tells it goes on to.
+        let gone = asking.gone;
+        let here = handles::collecting(&h.id, gone);
         let heard = |ended: bool| {
             if let (true, Some((dir, _))) = (ended, handles::kept(&h.id)) {
-                gruntas_harness::handles::heard(&dir);
+                asking.said = Some(Box::new(move || {
+                    gruntas_harness::handles::heard(&dir);
+                    drop(here);
+                }));
             }
         };
         // Not one of this process's: one from before it (OC08), or a backlog
@@ -1130,7 +1236,7 @@ mod delegation {
         let ours = crate::cli::placer().is_some_and(|p| !matches!(p.wait(&h, Duration::ZERO), Err(Failure::Unknown(_))));
         if !ours {
             if let Some((dir, kept)) = handles::kept(&h.id).filter(|(_, k)| k.kind != Kind::Backlog) {
-                return collect_kept(&dir, &kept, &a, progress);
+                return collect_kept(&dir, &kept, &a, gone, heard, progress);
             }
             // One that ran on this machine with no handle kept (OC07): its
             // own record says where it is.
@@ -1168,7 +1274,7 @@ mod delegation {
         };
         // From its start to its end, as the placer kept it (FL05).
         let took = || placer.took(&h).unwrap_or_else(|| since.unwrap_or(begun).elapsed());
-        let came = waiting(most, PROGRESS_EVERY, |slice| placer.wait(&h, slice), tick);
+        let came = waiting(most, PROGRESS_EVERY, gone, |slice| placer.wait(&h, slice), tick);
         heard(matches!(came, Ok(Progress::Done(_)) | Err(_)));
         let progress = came.map_err(|f| match f {
             Failure::Unknown(_) => unknown(),
@@ -1215,7 +1321,7 @@ mod delegation {
     /// (OC08), whose handle `kept` is, in `dir`: waited for by its record,
     /// some process driving it meanwhile, its end answered as that process
     /// put it.
-    fn collect_kept(dir: &std::path::Path, kept: &gruntas_harness::handles::Handle, a: &CollectArgs, mut progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
+    fn collect_kept(dir: &std::path::Path, kept: &gruntas_harness::handles::Handle, a: &CollectArgs, gone: &dyn Fn() -> bool, heard: impl FnOnce(bool), mut progress: Option<&mut dyn FnMut(f64, u64, String)>) -> Outcome {
         use gruntas_harness::handles as records;
         let id = &kept.id;
         let most = if a.cancel { STOP_WAIT } else { how_long(a.wait_seconds) };
@@ -1227,13 +1333,13 @@ mod delegation {
         loop {
             let now = records::read(dir).ok_or_else(|| fail("unknown_task", format!("task {id} is not kept any more")))?;
             if let Some(e) = now.ended {
-                records::heard(dir);
+                heard(true);
                 let code = if e.status == "lost" { "task_lost" } else { "task_failed" };
                 return if matches!(e.status.as_str(), "lost" | "failed") { Err(fail(code, e.text)) } else { Ok((e.text, e.data)) };
             }
             handles::taken_up(dir);
             let at = if now.at.is_empty() { "being placed".to_string() } else { now.at };
-            if begun.elapsed() >= most {
+            if begun.elapsed() >= most || gone() {
                 let (status, more) = if a.cancel { ("stopping", "is asked to stop, and has not yet") } else if at.starts_with("waiting") { ("waiting", "has not started") } else { ("running", "is still running") };
                 return Ok((format!("Task {id} {more}: {at}. Call gruntas_collect again to keep waiting."), json!({ "status": status, "task_id": id, "at": at })));
             }
@@ -1289,7 +1395,7 @@ mod delegation {
             let (most, every) = (Duration::from_millis(400), Duration::from_millis(10));
             let (mut slices, mut ticks) = (Vec::new(), Vec::new());
             let start = Instant::now();
-            let p = waiting(most, every, |s| { slices.push(s); std::thread::sleep(s); Ok(running()) }, |waited, _| ticks.push(waited)).unwrap();
+            let p = waiting(most, every, &|| false, |s| { slices.push(s); std::thread::sleep(s); Ok(running()) }, |waited, _| ticks.push(waited)).unwrap();
             assert_eq!(p, running());
             assert!(start.elapsed() >= most);
             assert!(!ticks.is_empty() && ticks.len() == slices.len() - 1, "{slices:?} {ticks:?}");
@@ -1297,12 +1403,12 @@ mod delegation {
             assert!(ticks.windows(2).all(|w| w[0] < w[1]) && ticks.iter().all(|t| *t < most), "{ticks:?}");
             let mut ticks = 0;
             let mut calls = 0;
-            let p = waiting(Duration::from_secs(60), Duration::from_millis(1), |_| { calls += 1; Ok(if calls < 3 { Progress::Placing } else { Progress::Here { why: "here".into() } }) }, |_, _| ticks += 1).unwrap();
+            let p = waiting(Duration::from_secs(60), Duration::ZERO, &|| false, |_| { calls += 1; Ok(if calls < 3 { Progress::Placing } else { Progress::Here { why: "here".into() } }) }, |_, _| ticks += 1).unwrap();
             assert!(matches!(p, Progress::Here { .. }));
             assert_eq!((calls, ticks), (3, 2));
             // 0 only asks where it is.
             let mut asked = Vec::new();
-            waiting(Duration::ZERO, PROGRESS_EVERY, |s| { asked.push(s); Ok(Progress::Placing) }, |_, _| panic!("no tick")).unwrap();
+            waiting(Duration::ZERO, PROGRESS_EVERY, &|| false, |s| { asked.push(s); Ok(Progress::Placing) }, |_, _| panic!("no tick")).unwrap();
             assert_eq!(asked, [Duration::ZERO]);
         }
 
@@ -2137,7 +2243,7 @@ mod tests {
         let env = |_: &str| String::new();
         let server = Server { client: Client::new("http://127.0.0.1:9", ""), env: &env, version: "t".into(), root: String::new(), workspace_err: None };
         let mut out = Vec::new();
-        let res = server.serve(input, &mut out);
+        let res = server.serve(std::io::Cursor::new(input.to_vec()), &mut out);
         (res, String::from_utf8(out).unwrap())
     }
 
