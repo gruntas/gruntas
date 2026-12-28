@@ -365,7 +365,7 @@ mod tests {
         use gruntas_client::host_command::{ChangesSince, ListChange};
         use gruntas_client::project::catalog::Known;
         let session = |id: &str, project: Option<&str>| Change { session: id.into(), at: AT.into(), state: Some(TaskState::Completed), summary: None, list: None, project: project.map(str::to_string), upgrade: None };
-        let list = |project: &str| Change { session: "h".into(), at: AT.into(), state: None, summary: None, list: Some(ListChange { event: ListEvent::ListFinished, project: project.into(), key: "k".into(), title: "t".into(), decision: None }), project: None, upgrade: None };
+        let list = |project: &str| Change { session: "h".into(), at: AT.into(), state: None, summary: None, list: Some(ListChange { event: ListEvent::ListFinished, project: project.into(), key: "k".into(), title: "t".into(), decision: None, resumed: None }), project: None, upgrade: None };
         let changes = vec![session("now", Some("github.com/acme/app")), session("former", Some("github.com/trip1/app")), session("older", None), session("gone", None), session("site", Some("github.com/acme/site")), list("github.com/acme/app"), list("github.com/acme/site")];
         let asked: Vec<Asked> = vec![("laptop".into(), "aa".into(), Ok(HostAnswer::Changes(ChangesSince { since: AT.into(), at: "2026-11-24T11:00:00Z".into(), changes }))), ("desk".into(), "bb".into(), Err(("host_silent".into(), "desk didn't answer".into())))];
         let app = Known { origins: vec!["github.com/acme/app".into(), "github.com/trip1/app".into()], ..Known::implicit("github.com/acme/app", "app".into()) };
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn ld05_a_list_event_reads_with_its_key_and_title() {
         use gruntas_client::host_command::ListChange;
-        let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string) };
+        let list = |event, decision: Option<&str>| ListChange { event, project: "github.com/acme/app".into(), key: "integration/lists".into(), title: "Lists\nand decisions".into(), decision: decision.map(str::to_string), resumed: None };
         let at = "2026-11-28T10:00:00.000000001Z";
         let change = |session: &str, l| Change { session: session.into(), at: at.into(), state: None, summary: None, list: Some(l), project: None, upgrade: None };
         assert_eq!(change_line(&change("s1", list(ListEvent::DecisionOpened, Some("dec-1")))), format!("  {at}  s1  decision opened  list \"integration/lists\" in github.com/acme/app: \"Lists and decisions\"  decision dec-1"));

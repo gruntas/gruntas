@@ -1115,7 +1115,7 @@ mod as05 {
     /// A decision opened, as the machine that owns it logs it.
     pub fn opened_change(id: &str) -> Change {
         let d = gruntas_client::assistant::fake::decision(id, "github.com/acme/app", "billing", Some("pick-db"), &["Postgres", "SQLite"]);
-        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id) }), project: None, upgrade: None }
+        Change { session: "asker".into(), at: String::new(), state: None, summary: None, list: Some(ListChange { event: ListEvent::DecisionOpened, project: d.project, key: d.list, title: "Billing".into(), decision: Some(d.id), resumed: None }), project: None, upgrade: None }
     }
 
     /// The person's machines, by name, each with its change log, and one

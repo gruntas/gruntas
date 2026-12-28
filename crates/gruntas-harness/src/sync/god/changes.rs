@@ -178,7 +178,8 @@ impl ListsSeen {
 }
 
 /// A list as last seen: its state and holder, since when that holder has
-/// been deregistered, whether its going was logged, whether it was this
+/// been deregistered, whether its going was logged, how many times the list
+/// was taken up again (or finished) after one that was, whether it was this
 /// machine's to tell the person about, and since when `lists.json` does not
 /// hold it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,6 +193,8 @@ struct ListSeen {
     gone_since: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     gone_logged: bool,
+    #[serde(default)]
+    resumed: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ours: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,7 +472,7 @@ impl Log {
 
         let mut seen = ListsSeen::default();
         let mut events: Vec<(String, ListChange)> = Vec::new();
-        let event = |l: &List, event: ListEvent, decision: Option<&str>| ListChange { event, project: l.project.clone(), key: l.key.clone(), title: l.title.clone(), decision: decision.map(str::to_string) };
+        let event = |l: &List, event: ListEvent, decision: Option<&str>| ListChange { event, project: l.project.clone(), key: l.key.clone(), title: l.title.clone(), decision: decision.map(str::to_string), resumed: None };
         for d in store.decisions() {
             if let Some(l) = store.lists().iter().find(|l| l.project == d.project && l.key == d.list).filter(|_| opened(d) || answered(d)) {
                 match standing(l) {
@@ -494,7 +497,10 @@ impl Log {
         }
         for l in store.lists() {
             let (gone_since, gone_logged) = gone(l);
-            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since, gone_logged, ours: false, absent: None };
+            // Only a going that was logged and no longer stands counts, so a
+            // restart, which finds its holder gone still, raises nothing.
+            let resumed = seen_as(l).map_or(0, |b| b.resumed.saturating_add(u32::from(b.gone_logged && !gone_logged)));
+            let mut s = ListSeen { project: l.project.clone(), key: l.key.clone(), state: l.state, holder: l.holder.session.clone(), gone_since, gone_logged, resumed, ours: false, absent: None };
             s.ours = here(&l.holder.session) == Some(true)
                 || match asked.iter().any(|a| std::ptr::eq(*a, l)).then(|| standing(l)) {
                     Some(Standing::Mine) => true,
@@ -517,7 +523,7 @@ impl Log {
             if gone_due(l) {
                 match standing(l) {
                     Standing::Mine => {
-                        events.push((l.holder.session.clone(), event(l, ListEvent::HolderGone, None)));
+                        events.push((l.holder.session.clone(), ListChange { resumed: Some(resumed), ..event(l, ListEvent::HolderGone, None) }));
                         s.gone_logged = true;
                     }
                     // Its machine says it, or did.

@@ -673,9 +673,10 @@ fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks
             let find = |id: &Option<String>| store.and_then(|s| s.decisions().iter().find(|d| Some(&d.id) == id.as_ref()));
             let list = Item::List { project: l.project.clone(), list: l.key.clone() };
             // Named by what happened, never by when it was logged: a log
-            // begun again rings none of it twice.
+            // begun again rings none of it twice. An agent that stopped is
+            // named by which stop it is: one taken up again stops anew.
             let ended = store.and_then(|s| s.list(&l.project, &l.key)).and_then(|l| l.finished_at.clone()).unwrap_or_else(|| c.at.clone());
-            let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, if class == Class::HolderGone { &c.session } else { &ended });
+            let event = |class: Class| format!("{}:{}\u{0}{}\u{0}{}", class.as_str(), l.project, l.key, if class == Class::HolderGone { format!("{}\u{0}{}", c.session, l.resumed.unwrap_or(0)) } else { ended.clone() });
             match l.event {
                 ListEvent::DecisionOpened => match find(&l.decision) {
                     // A held permission prompt rings as one, below.

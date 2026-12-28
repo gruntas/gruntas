@@ -701,11 +701,14 @@ impl Fleet {
 
     fn watch(&self, i: usize) -> changes::Watch {
         let shares = self.shares.clone();
-        changes::Watch::asking(move |lists| {
+        let mut w = changes::Watch::asking(move |lists| {
             let s = shares.lock().unwrap();
             let standing = if s.unread.contains(&i) { Standing::Unread } else if s.host == i { Standing::Mine } else { Standing::Theirs { ended: s.ended } };
             vec![standing; lists.len()]
-        })
+        });
+        // As the daemon does: what it saw outlives a restart (`reboot`).
+        w.keep_in(&self.homes[i]);
+        w
     }
 
     /// `change` made to every machine's copy.
@@ -855,6 +858,38 @@ fn oc06_an_agent_that_stopped_is_said_once_and_never_while_it_is_alive_somewhere
     f.shares.lock().unwrap().host = 0;
     f.run(&mut now, 60);
     assert_eq!(f.sent(), [said]);
+}
+
+/// Each stop is said once: an agent resumed under the same session id that
+/// works for hours and stops again is said again, by its machine alone. Its
+/// machine restarting says neither twice, and a stop after that restart
+/// is said too.
+#[test]
+fn oc06_an_agent_resumed_that_stops_again_is_said_again() {
+    let mut now = clock();
+    let mut f = Fleet::new("again", 2, now);
+    now = plus(now, 5);
+    let at = now;
+    let put = |s: &mut Store| s.put(PROJECT, "train", claim("Move the chat"), at).map(|_| ());
+    f.lists(at, put);
+    f.run(&mut now, 5);
+    for stop in 1..=3 {
+        registered(&f.dirs[2], &[]);
+        f.shares.lock().unwrap().ended = true;
+        f.run(&mut now, 30);
+        assert_eq!(labels(&f.sent()), vec!["m2 · app · Agent stopped"; stop]);
+        // Restarted, its lists read back from the store: the same stop.
+        f.reboot(2);
+        registered(&f.dirs[2], &[]);
+        lists(&f.dirs[2], at, put);
+        f.run(&mut now, 30);
+        assert_eq!(f.sent().len(), stop, "a restart is no stop: {:?}", f.sent());
+        // Taken up again under its own id.
+        registered(&f.dirs[2], &[HOLDER]);
+        f.shares.lock().unwrap().ended = false;
+        f.run(&mut now, 4 * 60);
+        assert_eq!(f.sent().len(), stop, "at work: {:?}", f.sent());
+    }
 }
 
 /// A decision its session opened before it moved here was said by the
