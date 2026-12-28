@@ -357,7 +357,7 @@ impl Plan {
         // Every repository in the workspace, nested ones too, and the hooks
         // directory each names: bound read-only, and fenced from the file
         // tools alike.
-        let (fences, refused) = match walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, home, None) {
+        let (fences, refused) = match walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, home, None, false) {
             Ok(r) => (r, None),
             Err(why) => (Fences::default(), Some(why)),
         };
@@ -546,7 +546,9 @@ pub struct Unfenced {
     swept: Vec<(PathBuf, bool)>,
     writable: Vec<PathBuf>,
     home: Option<PathBuf>,
-    repos: Vec<(u64, u64)>,
+    /// The repositories there were; none where they could not be told, and
+    /// then none is removed.
+    repos: Option<Vec<(u64, u64)>>,
     walk: Walk,
     /// The worktree of a turn held to a chat's limits, whose git directories
     /// are left with nothing git would follow (`ManagedWorktree::settle`).
@@ -595,7 +597,13 @@ impl Unfenced {
         // `shallow` that comes to the common git directory while the call
         // runs is the person's git's, and the branches it holds go with it.
         let missing = plan.read_only.iter().filter(|p| !(plan.kernel && shut(&plan.git, p)) && std::fs::symlink_metadata(p).is_err()).cloned().collect();
-        let repos = plan.repos.iter().filter_map(|r| identity(r)).collect();
+        let known = |repos: &[PathBuf]| repos.iter().filter_map(|r| identity(r)).collect();
+        // A search that gave up names none: made again, to the end, or each
+        // one there is would be taken for the call's.
+        let repos = match &plan.refused {
+            None => Some(known(&plan.repos)),
+            Some(_) => plan.inputs.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&plan.writable, plan.home.as_deref(), None, true).ok().map(|f| known(&f.repos)),
+        };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         // A second early: a file system's change times may be coarser than
         // the clock read here.
@@ -611,7 +619,9 @@ impl Unfenced {
         self
     }
 
-    /// Removes what appeared and says so; empty when nothing did.
+    /// Removes what appeared and says so; empty when nothing did. However
+    /// many files there are now: a call that made more than a search looks
+    /// at would keep the repository it hid among them.
     pub fn appeared(&mut self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for (d, deep) in std::mem::take(&mut self.swept) {
@@ -621,8 +631,11 @@ impl Unfenced {
             w.settle(&mut out);
         }
         let mut gone = std::mem::take(&mut self.missing);
-        if let Ok(now) = self.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&std::mem::take(&mut self.writable), self.home.as_deref(), Some(self.since)) {
-            gone.extend(now.repos.into_iter().filter(|r| identity(r).is_none_or(|id| !self.repos.contains(&id))));
+        let writable = std::mem::take(&mut self.writable);
+        if let Some(known) = &self.repos
+            && let Ok(now) = self.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, self.home.as_deref(), Some(self.since), true)
+        {
+            gone.extend(now.repos.into_iter().filter(|r| identity(r).is_none_or(|id| !known.contains(&id))));
         }
         for p in gone {
             let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
@@ -652,8 +665,10 @@ impl Drop for Unfenced {
     }
 }
 
-/// Entries a workspace search looks at before it gives up — and refuses
-/// the sandbox, since a repository it did not reach is one it cannot fence.
+/// Entries the workspace search before a call looks at before it gives up —
+/// and refuses the sandbox, since a repository it did not reach is one it
+/// cannot fence. What a call left is searched for to the end
+/// (`Unfenced::appeared`).
 const WALK_BUDGET: usize = 400_000;
 
 /// What the workspace search found: every `.git` (a directory, or a file
@@ -684,6 +699,9 @@ pub type Walk = std::sync::Arc<std::sync::Mutex<WalkCache>>;
 pub struct WalkCache {
     dirs: std::collections::HashMap<PathBuf, Seen>,
     gits: std::collections::HashMap<PathBuf, (Stamp, Option<PathBuf>, Option<PathBuf>)>,
+    /// A test's, for `WALK_BUDGET`.
+    #[cfg(test)]
+    budget: Option<usize>,
 }
 
 /// A directory or file as `stat` sees it, not following a symlink: its
@@ -724,7 +742,11 @@ impl WalkCache {
     /// case-folded, with Windows' trailing dots and spaces dropped).
     /// `since`, after a call: a directory of the user's own that the call
     /// changed and left unreadable or unsearchable is opened again first.
-    fn repositories(&mut self, roots: &[PathBuf], home: Option<&Path>, since: Option<(i64, i64)>) -> Result<Fences, String> {
+    /// Gives up past `WALK_BUDGET` unless the search is to be `whole`.
+    fn repositories(&mut self, roots: &[PathBuf], home: Option<&Path>, since: Option<(i64, i64)>, whole: bool) -> Result<Fences, String> {
+        let budget = WALK_BUDGET;
+        #[cfg(test)]
+        let budget = self.budget.unwrap_or(budget);
         let is_git = |n: &std::ffi::OsStr| n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git");
         let within = |p: &Path| roots.iter().any(|r| p.starts_with(r));
         let mut f = Fences::default();
@@ -762,9 +784,9 @@ impl WalkCache {
                 }
                 let s = &self.dirs[&dir];
                 seen += s.entries;
-                if seen > WALK_BUDGET {
+                if !whole && seen > budget {
                     return Err(format!(
-                        "the workspace holds more than {seen} files and directories, over the {WALK_BUDGET} the sandbox searches for repositories to fence, so it cannot fence them all. Run gruntas in a smaller directory, or pass --sandbox off to run without the sandbox"
+                        "the workspace holds more than {seen} files and directories, over the {budget} the sandbox searches for repositories to fence, so it cannot fence them all. Run gruntas in a smaller directory, or pass --sandbox off to run without the sandbox"
                     ));
                 }
                 stack.extend(s.subdirs.iter().cloned());
@@ -847,16 +869,11 @@ fn grant(dir: &Path, bits: u32) -> Option<std::fs::Metadata> {
 /// its owner's read, write and search bits, so the tree can be removed.
 pub(crate) fn open_tree(dir: &Path) {
     let mut stack = vec![dir.to_path_buf()];
-    let mut seen = 0usize;
     while let Some(d) = stack.pop() {
         if grant(&d, 0o700).is_none() {
             continue;
         }
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            seen += 1;
-            if seen > WALK_BUDGET {
-                return;
-            }
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(e.path());
             }
@@ -1158,7 +1175,6 @@ fn own_dir(base: &Path, rel: &str) -> Option<PathBuf> {
 /// relative to its parent's handle without following a link, and every
 /// entry judged and removed relative to its own: a command that swaps a
 /// directory for a link to the home while this runs cannot lead it there.
-/// Bounded, as the workspace search is.
 fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
     sweep_but(dir, deep, &|_| false, out);
 }
@@ -1185,13 +1201,8 @@ fn sweep_but(dir: &Path, deep: bool, goes: &dyn Fn(&[u8]) -> bool, out: &mut Vec
     };
     let Some(root) = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok().and_then(|c| open(libc::AT_FDCWD, &c)) else { return };
     let mut stack = vec![(root, dir.to_path_buf())];
-    let mut seen = 0usize;
     while let Some((fd, path)) = stack.pop() {
         for name in entries(&fd) {
-            seen += 1;
-            if seen > WALK_BUDGET {
-                return;
-            }
             let at = path.join(std::ffi::OsString::from_vec(name.to_bytes().to_vec()));
             // SAFETY: fstatat(2) into a zeroed stat, relative to the open
             // directory, not following a link.
@@ -1593,6 +1604,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// OC01: a call that makes more files than the search before one looks at
+    /// still leaves no repository of its own, whose config git outside the
+    /// sandbox would read; and the person's stay, after a search before the
+    /// call that gave up too.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_a_repository_hidden_among_too_many_files_is_removed() {
+        let base = dir("sandbox-many-files").canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("theirs/.git")).unwrap();
+        let plan = Plan::new(Sandbox { profile: Profile::Workspace, by: By::Bubblewrap }, &base, &[], &[], &[], &[], None);
+        plan.inputs.walk.lock().unwrap().budget = Some(20);
+        let hide = |at: &str| {
+            for n in 0..30 {
+                std::fs::write(base.join(format!("{at}-{n}")), "").unwrap();
+            }
+            std::fs::create_dir_all(base.join(at).join(".git")).unwrap();
+        };
+        let mut call = Unfenced::before(&plan);
+        hide("one");
+        assert_eq!(call.appeared(), [base.join("one/.git")]);
+        let plan = plan.current();
+        assert!(plan.refused.is_some(), "the next begins with too many");
+        let mut call = Unfenced::before(&plan);
+        hide("two");
+        assert_eq!(call.appeared(), [base.join("two/.git")]);
+        assert!(base.join("theirs/.git").is_dir());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The workspace search's cost, first and cached, over trees of 60k
     /// and 400k entries (100 files a directory): run by hand with
     /// `--ignored --nocapture`, for the numbers the PR quotes.
@@ -1613,10 +1653,10 @@ mod tests {
             let base = base.canonicalize().unwrap();
             let mut cache = WalkCache::default();
             let t = std::time::Instant::now();
-            cache.repositories(std::slice::from_ref(&base), None, None).unwrap();
+            cache.repositories(std::slice::from_ref(&base), None, None, false).unwrap();
             let first = t.elapsed();
             let t = std::time::Instant::now();
-            cache.repositories(std::slice::from_ref(&base), None, None).unwrap();
+            cache.repositories(std::slice::from_ref(&base), None, None, false).unwrap();
             let cached = t.elapsed();
             eprintln!("walk {total} entries ({} directories): first {first:?}, cached {cached:?}", cache.dirs.len());
         }
