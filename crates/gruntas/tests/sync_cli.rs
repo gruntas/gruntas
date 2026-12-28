@@ -2983,6 +2983,12 @@ fn oc08_the_day_every_agent_was_killed() {
     drop(serve);
     let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let (room_a, room_b) = (serves(&mut a), serves(&mut b));
+    // Agent slots to spare whatever the runner's cores: on four, two tasks at
+    // work on B leave A roomier, and the backlog's one is rightly placed there
+    // instead of on B, where this looks for it.
+    for m in [&a, &b] {
+        std::fs::write(m.home.join(".gruntas/config.json"), serde_json::json!({"permissions": {"defaultMode": "acceptEdits"}, "sync": {"commands": true}, "subagents": {"maxHost": 64}}).to_string()).unwrap();
+    }
     let up = |m: &Machine| Running::spawn(m.command(&["host", "serve"]));
     let mut servers = [up(&a), up(&b)];
     let _ = machines_row(&b, "a", |m| m["online"] == true && m["accepting"] == true && m["runsCommands"] == true && m["repositories"].as_array().is_some_and(|r| !r.is_empty()));
