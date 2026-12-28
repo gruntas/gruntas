@@ -97,11 +97,11 @@ pub(super) fn run(ctx: &mut Ctx, prompt: &str, budget: Option<BudgetLimits>, mod
     let commands = !ctx.f.given.contains("permission-mode") || mode.is_some_and(PermissionMode::asks_nothing);
     // Run by an agent, it carries that session's changes alone (OC07).
     let person = !super::origin::of(ctx).is_agent();
-    let (own, asked_by) = super::delegate::own_changes(&cwd, person).map_err(|e| fail("mixed_changes", e))?;
+    let (own, state, asked_by) = super::delegate::own_changes(&cwd, person).map_err(|e| fail("mixed_changes", e))?;
     if let Some(left) = own.note() {
         ctx.warn(&left);
     }
-    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, session_mode: None, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None, commands, only: own.only, asked_by };
+    let spec = TaskSpec { description, prompt: prompt.to_string(), cwd, host: Some(pin), model, budget: budget.unwrap_or_default(), permission_mode: mode, session_mode: None, store: None, sending_session: None, strict: ctx.f.strict, needs: Vec::new(), job: None, exec: None, commands, state, asked_by };
     let h = placer.start(spec, Here::Worktree);
     // Waiting for room (FL09): said once for each reason, until it is
     // placed or runs here anyway.

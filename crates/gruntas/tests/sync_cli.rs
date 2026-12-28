@@ -2468,6 +2468,77 @@ fn oc07_a_delegated_task_carries_only_its_sessions_changes() {
     assert_eq!(std::fs::read_to_string(b.repo.join("theirs.rs")).unwrap(), "changed\n", "left as it was");
 }
 
+/// OC07: a task that waits for room starts from the checkout as it was when
+/// it was asked for, here and on another machine: what another session
+/// changes there meanwhile, in the asker's own file too, or commits, is not
+/// in it.
+#[test]
+fn oc07_a_task_that_waits_carries_nothing_changed_meanwhile() {
+    let w = World::new("oc07-waits");
+    let (a, b, _serve) = allocating(&w);
+    let git = |args: &[&str]| assert!(Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(&b.repo).stdout(Stdio::null()).status().unwrap().success(), "git {args:?}");
+    let book = |m: &Machine| gruntas_harness::sizes::Running::book(&m.home.join(".gruntas"), 1 << 50);
+    let mut mcp = Mcp::start(&b);
+    let asked = |mcp: &mut Mcp, n: usize, task: serde_json::Value, room: gruntas_harness::sizes::Running| {
+        let mine = format!("mine{n}.rs");
+        std::fs::write(b.repo.join(&mine), "mine\n").unwrap();
+        let (said, err, started) = mcp.call("gruntas_delegate", task);
+        assert!(!err && started["left_out"].as_array().is_none_or(Vec::is_empty), "{said}");
+        let id = started["task_id"].clone();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id, "wait_seconds": 0}));
+            assert!(!err && now["status"] != "done", "{said}");
+            if said.contains("has no room for it now") || now["status"] == "waiting" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "it never waited: {said}");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        std::fs::write(b.repo.join(&mine), "theirs\n").unwrap();
+        std::fs::write(b.repo.join(format!("committed{n}.rs")), "theirs\n").unwrap();
+        git(&["add", "--all"]);
+        git(&["commit", "-q", "-m", "theirs"]);
+        std::fs::write(b.repo.join(format!("theirs{n}.rs")), "theirs\n").unwrap();
+        drop(room);
+        id
+    };
+    let carried = |at: &std::path::Path, n: usize, said: &str| {
+        let read = |f: &str| std::fs::read_to_string(at.join(format!("{f}{n}.rs"))).ok();
+        assert_eq!((read("mine").as_deref(), read("committed"), read("theirs")), (Some("mine\n"), None, None), "{said}");
+    };
+    // On A, which B knows to have no room before it packs the task for it.
+    let full = book(&a);
+    let _ = machines_row(&b, "a", |m| m["bookableMemory"] == 0);
+    let id = asked(&mut mcp, 1, serde_json::json!({"task": SLOW_TASK, "host": "a"}), full);
+    let session = tasks_running(&a, 1).remove(0).session.unwrap();
+    let log = std::fs::read_to_string(a.home.join(".gruntas/sessions").join(session).join("events.jsonl")).unwrap();
+    let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    carried(std::path::Path::new(first["cwd"].as_str().unwrap()), 1, &log);
+    let (said, err, _) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+    assert!(!err && b.repo.join("survived.txt").exists(), "{said}");
+
+    // Here, its session gone once it runs, so that its worktree is kept.
+    std::fs::remove_file(b.repo.join("survived.txt")).unwrap();
+    let id = asked(&mut mcp, 2, serde_json::json!({"task": SLOW_TASK, "host": "b", "commands": false}), book(&b));
+    let _ = tasks_running(&b, 1);
+    mcp.child.kill().unwrap();
+    let _ = mcp.child.wait();
+    let mut mcp = Mcp::start(&b);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let said = loop {
+        let (said, err, now) = mcp.call("gruntas_collect", serde_json::json!({"task_id": id}));
+        assert!(!err && Instant::now() < deadline, "{said}");
+        if now["status"] == "done" {
+            break said;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let at = std::path::PathBuf::from(said.split("in the worktree ").nth(1).and_then(|s| s.split(". gruntas worktrees").next()).unwrap_or_else(|| panic!("{said}")));
+    carried(&at, 2, &said);
+    assert!(at.join("survived.txt").exists());
+}
+
 /// A17: with no flag, the mode of where the task comes from goes with it:
 /// `-p --on` sends this machine's `defaultMode`, and gruntas_delegate the
 /// mode of the session that delegates. OC07: where they come from lets

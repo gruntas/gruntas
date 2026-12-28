@@ -323,9 +323,10 @@ pub struct TaskSpec {
     /// command alone (`exec`) is not one: the person's own machines run it
     /// as they always did.
     pub commands: bool,
-    /// The uncommitted changes the job carries (`crate::own`, OC07): the
-    /// asking session's own, from the repository's top; none, all of them.
-    pub only: Option<Vec<String>>,
+    /// The checkout as it was when the task was asked for, with the asking
+    /// session's own changes alone (`crate::own`, OC07): the task starts from
+    /// it, however long it waits. None: from the checkout as it then is.
+    pub state: Option<crate::worktree::frozen::Frozen>,
     /// The session here that asked for it, by the id it is registered
     /// under: told when the task is lost (OC07).
     pub asked_by: Option<String>,
@@ -1856,9 +1857,9 @@ pub trait Fleet: Send + Sync {
     fn close_store(&self, store: &JobStore);
     /// The job packed from `cwd` (`handoff::pack_own_job`), with the print
     /// of what this machine trusts there (FL21); `direct`: its history can
-    /// go over a direct path (FL22); `only`: the uncommitted changes it
-    /// carries (OC07).
-    fn pack_job(&self, cwd: &std::path::Path, session: &str, prompt: &str, direct: bool, only: Option<&[String]>) -> Result<super::handoff::Bundle, String>;
+    /// go over a direct path (FL22); `state`: the checkout as it is packed
+    /// (OC07).
+    fn pack_job(&self, cwd: &std::path::Path, session: &str, prompt: &str, direct: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<super::handoff::Bundle, String>;
     /// Listens on this machine's direct addresses for a target that reads
     /// the history of `cwd`'s repository (FL22); none without a direct path.
     fn serve_history(&self, _cwd: &std::path::Path) -> Option<super::history::Serving> {
@@ -2482,7 +2483,7 @@ impl Placer {
                     // under this store's session: the same state (FL11).
                     let bundle = match packed.take() {
                         Some(b) => super::handoff::Bundle { session: store.session.clone(), ..b },
-                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt, serving.is_some(), spec.only.as_deref()).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
+                        None => f.pack_job(&spec.cwd, &store.session, &spec.prompt, serving.is_some(), spec.state.as_ref()).map_err(|e| if e == super::handoff::JOB_TOO_BIG { Failure::TooBig } else { failed(e) })?,
                     };
                     serving.iter().for_each(|h| h.set_base(&bundle.base));
                     let put = f.put_job(&store, &bundle).map_err(failed)?;
@@ -3754,7 +3755,7 @@ mod tests {
         /// The child's process renews its session's lease (OC07).
         renews: std::sync::atomic::AtomicBool,
         /// Each job packed (OC07): its prompt and the changes it carries.
-        packed: Mutex<Vec<(String, Option<Vec<String>>)>>,
+        packed: Mutex<Vec<(String, Option<crate::worktree::frozen::Frozen>)>>,
     }
 
     impl Fake {
@@ -3799,8 +3800,8 @@ mod tests {
         fn close_store(&self, _: &JobStore) {
             self.0.closed.fetch_add(1, Ordering::SeqCst);
         }
-        fn pack_job(&self, _: &std::path::Path, session: &str, prompt: &str, _: bool, only: Option<&[String]>) -> Result<super::super::handoff::Bundle, String> {
-            self.0.packed.lock().unwrap().push((prompt.into(), only.map(<[String]>::to_vec)));
+        fn pack_job(&self, _: &std::path::Path, session: &str, prompt: &str, _: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<super::super::handoff::Bundle, String> {
+            self.0.packed.lock().unwrap().push((prompt.into(), state.cloned()));
             if self.0.too_big {
                 return Err(super::super::handoff::JOB_TOO_BIG.into());
             }
@@ -4004,7 +4005,7 @@ mod tests {
     }
 
     fn spec() -> TaskSpec {
-        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None, commands: false, only: None, asked_by: None }
+        TaskSpec { description: "fix it".into(), prompt: "fix the test".into(), cwd: "/work/app".into(), host: None, model: ModelChoice::default(), budget: BudgetLimits::default(), permission_mode: None, session_mode: None, store: None, sending_session: None, strict: false, needs: Vec::new(), job: None, exec: None, commands: false, state: None, asked_by: None }
     }
 
     /// A fleet of `here` busy (all build slots in use) and the machines
@@ -4857,12 +4858,12 @@ mod tests {
         events[2] = event(LogBody::TaskResult { turn_id: "t".into(), transport: None, key: None, against: "snap".into(), denied: vec!["bash: cargo test".into()], error: None });
         *f.events.lock().unwrap() = events;
         let p = placer(&f);
-        let only = Some(vec!["src/a.rs".to_string()]);
-        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), only: only.clone(), ..spec() }, Here::Caller);
+        let state = Some(crate::worktree::frozen::Frozen { head: "abc".into(), tree: Some("def".into()), untracked: Vec::new() });
+        let h = p.start(TaskSpec { host: Some(HostPin::Machine("b".into())), state: state.clone(), ..spec() }, Here::Caller);
         let Ok(Progress::Done(o)) = p.wait(&h, Duration::from_secs(5)) else { panic!("it ran") };
         assert!(o.unfinished.is_some_and(|w| w.contains("bash: cargo test")));
         let packed = f.packed.lock().unwrap().clone();
-        assert_eq!(packed, [(format!("fix the test\n\n{RULES}"), only)]);
+        assert_eq!(packed, [(format!("fix the test\n\n{RULES}"), state)]);
         assert_eq!(ruled(&packed[0].0), packed[0].0, "once");
     }
 

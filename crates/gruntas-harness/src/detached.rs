@@ -157,9 +157,8 @@ pub struct Local {
     pub mode: Option<PermissionMode>,
     pub budget: BudgetLimits,
     pub cwd: PathBuf,
-    /// The uncommitted changes that are its asker's own (`crate::own`);
-    /// none: all of them.
-    pub only: Option<Vec<String>>,
+    /// The checkout as it starts from it (`TaskSpec::state`).
+    pub state: Option<crate::worktree::frozen::Frozen>,
 }
 
 fn now_ms() -> i64 {

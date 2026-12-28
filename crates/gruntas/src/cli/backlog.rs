@@ -314,8 +314,8 @@ pub(crate) struct Queued {
     pub commands: bool,
     /// The mode of the session that queues it.
     pub mode: Option<gruntas_harness::protocol::PermissionMode>,
-    /// The uncommitted changes it carries (`gruntas_harness::own`).
-    pub only: Option<Vec<String>>,
+    /// The checkout as it starts from it (`TaskSpec::state`).
+    pub state: Option<gruntas_harness::worktree::frozen::Frozen>,
     /// The session here that queues it.
     pub asked_by: Option<String>,
 }
@@ -325,7 +325,7 @@ pub(crate) struct Queued {
 pub(crate) fn queue(ctx: &mut Ctx, q: Queued) -> Result<String, Error> {
     let (origin, clone_url) = gruntas_client::project::remote_url(&q.cwd).ok_or_else(|| fail("no_origin", "this repository has no origin remote another machine could clone, so its task cannot wait in the backlog"))?;
     let task = gruntas_store::new_id();
-    let mut bundle = handoff::pack_own_job(&q.cwd, &task, &q.prompt, false, q.only.as_deref()).map_err(|e| fail("job_unpacked", e))?;
+    let mut bundle = handoff::pack_own_job(&q.cwd, &task, &q.prompt, false, q.state.as_ref()).map_err(|e| fail("job_unpacked", e))?;
     // What this machine trusts there travels with it (FL21).
     bundle.trust = gruntas_api::home::get().ok().and_then(|h| gruntas_harness::sync::fleet::trust_store(&h).print_of(&gruntas_harness::trust::root(&q.cwd)));
     let job = bundle.encode();
@@ -472,7 +472,7 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
         }
         None => (gruntas_client::host_command::ModelChoice { instance: None, model: t.model.clone() }, None),
     };
-    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, session_mode: t.mode, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle), exec: None, commands: t.commands, only: None, asked_by: None };
+    let spec = TaskSpec { description: t.description.clone(), prompt: t.prompt.clone(), cwd: landing.cwd.clone(), host, model, budget: Default::default(), permission_mode: None, session_mode: t.mode, store: None, sending_session: None, strict: false, needs: t.needs.clone(), job: Some(bundle), exec: None, commands: t.commands, state: None, asked_by: None };
     let h = placer.start(spec, Here::Worktree);
     let mut stopping = false;
     let outcome = loop {

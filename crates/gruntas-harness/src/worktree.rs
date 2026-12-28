@@ -68,6 +68,7 @@
 
 pub mod apply;
 pub mod disk;
+pub mod frozen;
 pub mod include;
 pub mod manage;
 pub mod seed;
@@ -329,11 +330,10 @@ pub fn open(cwd: &Path, root: &Path, owner: &str, r: &Readying<'_>) -> Result<(I
     ready(w, held, made, false, r)
 }
 
-/// `open`, its state holding of the uncommitted changes only those to the
-/// files `only` names, from the repository's top (OC07, `crate::own`): a
-/// delegated task's, made from a checkout other sessions work in too.
-pub fn open_own(cwd: &Path, root: &Path, owner: &str, only: &[String], r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
-    let (w, held, made) = create_as(cwd, root, owner, Some(r.config), None, Some(only))?;
+/// `open` at `state`, the checkout's as it was taken before (OC07), rather
+/// than as it is now: a delegated task's, which may have waited since.
+pub fn open_frozen(cwd: &Path, root: &Path, owner: &str, state: &frozen::Frozen, r: &Readying<'_>) -> Result<(InUse, Vec<String>), Error> {
+    let (w, held, made) = create_as(cwd, root, owner, Some(r.config), None, Some(state))?;
     ready(w, held, made, false, r)
 }
 
@@ -682,14 +682,14 @@ pub fn create_fastest(cwd: &Path, root: &Path, owner: &str, config: &WorktreesCo
 }
 
 /// `create_fastest`, or with no `config` `create_held`; at `commit`, as a
-/// checkout, when one is given; with `only` those files' uncommitted
-/// changes (`working_state`).
-fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConfig>, commit: Option<&str>, only: Option<&[String]>) -> Result<(Worktree, manage::Held, Made), Error> {
+/// checkout, when one is given; at `state` when that is, whatever the
+/// checkout holds now.
+fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConfig>, commit: Option<&str>, state: Option<&frozen::Frozen>) -> Result<(Worktree, manage::Held, Made), Error> {
     let common = match read(query(cwd)?.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]), "rev-parse") {
         Ok(c) if !c.is_empty() => PathBuf::from(c).canonicalize().map_err(|e| Error::Failed(format!("the repository's git directory: {e}")))?,
         _ => return Err(Error::NotARepository),
     };
-    let head = match commit {
+    let head = match commit.or(state.map(|s| s.head.as_str())) {
         Some(c) => read(query(cwd)?.args(["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{c}^{{commit}}")]), "rev-parse")
             .ok()
             .filter(|b| !b.is_empty())
@@ -708,7 +708,11 @@ fn create_as(cwd: &Path, root: &Path, owner: &str, config: Option<&WorktreesConf
     manage::note_common(&dir, &common);
     // Hashing the files is the slow part: done before the lock, so
     // creations at once in one repository do not queue behind it.
-    let tree = if commit.is_some() { None } else { working_state(cwd, &head, &dir, only)? };
+    let tree = match state {
+        _ if commit.is_some() => None,
+        Some(s) => s.tree.clone(),
+        None => working_state(cwd, &head, &dir)?,
+    };
     let repo_lock = lock(&common)?;
     let (hex, path) = std::iter::repeat_with(random_hex).map(|h| (h.clone(), dir.join(h))).take(16).find(|(_, p)| !p.exists()).ok_or_else(|| Error::Failed(format!("no free name for a worktree in {}", dir.display())))?;
     let base = match tree {
@@ -783,11 +787,7 @@ fn register(wt: &Worktree, owner: &str, held: Option<manage::Held>) -> Result<ma
 /// yet starts from `head`'s tree. A new repository nested in the checkout
 /// (`vendor/foo/` with its own `.git`) is not carried: `add --all` would
 /// record it as a commit the worktree cannot check out, an empty directory.
-///
-/// With `only`, the state is `head`'s with the changes to those files
-/// alone: it starts from `head`'s tree, as the repository's index may hold
-/// what another session staged.
-fn working_state(cwd: &Path, head: &str, scratch: &Path, only: Option<&[String]>) -> Result<Option<String>, Error> {
+fn working_state(cwd: &Path, head: &str, scratch: &Path) -> Result<Option<String>, Error> {
     let top = match read(query(cwd)?.args(["rev-parse", "--show-toplevel"]), "rev-parse") {
         Ok(t) if !t.is_empty() => PathBuf::from(t),
         _ => return Ok(None),
@@ -803,16 +803,6 @@ fn working_state(cwd: &Path, head: &str, scratch: &Path, only: Option<&[String]>
         c.env("GIT_INDEX_FILE", &index.0).args(["-c", "core.splitIndex=false"]);
         c
     });
-    if let Some(only) = only {
-        read(staged()?.args(["read-tree", head]), "read-tree")?;
-        // In parts, each within what a command line takes.
-        for part in only.chunks(500) {
-            read(staged()?.args(["add", "--all", "--"]).args(part.iter().map(|p| format!(":(top,literal){p}"))), "add")?;
-        }
-        let tree = read(staged()?.arg("write-tree"), "write-tree")?;
-        let head_tree = read(query(&top)?.args(["rev-parse", &format!("{head}^{{tree}}")]), "rev-parse")?;
-        return Ok((tree != head_tree).then_some(tree));
-    }
     let own = PathBuf::from(read(query(&top)?.args(["rev-parse", "--path-format=absolute", "--git-path", "index"]), "rev-parse")?);
     match copy_index(&own, &index.0) {
         Ok(()) => {}
@@ -1438,8 +1428,9 @@ mod tests {
     }
 
     /// OC07: a delegated task's worktree here holds the changes named as its
-    /// asker's own, new and deleted files too, and nothing another session
-    /// changed or staged; the checkout itself is not touched.
+    /// asker's own, new and deleted files too, as they were when it was asked
+    /// for, and nothing another session changed or staged, or changed or
+    /// committed since; the checkout itself is not touched.
     #[test]
     fn oc07_a_tasks_worktree_holds_only_its_askers_changes() {
         if !has_git() {
@@ -1457,12 +1448,26 @@ mod tests {
         std::fs::write(main.join("their-new.txt"), "x\n").unwrap();
         let before = git_ok(&main, &["status", "--porcelain"]);
         let only = ["b.txt".to_string(), "[odd] name*.txt".into()];
-        let (wt, _held, _) = create_as(&main, &root, "s", None, None, Some(&only)).unwrap();
-        let read = |f: &str| std::fs::read_to_string(wt.path.join(f)).ok();
-        assert_eq!((read("a.txt").as_deref(), read("b.txt"), read("[odd] name*.txt").as_deref(), read("their-new.txt")), (Some("a\n"), None, Some("mine\n"), None));
+        let kept = |only: &[String]| {
+            let mut state = frozen::freeze(&main).unwrap().unwrap();
+            state.keep(&main, only).unwrap();
+            state
+        };
+        let (own, none) = (kept(&only), kept(&[]));
         assert_eq!(git_ok(&main, &["status", "--porcelain"]), before);
-        let (clean, _held, _) = create_as(&main, &root, "s", None, None, Some(&[])).unwrap();
-        assert_eq!(clean.base, git_ok(&main, &["rev-parse", "HEAD"]), "with none of its own, HEAD");
+        let head = git_ok(&main, &["rev-parse", "HEAD"]);
+        // It waits, and the other session goes on, in the asker's own file
+        // too, and commits.
+        std::fs::write(main.join("[odd] name*.txt"), "theirs\n").unwrap();
+        std::fs::write(main.join("later.txt"), "theirs\n").unwrap();
+        git_ok(&main, &["add", "--all"]);
+        git_ok(&main, &["commit", "-q", "-m", "theirs"]);
+        std::fs::write(main.join("a.txt"), "theirs again\n").unwrap();
+        let (wt, _held, _) = create_as(&main, &root, "s", None, None, Some(&own)).unwrap();
+        let read = |f: &str| std::fs::read_to_string(wt.path.join(f)).ok();
+        assert_eq!((read("a.txt").as_deref(), read("b.txt"), read("[odd] name*.txt").as_deref(), read("their-new.txt"), read("later.txt")), (Some("a\n"), None, Some("mine\n"), None, None));
+        let (clean, _held, _) = create_as(&main, &root, "s", None, None, Some(&none)).unwrap();
+        assert_eq!(clean.base, head, "with none of its own, HEAD as it was");
         let _ = std::fs::remove_dir_all(&base);
     }
 

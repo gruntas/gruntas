@@ -342,8 +342,8 @@ impl Fleet for Registry {
         let _ = self.announcer.api.release_lease(&store.session, &store.lease_token);
     }
 
-    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool, only: Option<&[String]>) -> Result<Bundle, String> {
-        let mut b = handoff::pack_own_job(cwd, session, prompt, direct, only)?;
+    fn pack_job(&self, cwd: &Path, session: &str, prompt: &str, direct: bool, state: Option<&crate::worktree::frozen::Frozen>) -> Result<Bundle, String> {
+        let mut b = handoff::pack_own_job(cwd, session, prompt, direct, state)?;
         // What this machine trusts there travels with the task (FL21).
         b.trust = self.home.as_ref().and_then(|h| trust_store(h).print_of(&crate::trust::root(cwd)));
         Ok(b)
@@ -508,7 +508,7 @@ impl Fleet for Registry {
     fn run_exec_local(&self, spec: &TaskSpec) -> Result<super::exec::Local, String> {
         let root = self.worktrees.as_deref().ok_or("gruntas found no home directory to make worktrees under: set HOME or XDG_DATA_HOME")?;
         let artifacts = spec.exec.as_ref().map(|e| e.artifacts.clone()).unwrap_or_default();
-        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref(), spec.only.as_deref())
+        super::exec::local(&spec.cwd, &spec.prompt, &artifacts, root, Some(&self.commands), self.home.as_deref(), spec.state.as_ref())
     }
 }
 

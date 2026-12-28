@@ -12,6 +12,7 @@ use gruntas_harness::own::{Asker, Own};
 use gruntas_harness::protocol::{ModelRef, PermissionMode, RunResult, TurnStatus};
 use gruntas_harness::sync::fleet::{Resolver, RunLocal};
 use gruntas_harness::sync::placement::{LocalRun, NotRun, Placer, PlacerSource};
+use gruntas_harness::worktree::frozen::{self, Frozen};
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 
@@ -157,7 +158,7 @@ fn named(registry: &Registry, name: &str) -> Result<ModelRef, String> {
 pub fn run_local() -> RunLocal {
     Box::new(|spec, model, w| {
         let mode = mode(CLONE.get().unwrap_or(&spec.cwd), &spec.cwd, spec.permission_mode.or(spec.session_mode), spec.commands)?;
-        let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: Some(mode), budget: spec.budget, cwd: spec.cwd.clone(), only: spec.only.clone() };
+        let l = Local { prompt: spec.prompt.clone(), model: model.clone(), mode: Some(mode), budget: spec.budget, cwd: spec.cwd.clone(), state: spec.state.clone() };
         if OWN_PROCESS.load(std::sync::atomic::Ordering::SeqCst) {
             let _room = admitted(&l.cwd, w.waiting);
             return Ok(landed(turn(&l)?)?);
@@ -311,8 +312,8 @@ pub(super) struct Kept {
 /// for the memory the task needs, runs its turn, and keeps what it came to.
 pub(super) fn run_task(_: &mut Ctx, dir: &std::path::Path, l: Local) -> Result<(), Error> {
     OWN_PROCESS.store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Some(only) = &l.only {
-        let _ = super::own_worktree::ONLY.set(only.clone());
+    if let Some(state) = &l.state {
+        let _ = super::own_worktree::STATE.set(state.clone());
     }
     let kept = std::env::set_current_dir(&l.cwd).map_err(|e| format!("{} could not be entered: {e}", l.cwd.display())).and_then(|()| {
         let _room = admitted(&l.cwd, &|why| {
@@ -500,11 +501,14 @@ pub(crate) fn asker(env: &dyn Fn(&str) -> String, person: bool) -> (Asker, Vec<S
     (asker, ids)
 }
 
-/// The uncommitted changes in `cwd`'s checkout a task asked for by this
-/// process carries (OC07), and the session it is asked by, as registered
-/// here.
-pub(crate) fn own_changes(cwd: &std::path::Path, person: bool) -> Result<(Own, Option<String>), String> {
+/// What a task asked for by this process starts from (OC07), however long
+/// it then waits: `cwd`'s checkout as it is now, with the asker's own
+/// changes alone, and what that leaves out. And the session it is asked by,
+/// as registered here.
+pub(crate) fn own_changes(cwd: &std::path::Path, person: bool) -> Result<(Own, Option<Frozen>, Option<String>), String> {
     use gruntas_harness::own;
+    // Before its changes are told apart: one made since is in no task.
+    let mut state = frozen::freeze(cwd).map_err(|e| format!("the checkout's state could not be read: {e}"))?;
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let (asker, me) = asker(&env, person);
     let id = match &asker {
@@ -512,7 +516,7 @@ pub(crate) fn own_changes(cwd: &std::path::Path, person: bool) -> Result<(Own, O
         _ => None,
     };
     if asker == Asker::Person {
-        return Ok((Own::default(), None));
+        return Ok((Own::default(), state, None));
     }
     let since = match &asker {
         Asker::Session(s) => own::edits(s).and_then(|e| e.started_ms),
@@ -520,5 +524,15 @@ pub(crate) fn own_changes(cwd: &std::path::Path, person: bool) -> Result<(Own, O
     };
     let daemon = gruntas_harness::daemon::dir(&env).ok();
     let others = own::others(daemon.as_deref(), gruntas_harness::log::sessions_dir(&env).ok().as_deref(), cwd, &me, since);
-    own::state(cwd, &asker, &others).map(|o| (o, id))
+    let own = own::state(cwd, &asker, &others)?;
+    if let Some(state) = &mut state {
+        // What was committed in between was not told apart.
+        if !state.at_head(cwd) {
+            return Err("something was committed in this checkout while the task's snapshot was made: send the task again".into());
+        }
+        if let Some(only) = &own.only {
+            state.keep(cwd, only).map_err(|e| format!("the task's snapshot was not made: {e}"))?;
+        }
+    }
+    Ok((own, state, id))
 }
