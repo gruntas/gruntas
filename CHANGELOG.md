@@ -23,6 +23,20 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.33] - 2026-12-28
+
+### Fixed
+
+- **Following a task on another machine asks the registry far less.** A
+  delegated task's machine was looked up twice every two seconds and its
+  log read again from the start each time; its presence is now read at
+  most every five seconds, and its log from where the last look stopped.
+
+- **A machine whose server restarts no longer rewrites every session it
+  ever hosted.** Its sessions' status records are written again only
+  where something changed while it was down, instead of all of them at
+  once.
+
 ## [2026.12.32] - 2026-12-28
 
 ### Added
