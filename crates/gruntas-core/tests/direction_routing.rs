@@ -1854,3 +1854,206 @@ fn the_sweep_names_route_by_d7() {
         wrong.join("\n")
     );
 }
+
+// ---- Requests at once (OC03) ----
+
+fn telegram() -> Option<Origin> {
+    Some(Origin::Chat {
+        chat: "telegram".into(),
+        message: 1,
+    })
+}
+
+/// `sentence` from the chat, come in now: its place given.
+fn comes_in(r: &Routing, sentence: &str) -> Request {
+    let mut q = with(sentence, Entrance::Chat, |q| q.origin = telegram());
+    q.turn = r.arrived(&q);
+    q
+}
+
+/// The focus is the latest request's, not the last to end: a start is it
+/// from when it is held, keeps it as its harness names it, and takes it back
+/// from nothing said since.
+#[test]
+fn oc03_the_focus_is_the_latest_requests_whichever_ends_first() {
+    let held = Arc::new(FakeHeld::with(board()));
+    let r = Routing::new(held.clone(), projects).with_clock(|| NOW);
+    let hero = comes_in(&r, "make the hero calmer in shop");
+    assert_eq!(r.route(&hero), start("shop", "Make the hero calmer"));
+    let as_held = |n: u32| {
+        let mut h = board()[0].clone();
+        (h.session, h.title) = (id(n), "Make the hero calmer".into());
+        h
+    };
+    held.put(as_held(90));
+    r.accepted(&hero, &id(90));
+    let stop = comes_in(&r, "stop it");
+    assert_eq!(r.route(&stop), cont(90, Act::Stop), "before it began");
+    r.began(&id(90), &id(91));
+    let mut reply = comes_in(&r, "use blue");
+    reply.reply_to = Some(ReplyTo::Session { session: id(90) });
+    assert_eq!(r.route(&reply), cont(90, Act::Message), "not renamed yet");
+    assert_eq!(r.route(&comes_in(&r, "stop it")), cont(90, Act::Stop));
+    held.put(as_held(91));
+    assert_eq!(
+        r.route(&comes_in(&r, "stop it")),
+        cont(91, Act::Stop),
+        "being renamed: one session, not two"
+    );
+    held.remove(&id(90));
+    assert_eq!(r.route(&comes_in(&r, "stop it")), cont(91, Act::Stop));
+    // What was offered or replied to under its first id is still it.
+    let mut reply = comes_in(&r, "use blue");
+    reply.reply_to = Some(ReplyTo::Session { session: id(90) });
+    assert_eq!(r.route(&reply), cont(91, Act::Message));
+    // Another is named, then the start ends: the focus stays the other's.
+    assert_eq!(
+        r.route(&comes_in(&r, "tell the pairing task to rebase")),
+        cont(6, Act::Message)
+    );
+    let mut started = fake::started();
+    if let gruntas_core::direction::Decision::Started(s) = &mut started {
+        s.session = id(91);
+    }
+    r.acted(&hero, &started);
+    assert_eq!(r.route(&comes_in(&r, "stop it")), cont(6, Act::Stop));
+}
+
+/// A start with no record yet: what relies on it waits, and past the wait
+/// asks, never acting on the focus before it. What does not rely on it
+/// waits for nothing.
+#[test]
+fn oc03_what_means_a_start_with_no_record_yet_waits_then_asks() {
+    let hold = std::time::Duration::from_millis(300);
+    let (r, _) = router();
+    let r = r.with_hold(hold);
+    focus(&r, 3, Entrance::Chat, telegram());
+    let at_once = |q: &Request, want: Routed| {
+        let at = std::time::Instant::now();
+        assert_eq!(r.route(q), want, "{}", q.sentence);
+        assert!(at.elapsed() < hold, "{} waited", q.sentence);
+    };
+    let waits = |q: &Request, want: AskKind| {
+        let at = std::time::Instant::now();
+        assert_eq!(asks(&r.route(q)), Some(want), "{}", q.sentence);
+        assert!(at.elapsed() >= hold, "{} did not wait", q.sentence);
+        r.acted(q, &fake::asked());
+    };
+    // Not routed yet, and then with nothing to name it by but its words.
+    let hero = comes_in(&r, "make the hero calmer in shop");
+    waits(&comes_in(&r, "stop it"), AskKind::Session);
+    assert_eq!(r.route(&hero), start("shop", "Make the hero calmer"));
+    waits(&comes_in(&r, "stop it"), AskKind::Session);
+    waits(&comes_in(&r, "stop the hero one"), AskKind::Session);
+    waits(&comes_in(&r, "also add a footer"), AskKind::Project);
+    let named = comes_in(&r, "stop the onboarding one");
+    let work = comes_in(&r, "bump serde in cloud");
+    at_once(&named, cont(7, Act::Stop));
+    at_once(&work, start("cloud", "Bump serde"));
+}
+
+/// New work that ends with no session, whatever it says, is no reason for
+/// "stop it" to fall back to the session before it: it asks, typed before
+/// that is known or after. What names a session is the focus again.
+#[test]
+fn oc03_a_start_that_ends_with_no_session_leaves_stop_it_asking() {
+    let refused = fake::refused(gruntas_core::direction::failure::Failure::NoClone);
+    for ended in [refused, fake::confirm()] {
+        let (r, _) = router();
+        focus(&r, 3, Entrance::Chat, telegram());
+        let hero = comes_in(&r, "make the hero calmer in shop");
+        r.route(&hero);
+        let stop = comes_in(&r, "stop it");
+        std::thread::scope(|s| {
+            let routed = s.spawn(|| r.route(&stop));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            r.acted(&hero, &ended);
+            let routed = routed.join().unwrap();
+            assert_eq!(asks(&routed), Some(AskKind::Session), "before: {ended:?}");
+        });
+        let after = r.route(&comes_in(&r, "stop it"));
+        assert_eq!(asks(&after), Some(AskKind::Session), "after: {ended:?}");
+        let named = comes_in(&r, "tell the pairing task to rebase");
+        assert_eq!(r.route(&named), cont(6, Act::Message));
+        assert_eq!(r.route(&comes_in(&r, "stop it")), cont(6, Act::Stop));
+    }
+}
+
+/// New work the rules themselves ask about (`Where?`) is no start yet, and
+/// "stop it" after it is not about the session before it.
+#[test]
+fn oc03_new_work_asked_about_leaves_stop_it_asking() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, telegram());
+    let hero = comes_in(&r, "make the hero calmer in shop and in web");
+    assert_eq!(asks(&r.route(&hero)), Some(AskKind::Project));
+    let stop = r.route(&comes_in(&r, "stop it"));
+    assert_eq!(asks(&stop), Some(AskKind::Session));
+}
+
+/// After [Not that one], "stop it" is not about the session ruled out: it
+/// asks, as the undone message did.
+#[test]
+fn oc03_a_session_ruled_out_is_not_what_stop_it_means() {
+    let (r, _) = router();
+    focus(&r, 4, Entrance::Chat, telegram());
+    let mut undo = req("tell the checkout one to use cents", Entrance::Chat);
+    undo.origin = telegram();
+    undo.not = Some(Not {
+        session: id(4),
+        undo: Undo::Message {
+            message: fake::MESSAGE.into(),
+        },
+    });
+    undo.turn = r.arrived(&undo);
+    assert_eq!(asks(&r.route(&undo)), Some(AskKind::Session));
+    let stop = r.route(&comes_in(&r, "stop it"));
+    assert_eq!(asks(&stop), Some(AskKind::Session), "{stop:?}");
+}
+
+/// "stop it" is about what came in before it: never the session before a
+/// start that was refused, though another was refused since; and never work
+/// typed after it.
+#[test]
+fn oc03_stop_it_is_about_what_came_in_before_it() {
+    let refused = fake::refused(gruntas_core::direction::failure::Failure::NoClone);
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, telegram());
+    let first = comes_in(&r, "make the hero calmer in shop");
+    r.route(&first);
+    let stop = comes_in(&r, "stop it");
+    let second = comes_in(&r, "make the footer calmer in web");
+    r.route(&second);
+    r.acted(&first, &refused);
+    r.acted(&second, &refused);
+    assert_eq!(asks(&r.route(&stop)), Some(AskKind::Session));
+
+    let (r, _) = router();
+    let hero = comes_in(&r, "make the hero calmer in shop");
+    r.route(&hero);
+    let stop = comes_in(&r, "stop it");
+    let later = comes_in(&r, "tell the pairing task to rebase");
+    std::thread::scope(|s| {
+        let routed = s.spawn(|| r.route(&stop));
+        assert_eq!(r.route(&later), cont(6, Act::Message));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut started = fake::started();
+        if let gruntas_core::direction::Decision::Started(s) = &mut started {
+            s.session = id(90);
+        }
+        r.acted(&hero, &started);
+        assert_eq!(routed.join().unwrap(), cont(90, Act::Stop));
+    });
+}
+
+/// [Stop] on a session's own line stops that session, whatever the focus.
+#[test]
+fn oc03_a_stop_that_replies_to_a_session_stops_it_not_the_focus() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Chat, None);
+    let stop = with("", Entrance::Chat, |q| {
+        q.intent = Some(Intent::Stop);
+        q.reply_to = Some(ReplyTo::Session { session: id(6) });
+    });
+    assert_eq!(r.route(&stop), cont(6, Act::Stop));
+}

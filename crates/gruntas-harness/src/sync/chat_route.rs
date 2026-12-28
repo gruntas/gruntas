@@ -325,6 +325,26 @@ pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Times
     Ok(false)
 }
 
+/// The action's decision on a start the assistant asked for in `sentence`,
+/// for the person's message `message`, that came once its run had stopped
+/// waiting: said as a message of its own. A start gets its route line; what
+/// started nothing says why, or what is still to be answered, and is sent
+/// again by the person, as its run was told.
+pub fn late(dir: &Path, sentence: &str, message: i64, d: &Decision, now: Timestamp) -> std::io::Result<()> {
+    let quoted = super::chat_asks::quote(sentence);
+    match d {
+        Decision::Started(_) => {
+            let mut line = Line::new(message, sentence, now);
+            line.shows(d.clone());
+            // A message has one start of the assistant's, so an end said for
+            // it is that start's, whenever it was said.
+            say(dir, &mut line, true, &[], now)
+        }
+        Decision::Asked(a) => plain(dir, &format!("Nothing was started yet for \"{quoted}\". {} Send it again with your answer in it", gruntas_client::lists::clean(&a.question)), now),
+        d => plain(dir, &format!("Nothing was started for \"{quoted}\".\n{}", telegram::said(d).text), now),
+    }
+}
+
 /// The updates whose unplaced text this machine told the chat waits for
 /// the assistant (D16), by id, with when: left unacknowledged with the
 /// registry, which hands them to the assistant's machine, and neither
@@ -614,6 +634,28 @@ pub fn unpin(dir: &Path, now: Timestamp) -> std::io::Result<()> {
     let Some(p) = std::fs::read(dir.join(PIN)).ok().and_then(|b| serde_json::from_slice::<Pinned>(&b).ok()) else { return Ok(()) };
     super::follow::say(dir, ChatSend::Edit { of: p.id, label: None, text: PIN_MOVED.into(), buttons: Vec::new() }, now)?;
     std::fs::remove_file(dir.join(PIN))
+}
+
+/// Whether a route line was said for the person's chat message `message`.
+pub fn said_for(dir: &Path, message: i64, now: Timestamp) -> bool {
+    Lines::load(dir, now).lines.iter().any(|l| l.message == message)
+}
+
+/// When this machine's chat last started or messaged `held`, by its lines.
+/// A session placed on another machine may have begun under another id than
+/// its line has: its title and project say it then. The message that said
+/// an end asked for nothing.
+pub fn asked_at(dir: &Path, held: &HeldSession, now: Timestamp) -> Option<Timestamp> {
+    let same = |l: &&Line| l.session.as_deref() == Some(held.session.as_str()) || (l.session.is_some() && l.title.as_deref() == Some(held.title.as_str()) && l.project.as_deref() == Some(held.project.as_str()));
+    Lines::load(dir, now).lines.iter().filter(|l| !l.says_an_end()).filter(same).filter_map(|l| l.at.parse().ok()).max()
+}
+
+/// What `session`'s outcomes said here: whether any changed files, and the
+/// latest PR's link.
+pub fn ended_with(dir: &Path, session: &str, now: Timestamp) -> (bool, Option<String>) {
+    let lines = Lines::load(dir, now).lines;
+    let outcomes = || lines.iter().filter(|l| l.session.as_deref() == Some(session)).filter_map(|l| l.outcome.as_ref());
+    (outcomes().any(|o| o.ended.changed), outcomes().filter_map(telegram::pr_link).next_back())
 }
 
 fn uuid() -> String {

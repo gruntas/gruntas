@@ -29,6 +29,7 @@ use gruntas_client::e2e::DeviceId;
 use gruntas_client::host_command::{AssistantAsk, HostAnswer, HostCommand, RuleAnswerRequest};
 use gruntas_client::lists::ListsPage;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The `assistant` setting's key in the global config (R-AST-11).
 pub const SETTING: &str = "assistant";
@@ -180,10 +181,32 @@ const LEAST_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// turn is refused `busy`, uncounted, to be asked again.
 const LEAST_RUN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
+/// How long a chat request's run may take (OC03): a person waits for it on
+/// a phone, and the next question behind it.
+pub const CHAT_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// How long a chat request waits for its turn: a whole scheduled run
+/// (`RUN_LIMIT`), which it is next after, and room. No registry holds it,
+/// so `REQUEST_BUDGET` does not bound it.
+const CHAT_TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(crate::assistant::RUN_LIMIT.as_secs() + 2 * 60);
+
+/// `CHAT_RUN_LIMIT`, unless a debug build's test set a shorter one in
+/// `GRUNTAS_TEST_CHAT_RUN_SECS`; a release build reads nothing.
+fn chat_run_limit() -> std::time::Duration {
+    let secs = std::env::var("GRUNTAS_TEST_CHAT_RUN_SECS").ok().filter(|_| cfg!(debug_assertions)).and_then(|s| s.parse().ok());
+    secs.map_or(CHAT_RUN_LIMIT, |s| CHAT_RUN_LIMIT.min(std::time::Duration::from_secs(s)))
+}
+
+/// What the chat says of a run stopped at `limit`.
+fn out_of_time(limit: std::time::Duration) -> String {
+    format!("Gruntas ran out of time on that and stopped after {} seconds. Anything it already did stays done", limit.as_secs())
+}
+
 /// This machine as the assistant's, judged now for a request: the keys,
 /// the person, the record re-read from the registry, held by `keeper`.
 struct Designated {
-    a: super::announce::Announcer,
+    /// Shared with the asks of a chat's run, which may outlast it.
+    a: Arc<super::announce::Announcer>,
     person: String,
     signing: gruntas_client::e2e::SigningKey,
     keeper: super::records::Keeper,
@@ -207,7 +230,7 @@ impl Designated {
         }
         let record = keeper.assistant().map(|o| o.record.clone()).unwrap_or_default();
         let designation = designated(&record, &a.device, now)?;
-        Ok(Designated { a, person, signing, keeper, record, designation })
+        Ok(Designated { a: Arc::new(a), person, signing, keeper, record, designation })
     }
 
     /// The record as the keeper holds it now (read again by every write),
@@ -324,8 +347,10 @@ pub(crate) type Take<'a> = dyn Fn() -> Result<(), String> + Sync + 'a;
 /// does not apply; `remote` was judged by the caller (`ChatAct::admit`).
 /// `take` counts it against the chat's cap once its run is sure to start.
 /// `message` is the chat message's id, which the run's acts cite (D14).
+/// Its run is stopped after `CHAT_RUN_LIMIT`, however long it waited for
+/// its turn (`CHAT_TURN_WAIT`).
 pub(crate) fn chat_request(c: &Config, text: &str, message: i64, take: &Take<'_>) -> HostAnswer {
-    start(c, std::time::Instant::now() + REQUEST_BUDGET, text, Lane::Chat(take, message))
+    start(c, std::time::Instant::now() + CHAT_TURN_WAIT + LEAST_RUN, text, Lane::Chat(take, message))
 }
 
 fn start(c: &Config, until: std::time::Instant, text: &str, lane: Lane<'_>) -> HostAnswer {
@@ -347,7 +372,8 @@ fn busy() -> HostAnswer {
     HostAnswer::refused("busy", "too little of this request's time is left to run it, after the requests before it: ask again in a few minutes (this one was not counted)")
 }
 
-/// The request's run, ending by `until` with `ANSWER_ROOM` left, on
+/// The request's run, ending by `until` with `ANSWER_ROOM` left (a chat
+/// request's, within `CHAT_RUN_LIMIT` of its start instead), on
 /// inputs read now under the record judged again, and what it kept: the
 /// brief, or the plan it proposed (one at most), and the ledger's head,
 /// written in the notebook; the reply. Counted once its inputs are read,
@@ -372,7 +398,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         Err(e) => return failed(format!("this machine's ledger could not be opened: {e}")),
     };
     let left = || until.saturating_duration_since(std::time::Instant::now()).saturating_sub(ANSWER_ROOM);
-    if left() < LEAST_LIMIT {
+    if matches!(lane, Lane::Person) && left() < LEAST_LIMIT {
         return busy();
     }
     let tz = jiff::tz::TimeZone::system();
@@ -421,16 +447,21 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
     // A chat run acts on its message's word (D14): each act sent to the
     // machine that holds its target, which judges it (`super::acts`).
     let a = &d.a;
-    let ask = |machine: &str, command: &HostCommand| match DeviceId::parse(machine) {
-        Some(to) => super::god::ask(a, &to, &shown_name(&a.chain, machine), command, super::god::ASK_WAIT),
+    let ask = |machine: &str, command: &HostCommand, wait: std::time::Duration| match DeviceId::parse(machine) {
+        Some(to) => {
+            let (a, name, command) = (a.clone(), shown_name(&a.chain, machine), command.clone());
+            within(&name.clone(), wait, move || super::god::ask(&a, &to, &name, &command, wait))
+        }
         None => Err(("bad_machine".to_string(), format!("{machine:?} is not one of the person's machines"))),
     };
     let gated = match lane {
         Lane::Chat(_, message) => {
             let sessions = known_sessions(a);
             let names = a.chain.devices().iter().map(|x| (x.id().to_string(), shown_name(&a.chain, &x.id().to_string()))).collect();
-            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions.clone(), inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text));
-            Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status: machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions), read: &read, acts })
+            let status = machines_status(&a.api, &a.chain, &a.device, &d.designation.reach, &sessions);
+            // Last, as its time runs from here, as the run's does.
+            let acts = crate::assistant::chat::Acts::new(message, d.record.epoch, sessions, inputs.decisions.clone(), names, &ask).with_action(super::direction::installed(), crate::assistant::chat::person_wrote(text)).telling(late(dir)).until(std::time::Instant::now() + chat_run_limit());
+            Some(crate::assistant::chat::Gated { inner: &tools, remote: super::remote::level(&c.sessions), me: me(&a.chain, &a.device), status, read: &read, acts })
         }
         Lane::Person => None,
     };
@@ -444,7 +475,10 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         Lane::Person => format!("request-{}", id()),
     };
     let ledgered = ledger::Ledgered { ledger: &book, run, tools: inner };
-    let limit = left();
+    let limit = match lane {
+        Lane::Person => left(),
+        Lane::Chat(..) => chat_run_limit(),
+    };
     let ended = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime.block_on(Runner::limited(adapter, limit).run(kind, &inputs, &ledgered)),
         Err(e) => return failed(format!("the request's run could not start: {e}")),
@@ -452,6 +486,7 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
     let end = match ended {
         Ok(end) => end,
         Err(e @ RunError::Refused(_)) => return HostAnswer::refused("harness_refused", e.to_string()),
+        Err(RunError::TimedOut) if matches!(lane, Lane::Chat(..)) => return HostAnswer::refused("run_timed_out", out_of_time(limit)),
         Err(e @ RunError::TimedOut) => return HostAnswer::refused("run_timed_out", e.to_string()),
         Err(e @ RunError::Failed(_)) => return HostAnswer::refused("run_failed", e.to_string()),
     };
@@ -468,6 +503,25 @@ fn run_request(c: &Config, d: &mut Designated, dir: &Path, adapter: Box<dyn crat
         (Err(p), _) => failed(format!("the run ended, but the notebook could not be written: {p}")),
         (Ok(_), None) => failed("the run ended with nothing kept".into()),
     }
+}
+
+/// Says in the chat of the daemon at `dir` what a start came to once its run
+/// had stopped waiting for it.
+pub(crate) fn late(dir: &Path) -> crate::assistant::chat::Late {
+    let dir = dir.to_path_buf();
+    std::sync::Arc::new(move |sentence, message, d| {
+        if let Err(e) = super::chat_route::late(&dir, sentence, message, d, jiff::Timestamp::now()) {
+            eprintln!("gruntas: what a start asked for in the chat came to could not be kept to be said: {e}");
+        }
+    })
+}
+
+/// `ask`'s answer from the machine called `name`, or that it gave none,
+/// `wait` after it was asked at the latest: `god::ask` waits that long for
+/// the answer, and a registry that hangs holds each of its calls for longer.
+fn within(name: &str, wait: std::time::Duration, ask: impl FnOnce() -> Result<HostAnswer, (String, String)> + Send + 'static) -> Result<HostAnswer, (String, String)> {
+    let answer = super::chat::by(ask).map_err(|e| ("host_failed".to_string(), format!("this machine is too busy to ask {name} now, so nothing was sent: {e}")))?;
+    answer(std::time::Instant::now() + wait).unwrap_or_else(|| Err(("host_silent".into(), format!("{name} didn't answer within {} s", wait.as_secs()))))
 }
 
 /// The open decisions across the machines in `reach` that are announced
@@ -668,6 +722,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         // Which variable carries it is `claude/shared_login.rs`'s alone to say.
         assert_eq!(env.lines().filter(|l| l.ends_with(&format!("={TOKEN}"))).count(), 1, "the run carries the token once");
+    }
+
+    /// OC03: a chat request's run is stopped at 90 seconds, whatever it
+    /// does, and the chat says so in one line.
+    #[tokio::test(start_paused = true)]
+    async fn oc03_a_chat_requests_run_is_stopped_at_90_seconds_and_says_so() {
+        use crate::assistant::{Adapter, Inputs, Run, RunEnd, RunError, RunKind, Runner, Tools};
+        struct Hangs;
+        impl Adapter for Hangs {
+            fn harness(&self) -> &'static str {
+                "Claude Code"
+            }
+            fn model(&self, _: RunKind) -> Option<String> {
+                None
+            }
+            fn run<'a>(&'a self, _: &'a Run, _: &'a dyn Tools) -> crate::engine::BoxFuture<'a, Result<RunEnd, RunError>> {
+                Box::pin(std::future::pending())
+            }
+        }
+        struct NoTools;
+        impl Tools for NoTools {
+            fn call<'a>(&'a self, _: &'a str, _: &'a serde_json::Value) -> crate::engine::BoxFuture<'a, Result<serde_json::Value, String>> {
+                Box::pin(async { Ok(serde_json::json!({})) })
+            }
+        }
+        let limit = super::chat_run_limit();
+        let started = tokio::time::Instant::now();
+        let ended = Runner::limited(Hangs, limit).run(RunKind::Request, &Inputs::default(), &NoTools).await;
+        assert_eq!((ended, started.elapsed().as_secs()), (Err(RunError::TimedOut), 90));
+        let line = super::out_of_time(limit);
+        assert!(line.contains("after 90 seconds") && !line.contains('\n'), "{line}");
+    }
+
+    /// OC03: a machine asked through a registry that hangs is given up on
+    /// when the time for it is up, not when the registry gives up.
+    #[test]
+    fn oc03_an_ask_ends_when_its_time_is_up() {
+        use std::time::{Duration, Instant};
+        let (go, hangs) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        let late = super::within("laptop", Duration::from_millis(50), move || {
+            let _ = hangs.recv();
+            Err(("never".into(), "never".into()))
+        });
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(matches!(&late, Err((code, why)) if code == "host_silent" && why.contains("laptop didn't answer")), "{late:?}");
+        drop(go);
+        let answered = super::within("laptop", Duration::from_secs(30), || Ok(super::HostAnswer::Recorded));
+        assert!(matches!(answered, Ok(super::HostAnswer::Recorded)));
     }
 
     use gruntas_client::e2e::{DeviceKey, SigningKey};

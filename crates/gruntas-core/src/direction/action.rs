@@ -31,6 +31,10 @@
 //!    or stop is that entrance's focus at once (T3b, the bare `stop`).
 //!    Another machine's request never moves this machine's focus.
 //!
+//! Requests are carried out at once with each other: the router hears of
+//! each local one as it comes in (`Router::arrived`), so a "stop it" that
+//! overtakes a start still means that start.
+//!
 //! **As a session ends** ([`end_session`]): the PR first (U10) when the end
 //! wants one, then outcomes (U09) with the PR's result.
 
@@ -130,7 +134,8 @@ impl<'a> Direct<'a> {
 }
 
 impl Action for Direct<'_> {
-    fn direct(&self, request: Request) -> Decision {
+    fn direct(&self, mut request: Request) -> Decision {
+        request.turn = if request.remote { None } else { self.router.arrived(&request) };
         let decision = self.decide(&request);
         // The focus lives with the entrance: only this machine's own
         // requests move it (`Router::acted`).

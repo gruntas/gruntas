@@ -21,6 +21,7 @@
 
 use super::{OpenDecision, Tools};
 use crate::engine::BoxFuture;
+use crate::sync::god::ASK_WAIT;
 use gruntas_client::assistant::basis::{Basis, Cites};
 use gruntas_client::assistant::Step;
 use gruntas_client::chat::Label;
@@ -33,6 +34,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The person's chat requests to Gruntas a day (D20).
 pub const CHAT_REQUESTS: u32 = 200;
@@ -138,6 +140,9 @@ impl Context {
     /// `text` written by `who` at `now` kept; lines older than 24 hours
     /// dropped with it.
     pub fn record(&self, now: Timestamp, who: Who, text: &str) {
+        // The chat's desk and its answers each record, on threads of their own.
+        static RECORDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = RECORDING.lock().unwrap_or_else(|p| p.into_inner());
         let mut lines = self.lines(now);
         lines.push(Line { at: now.to_string(), who, text: text.to_string() });
         let _ = serde_json::to_vec(&lines).map(|b| crate::daemon::registry::write_private(&self.dir, HISTORY, &b));
@@ -354,9 +359,10 @@ fn short(project: &str) -> String {
     project.trim_end_matches('/').trim_end_matches(".git").rsplit('/').next().unwrap_or(project).to_string()
 }
 
-/// Asks the machine `machine` (its device id) `command`: its answer, or
-/// why it gave none (`(code, message)`, as `sync::god::ask` says it).
-pub type Ask<'a> = dyn Fn(&str, &HostCommand) -> Result<HostAnswer, (String, String)> + Sync + 'a;
+/// Asks the machine `machine` (its device id) `command`, waiting no longer
+/// than the time given: its answer, or why it gave none (`(code, message)`,
+/// as `sync::god::ask` says it).
+pub type Ask<'a> = dyn Fn(&str, &HostCommand, Duration) -> Result<HostAnswer, (String, String)> + Sync + 'a;
 
 /// What a chat run may do on the chat message's word (D14).
 pub struct Acts<'a> {
@@ -376,13 +382,23 @@ pub struct Acts<'a> {
     offered: std::sync::Mutex<Vec<String>>,
     /// The daemon's one action (Direction D1), for `assistant_start`: none
     /// until one is installed (`sync::direction::installed`).
-    action: Option<&'a dyn Action>,
+    action: Option<&'static dyn Action>,
+    /// Told what became of a start the run stopped waiting for.
+    late: Option<Late>,
     /// The person's chat message as they wrote it (`person_wrote`): a
     /// start's sentence and project are taken from it, never the model's.
     said: String,
     /// Whether this run started a session: one chat message starts one.
     started: std::sync::Mutex<bool>,
+    /// When the run's time is up: an act waits no longer, and none is begun
+    /// after. The run's own limit can't stop one, as an act holds the
+    /// thread the limit is watched on.
+    until: Option<Instant>,
 }
+
+/// Hands the chat the action's decision on a start (its sentence, and the
+/// chat message it was for) that its run no longer waits for.
+pub type Late = std::sync::Arc<dyn Fn(&str, i64, &Decision) + Send + Sync>;
 
 /// Whether a `bad_command` refusal is a machine before this build's: one
 /// that reads no chat basis, or refuses it as the wrong one.
@@ -411,14 +427,31 @@ fn named(want: &[String], have: &str) -> bool {
 
 impl<'a> Acts<'a> {
     pub fn new(message: i64, epoch: u64, sessions: Vec<Known>, decisions: Vec<OpenDecision>, names: Vec<(String, String)>, ask: &'a Ask<'a>) -> Acts<'a> {
-        Acts { message, epoch, sessions, decisions, names, ask, offered: std::sync::Mutex::default(), action: None, said: String::new(), started: std::sync::Mutex::new(false) }
+        Acts { message, epoch, sessions, decisions, names, ask, offered: std::sync::Mutex::default(), action: None, late: None, said: String::new(), started: std::sync::Mutex::new(false), until: None }
     }
 
     /// With the daemon's action, which `assistant_start` hands its starts,
     /// and the person's chat message `said` (`person_wrote`), which a
     /// start's words must come from.
-    pub fn with_action(self, action: Option<&'a dyn Action>, said: &str) -> Acts<'a> {
+    pub fn with_action(self, action: Option<&'static dyn Action>, said: &str) -> Acts<'a> {
         Acts { action, said: said.to_string(), ..self }
+    }
+
+    /// With `late` told what a start came to once the run stopped waiting.
+    pub fn telling(self, late: Late) -> Acts<'a> {
+        Acts { late: Some(late), ..self }
+    }
+
+    /// For a run whose time is up at `until`.
+    pub fn until(self, until: Instant) -> Acts<'a> {
+        Acts { until: Some(until), ..self }
+    }
+
+    /// How long an act begun now may take: what is left of the run, at most
+    /// `ASK_WAIT`. Refused once nothing is.
+    fn room(&self) -> Result<Duration, String> {
+        let left = self.until.map_or(ASK_WAIT, |u| u.saturating_duration_since(Instant::now()));
+        if left.is_zero() { Err("This run is out of time, so this was not done".into()) } else { Ok(left.min(ASK_WAIT)) }
     }
 
     /// `assistant_start` (Direction R-DIR-15): the person's words handed to
@@ -445,7 +478,22 @@ impl<'a> Acts<'a> {
             return Err(format!("Nothing was started: {why}"));
         }
         let Some(action) = self.action else { return Err("Nothing was started: this machine doesn't start work from a chat yet. Start it at a terminal: gruntas sessions new".into()) };
-        match action.direct(request) {
+        // A start waits for its clone, its turn or another machine, with no
+        // bound of its own: on a thread of its own, and left to go on, the
+        // chat told what it came to.
+        let wait = self.room()?;
+        let (tell, asked, message) = (self.late.clone(), sentence.clone(), self.message);
+        let late = move |d: Decision| {
+            if let Some(tell) = tell {
+                tell(&asked, message, &d);
+            }
+        };
+        let answer = crate::sync::chat::by_or(move || action.direct(request), late).map_err(|e| format!("Nothing was started: this machine is too busy to begin it now ({e}). Tell the person to send it again in a minute"))?;
+        let Some(decision) = answer(Instant::now() + wait) else {
+            *started = true;
+            return Ok(json!({ "starting": clean(&sentence), "note": "It is taking a while to start, and may still begin or fail: don't start it again. The chat says which once it has; tell the person so.", "chatMessage": self.message }));
+        };
+        match decision {
             Decision::Started(s) => {
                 *started = true;
                 let mut said = json!({ "started": clean(&s.title), "project": clean(&s.project), "chatMessage": self.message });
@@ -537,7 +585,7 @@ impl<'a> Acts<'a> {
     /// `command` asked of `machine`: its answer, or its refusal in words.
     fn asked(&self, machine: &str, command: &HostCommand) -> Result<HostAnswer, String> {
         let name = self.name(machine);
-        match (self.ask)(machine, command) {
+        match (self.ask)(machine, command, self.room()?) {
             // A machine before this build knows no act on the chat's word (D22).
             Ok(HostAnswer::Refused { code, message }) if code == "bad_command" && older(&message) => Err(format!("{name} runs an older gruntas. To act on it from the chat, run there: gruntas upgrade")),
             Ok(HostAnswer::Refused { message, .. }) => Err(format!("{name} refused: {}", clean(&message))),
@@ -560,6 +608,7 @@ impl<'a> Acts<'a> {
         use gruntas_client::assistant::tool;
         let s = |k: &str| arguments.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
         let origin = crate::sync::plans::origin();
+        self.room()?;
         match name {
             tool::START => {
                 let Some(sentence) = s("sentence") else { return Err(format!("{} takes sentence, and project when the person named one", tool::START)) };
@@ -690,7 +739,7 @@ mod tests {
     }
 
     fn gated<'a>(remote: Remote, read: &'a ReadPage<'a>) -> Gated<'a> {
-        let acts = Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &|_, _| Err(("none".into(), "no machine".into())));
+        let acts = Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &|_, _, _| Err(("none".into(), "no machine".into())));
         Gated { inner: &Inner, remote, me: vec!["abcd".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }] }), read, acts }
     }
 
@@ -712,7 +761,7 @@ mod tests {
     fn tc06_options_ids_and_refusals_are_read_as_the_target_means_them() {
         let sent: Mutex<Vec<HostCommand>> = Mutex::default();
         let answer = Mutex::new(Ok(HostAnswer::Delivered { session: String::new() }));
-        let ask = |_: &str, c: &HostCommand| {
+        let ask = |_: &str, c: &HostCommand, _: Duration| {
             sent.lock().unwrap().push(c.clone());
             answer.lock().unwrap().clone()
         };
@@ -785,7 +834,7 @@ mod tests {
     fn r_dir_15_the_start_tool_starts_a_chat_s_work_under_its_limits() {
         use gruntas_client::direction::failure;
         use gruntas_client::direction::policy::{self, Counted, Policy};
-        let none = |_: &str, _: &HostCommand| Err(("none".to_string(), "no machine".to_string()));
+        let none = |_: &str, _: &HostCommand, _: Duration| Err(("none".to_string(), "no machine".to_string()));
         let policed = |opted_in: bool, sandboxed: bool| Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(move |_| opted_in), sandboxed, starts: Box::new(Counted::default()) }, asked: Mutex::default() };
         let start = json!({ "sentence": "fix the login test in gruntas", "project": "gruntas" });
         let msg = "can you fix the login test in gruntas? thanks";
@@ -845,7 +894,7 @@ mod tests {
     #[test]
     fn r_dir_15_the_start_tool_sends_only_the_persons_whole_message() {
         use gruntas_client::direction::policy::{Counted, Policy};
-        let none = |_: &str, _: &HostCommand| Err(("none".to_string(), "no machine".to_string()));
+        let none = |_: &str, _: &HostCommand, _: Duration| Err(("none".to_string(), "no machine".to_string()));
         let action: &'static Policed<'static> = Box::leak(Box::new(Policed { policy: Policy { held: Box::new(|_| None), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) }, asked: Mutex::default() }));
         let start = |said: &str, sentence: &str, project: Option<&str>| Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(action), said).call(tool::START, &json!({ "sentence": sentence, "project": project }));
         // Negation: the model's sub-span drops the "don't".
@@ -866,6 +915,105 @@ mod tests {
         start(said, "FIX THE LOGIN TEST IN GRUNTAS", Some("Gruntas")).unwrap();
         let r = action.asked.lock().unwrap()[0].clone();
         assert_eq!((r.sentence.as_str(), r.project.as_deref()), ("Fix the login test, in gruntas", Some("gruntas")));
+    }
+
+    /// OC03: an act can't outlast its run. Each ask waits no longer than
+    /// the time left, none is begun after it, and a start that hangs is left
+    /// to go on by itself, so the run's own limit still ends it on time.
+    #[test]
+    fn oc03_an_act_that_blocks_ends_with_its_run() {
+        use crate::assistant::{Adapter, Inputs, Run, RunEnd, RunError, RunKind, Runner};
+        const LIMIT: Duration = Duration::from_millis(400);
+        /// Calls one tool, then works on as a model does.
+        struct Calls(&'static str, Value, Mutex<Option<Result<Value, String>>>);
+        impl Adapter for &Calls {
+            fn harness(&self) -> &'static str {
+                "Claude Code"
+            }
+            fn model(&self, _: RunKind) -> Option<String> {
+                None
+            }
+            fn run<'a>(&'a self, _: &'a Run, tools: &'a dyn Tools) -> BoxFuture<'a, Result<RunEnd, RunError>> {
+                Box::pin(async move {
+                    let said = tools.call(self.0, &self.1).await;
+                    *self.2.lock().unwrap() = Some(said);
+                    std::future::pending().await
+                })
+            }
+        }
+        struct Hangs(Mutex<std::sync::mpsc::Receiver<()>>);
+        impl Action for Hangs {
+            fn direct(&self, _: Request) -> Decision {
+                let _ = self.0.lock().unwrap().recv();
+                gruntas_client::direction::fake::started()
+            }
+        }
+        // A machine that never answers: each ask takes all the wait it is given.
+        let asked: Mutex<Vec<Duration>> = Mutex::default();
+        let ask = |_: &str, _: &HostCommand, wait: Duration| {
+            asked.lock().unwrap().push(wait);
+            std::thread::sleep(wait);
+            Err(("host_silent".to_string(), "studio didn't answer".to_string()))
+        };
+        let read = |_: &str, _: Option<&str>| Err("not read".to_string());
+        let (go, held) = std::sync::mpsc::channel::<()>();
+        let hangs: &'static Hangs = Box::leak(Box::new(Hangs(Mutex::new(held))));
+        let dir = scratch("late-start");
+        let run = |calls: &Calls| {
+            let acts = Acts::new(1, 1, Vec::new(), (0..MAX_SHOWN).map(|_| decision(&[("a", "Yes")])).collect(), Vec::new(), &ask).with_action(Some(hangs), "fix the login test").telling(crate::sync::assistant::late(&dir)).until(Instant::now() + LIMIT);
+            let tools = Gated { acts, ..gated(Remote::Steer, &read) };
+            let started = Instant::now();
+            let ended = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(Runner::limited(calls, LIMIT).run(RunKind::Request, &Inputs::default(), &tools));
+            assert_eq!(ended, Err(RunError::TimedOut));
+            assert!(started.elapsed() < LIMIT + Duration::from_secs(2), "{:?}", started.elapsed());
+            calls.2.lock().unwrap().take()
+        };
+        let shown = run(&Calls(tool::SHOW, json!({ "decisions": "all" }), Mutex::default())).unwrap().unwrap();
+        assert_eq!(shown["notShown"].as_array().unwrap().len(), MAX_SHOWN);
+        assert!(matches!(asked.lock().unwrap().as_slice(), [one] if *one <= LIMIT), "none is begun once the time is up: {asked:?}");
+        let started = run(&Calls(tool::START, json!({ "sentence": "fix the login test" }), Mutex::default())).unwrap().unwrap();
+        assert!(started["starting"] == "fix the login test" && started["note"].as_str().unwrap().contains("don't start it again"), "{started}");
+        // What it came to is said in the chat, once, though the run is over.
+        #[derive(Default)]
+        struct Chat(Mutex<Vec<String>>);
+        impl crate::sync::follow::Chatter for Chat {
+            fn send(&self, m: &gruntas_client::chat::ChatSend) -> Result<(), crate::sync::rings::Unsent> {
+                if let gruntas_client::chat::ChatSend::Message { text, .. } = m {
+                    self.0.lock().unwrap().push(text.clone());
+                }
+                Ok(())
+            }
+        }
+        let chat = Chat::default();
+        let flush = || crate::sync::follow::flush(&dir, &chat, Timestamp::now()).unwrap();
+        flush();
+        assert!(chat.0.lock().unwrap().is_empty(), "not known yet");
+        drop(go);
+        let waited = Instant::now();
+        while chat.0.lock().unwrap().is_empty() {
+            assert!(waited.elapsed() < Duration::from_secs(20), "the chat is never told");
+            std::thread::sleep(Duration::from_millis(5));
+            flush();
+        }
+        assert!(matches!(chat.0.lock().unwrap().as_slice(), [one] if one.starts_with("Started in")), "{:?}", chat.0.lock().unwrap());
+        // With no time left, nothing is begun.
+        let late = Acts::new(1, 1, vec![known("s", "studio", "main")], Vec::new(), Vec::new(), &ask).until(Instant::now());
+        assert!(late.call(tool::INTERRUPT, &json!({ "session": "studio" })).unwrap_err().contains("out of time"));
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    /// OC03: with no thread to start it on, nothing is begun and the run is
+    /// told so: never that it is starting, and it may be asked for again.
+    #[test]
+    fn oc03_a_start_with_no_thread_for_it_says_nothing_started() {
+        let action: &'static gruntas_client::direction::fake::FakeAction = Box::leak(Box::new(gruntas_client::direction::fake::FakeAction::every_kind()));
+        let none = |_: &str, _: &HostCommand, _: Duration| Err(("none".to_string(), "no machine".to_string()));
+        let acts = Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &none).with_action(Some(action), "fix the login test");
+        let start = || acts.call(tool::START, &json!({ "sentence": "fix the login test" }));
+        crate::sync::chat::tests::NO_THREADS.set(1);
+        let e = start().unwrap_err();
+        assert!(e.contains("Nothing was started") && action.asked.lock().unwrap().is_empty(), "{e}");
+        assert!(start().unwrap()["started"].is_string(), "asked again, it starts");
     }
 
     /// With no `NOW_WRITES` marker, nothing of the request is the person's.

@@ -1316,7 +1316,7 @@ mod tc05 {
         let (r, m, d) = (Registry::default(), Machine::new(), dir("typing"));
         m.replies.lock().unwrap().push("studio's checkout list is stuck".into());
         r.text(1, 10, "what's stuck?");
-        desk(&d, 20, 10_000).pass(&r, &m, now());
+        desk(&d, 5_000, 10_000).pass(&r, &m, now());
         assert_eq!(r.seen(), ["typing", "Gruntas: studio's checkout list is stuck"], "an idle machine: typing, then the reply, labelled as Gruntas");
         assert_eq!(r.acked.lock().unwrap().len(), 1);
         // A second delivery of the same update is the same update, to a
@@ -1374,7 +1374,7 @@ mod tc05 {
         use gruntas_client::assistant::tool;
         let read = |s: &str, _: Option<&str>| Ok(json!({ "session": s, "text": "[you] hi" }));
         let t = json!({ "machine": "studio", "session": "01a0ec7b-0000-7000-8000-0000000000b2" });
-        let ask = |_: &str, _: &gruntas_client::host_command::HostCommand| Err(("none".to_string(), "no machine".to_string()));
+        let ask = |_: &str, _: &gruntas_client::host_command::HostCommand, _: Duration| Err(("none".to_string(), "no machine".to_string()));
         let gated = |remote| Gated { inner: &Inner, remote, me: vec!["ab".into(), "studio".into()], status: json!({ "machines": [{ "name": "studio", "online": true }, { "name": "laptop", "online": false }] }), read: &read, acts: gruntas_harness::assistant::chat::Acts::new(1, 1, Vec::new(), Vec::new(), Vec::new(), &ask) };
         for remote in [Remote::Answer, Remote::Steer] {
             let g = gated(remote);
@@ -1619,7 +1619,7 @@ mod tc06 {
     /// One tool call of a chat run carrying out `MESSAGE`, through the
     /// ledger in `ledger_dir`, as the run on studio makes it.
     async fn call(w: &World, sessions: Vec<Known>, decisions: Vec<OpenDecision>, ledger_dir: &Path, name: &str, args: Value) -> Result<Value, String> {
-        let ask = |to: &str, c: &HostCommand| w.ask(to, c);
+        let ask = |to: &str, c: &HostCommand, _: std::time::Duration| w.ask(to, c);
         let names = ["studio", "laptop", "desk"].iter().map(|n| (w.id(n), n.to_string())).collect();
         let read = |_: &str, _: Option<&str>| Err("not read here".to_string());
         let acts = Acts::new(MESSAGE, w.record.epoch, sessions, decisions, names, &ask);
@@ -1952,6 +1952,8 @@ mod tc08 {
         let paced = |takes| Desk::taking(d.clone(), takes).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10));
         let (mut items, mut gruntas) = (paced(Takes::Items), paced(Takes::Gruntas));
         gruntas.pass(&r, &m, now());
+        assert!(m.asked.lock().unwrap().is_empty(), "the desk never waits on a run (OC03)");
+        gruntas.asker().pass(&r, &m, now());
         assert_eq!(*m.asked.lock().unwrap(), ["what's stuck?"]);
         assert!(m.items.lock().unwrap().is_empty(), "the session's reply is the items' desk's");
         assert_eq!(*r.flags.lock().unwrap(), 1, "the flag announced");
@@ -2448,6 +2450,27 @@ mod u06 {
         chat_route::outcome(&d, &o, &began, now()).unwrap();
         desk(&d).pass(&bot, &m, now());
         new_and_edit(&bot.drain(), &line);
+    }
+
+    /// OC03: a start the assistant's run no longer waited for, which ended
+    /// before its line was said, is said as ended, with no live button; and
+    /// the end's own message is no asking for its session.
+    #[test]
+    fn oc03_a_late_start_that_ended_already_is_said_as_ended() {
+        for (name, begun, session) in [("begun", fake::started(), fake::SESSION), ("queued", fake::queued(), fake::OTHER)] {
+            let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir(&format!("oc03-late-{name}")));
+            let held = HeldSession { session: session.into(), ..chat_held() };
+            let Some(Origin::Chat { message, .. }) = held.origin.clone() else { panic!("the chat's") };
+            let mut o = ending(1, End::Done);
+            o.ended.session = session.into();
+            chat_route::outcome(&d, &o, &held, now()).unwrap();
+            assert_eq!(chat_route::asked_at(&d, &held, now()), None, "{name}");
+            chat_route::late(&d, "fix the login test", message, &begun, now()).unwrap();
+            assert_eq!(chat_route::asked_at(&d, &held, now()), Some(now()), "{name}");
+            desk(&d).pass(&bot, &m, now());
+            let sent = bot.drain();
+            assert!(sent.len() == 2 && shown(&sent[1]).1.starts_with("✓ Done") && labels(&sent[1]).is_empty(), "{name}: {sent:?}");
+        }
     }
 
     /// OC02: work that ends before the line that began it is said leaves no
@@ -3066,5 +3089,913 @@ mod u06 {
         assert_eq!(m.requests().len(), 2, "the press reached the action");
         assert_eq!(shown(one(&sent)).1, "Started in gruntas · Fix the login test");
         assert!(bot.acked(&press));
+    }
+}
+
+// OC03 — Take every message at once, and answer "how is it going?" with no
+// model: the desk never waits on an assistant's run.
+
+#[cfg(unix)]
+mod oc03 {
+    use gruntas_client::chat::{AssistantFlag, ChatInput, ChatSend, ChatUpdate};
+    use gruntas_client::direction::fake::{self, FakeHeld};
+    use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Outcome, Profile, Route};
+    use gruntas_client::direction::routing::Project;
+    use gruntas_client::direction::{Act, Decision, Fix, Refusal, Request, SessionRef, SessionState, StoppedAll};
+    use gruntas_client::host_command::{AssistantReply, HostAnswer};
+    use gruntas_client::remote::Remote;
+    use gruntas_harness::sync::chat::{Desk, Host, Link, Takes};
+    use gruntas_harness::sync::chat_progress::Work;
+    use gruntas_harness::sync::chat_route;
+    use gruntas_harness::sync::direction::Parts;
+    use gruntas_harness::sync::start::fakes::{FakeEngine, Gate, GateAt};
+    use gruntas_harness::sync::start::{Place, Placement, StartPath};
+    use jiff::Timestamp;
+    use gruntas_harness::sync::chat::{Action, TAKEN};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// How soon a message is acted on, from when the desk receives it.
+    const AT_ONCE: Duration = Duration::from_secs(5);
+
+    fn now() -> Timestamp {
+        "2026-12-27T12:00:00Z".parse().unwrap()
+    }
+
+    #[derive(Default)]
+    struct Bot {
+        held: Mutex<Vec<ChatUpdate>>,
+        sent: Mutex<Vec<ChatSend>>,
+    }
+
+    impl Link for Bot {
+        fn updates(&self) -> Result<Vec<ChatUpdate>, String> {
+            Ok(self.held.lock().unwrap().clone())
+        }
+        fn ack(&self, id: &str) -> Result<(), String> {
+            self.held.lock().unwrap().retain(|u| u.id != id);
+            Ok(())
+        }
+        fn send(&self, s: &ChatSend) -> Result<(), gruntas_harness::sync::rings::Unsent> {
+            assert_eq!(s.check(), Ok(()), "{s:?}");
+            self.sent.lock().unwrap().push(s.clone());
+            Ok(())
+        }
+        fn flag(&self, _: &AssistantFlag) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    impl Bot {
+        fn text(&self, n: u8, text: &str) {
+            let id = format!("00000000-0000-4000-8000-0000000003{n:02x}");
+            self.held.lock().unwrap().push(ChatUpdate { id, at: now().to_string(), input: ChatInput::Text { message: i64::from(n), text: text.into() } });
+        }
+        /// Typed in reply to Gruntas's message `quoted`, which has no item.
+        fn reply(&self, n: u8, text: &str, quoted: &str) {
+            let id = format!("00000000-0000-4000-8000-0000000003{n:02x}");
+            self.held.lock().unwrap().push(ChatUpdate { id, at: now().to_string(), input: ChatInput::Reply { message: i64::from(n), to: 900, text: text.into(), item: None, quoted: Some(quoted.into()) } });
+        }
+        /// Every message but the pinned count, in order.
+        fn said(&self) -> Vec<String> {
+            self.sent.lock().unwrap().iter().filter_map(|s| if let ChatSend::Message { text, .. } = s { Some(text.clone()) } else { None }).filter(|t| !t.contains(" need you · ")).collect()
+        }
+    }
+
+    /// Where a daemon ends: its files as they are then, for the next one.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Dies {
+        /// As the action has the message.
+        Placing,
+        /// Before a question's run is sure to start.
+        Asked,
+        /// While the run works.
+        Running,
+    }
+
+    /// An action that holds a sentence with "slow" in it until `go`, as a
+    /// start held by its fetch or its turn is, and answers the rest at once.
+    #[derive(Default)]
+    struct Slow {
+        go: AtomicBool,
+        handed: Mutex<Vec<String>>,
+    }
+
+    /// The assistant's machine. The action takes any sentence with "hero"
+    /// in it; a question's run works until `go`.
+    struct Machine {
+        dir: PathBuf,
+        go: AtomicBool,
+        running: AtomicBool,
+        placed: Mutex<Vec<String>>,
+        asked: Mutex<Vec<String>>,
+        sessions: Mutex<Option<Vec<HeldSession>>>,
+        work: Work,
+        refuses: bool,
+        dies: Mutex<Option<Dies>>,
+        /// The action, when it is called on a thread of its own.
+        slow: Option<Arc<Slow>>,
+        /// The same, for a test's own action.
+        action: Option<Arc<Action>>,
+        /// Whether it is the assistant's; if not, it only routes chats.
+        designated: bool,
+    }
+
+    impl Machine {
+        fn new(dir: &Path) -> Machine {
+            Machine { dir: dir.into(), go: AtomicBool::new(true), running: AtomicBool::new(false), placed: Mutex::default(), asked: Mutex::default(), sessions: Mutex::default(), work: Work::default(), refuses: false, dies: Mutex::default(), slow: None, action: None, designated: true }
+        }
+        /// The files as they are now, kept as the daemon that ends here left them.
+        fn end(&self, at: Dies) {
+            if *self.dies.lock().unwrap() == Some(at) {
+                let left = after(&self.dir);
+                let _ = std::fs::remove_dir_all(&left);
+                std::fs::create_dir_all(&left).unwrap();
+                for f in std::fs::read_dir(&self.dir).unwrap().filter_map(Result::ok).filter(|f| f.path().is_file()) {
+                    std::fs::copy(f.path(), left.join(f.file_name())).unwrap();
+                }
+            }
+        }
+    }
+
+    impl Host for Machine {
+        fn designated(&self) -> bool {
+            self.designated
+        }
+        fn routes_chats(&self) -> bool {
+            true
+        }
+        fn action(&self) -> Option<Arc<Action>> {
+            if let Some(a) = &self.action {
+                return Some(a.clone());
+            }
+            let slow = self.slow.clone()?;
+            Some(Arc::new(move |r: Request| {
+                slow.handed.lock().unwrap().push(r.sentence.clone());
+                if r.sentence.contains("slow") {
+                    until("the slow one goes on", || slow.go.load(Ordering::SeqCst));
+                }
+                match r.sentence.split(' ').next() {
+                    Some("stop") => fake::stopped(),
+                    Some("make") => fake::started(),
+                    _ => Decision::Unplaced,
+                }
+            }))
+        }
+        fn name(&self) -> String {
+            "studio".into()
+        }
+        fn account(&self) -> Option<String> {
+            Some("acct_1".into())
+        }
+        fn remote(&self) -> Remote {
+            Remote::Steer
+        }
+        fn ask(&self, text: &str, _: i64, take: &(dyn Fn() -> Result<(), String> + Sync)) -> HostAnswer {
+            if self.refuses {
+                return HostAnswer::refused("harness_refused", "no account can run the assistant");
+            }
+            self.end(Dies::Asked);
+            if let Err(why) = take() {
+                return HostAnswer::refused("chat_requests_used", why);
+            }
+            self.end(Dies::Running);
+            assert!(!self.running.swap(true, Ordering::SeqCst), "one run at a time");
+            let words = text.rsplit("writes in the chat: ").next().unwrap().to_string();
+            self.asked.lock().unwrap().push(words.clone());
+            while !self.go.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.running.store(false, Ordering::SeqCst);
+            HostAnswer::Reply(Box::new(AssistantReply { text: format!("re: {words}"), plan: None, brief: None }))
+        }
+        fn direct(&self, r: Request) -> Decision {
+            if !r.sentence.contains("hero") {
+                self.end(Dies::Placing);
+                return Decision::Unplaced;
+            }
+            self.placed.lock().unwrap().push(r.sentence.clone());
+            self.end(Dies::Placing);
+            match r.sentence.split(' ').next() {
+                Some("stop") => fake::stopped(),
+                Some("tell") => fake::sent(),
+                _ => fake::started(),
+            }
+        }
+        fn sessions(&self) -> Option<Vec<HeldSession>> {
+            self.sessions.lock().unwrap().clone()
+        }
+        fn work(&self, held: &[HeldSession]) -> Vec<Work> {
+            vec![self.work.clone(); held.len()]
+        }
+    }
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gruntas-oc03-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn after(d: &Path) -> PathBuf {
+        d.with_extension("after")
+    }
+
+    /// The daemon's desk for typed text.
+    fn desk(d: &Path) -> Desk {
+        Desk::taking(d.to_path_buf(), Takes::Gruntas).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10))
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !f() {
+            assert!(started.elapsed() < Duration::from_secs(30), "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// While a run works, a typed stop, steer, new request and question
+    /// about the work are each acted on at once; the run's answer comes
+    /// when it is ready.
+    #[test]
+    fn oc03_typed_text_is_acted_on_at_once_while_a_run_works() {
+        let d = dir("at-once");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        *m.sessions.lock().unwrap() = Some(vec![fake::held_session()]);
+        m.go.store(false, Ordering::SeqCst);
+        let mut desk = desk(&d);
+        let asker = desk.asker();
+        bot.text(1, "why did the build fail?");
+        desk.pass(&bot, &m, now());
+        std::thread::scope(|s| {
+            s.spawn(|| asker.pass(&bot, &m, now()));
+            until("the run works", || !m.asked.lock().unwrap().is_empty());
+            for (n, text, shows) in [(2, "stop the hero one", "Stopped"), (3, "tell the hero one to use blue", "Sent to"), (4, "make the hero calmer", "Started in"), (5, "how is it going?", "Running")] {
+                bot.text(n, text);
+                let received = Instant::now();
+                desk.pass(&bot, &m, now());
+                assert!(received.elapsed() < AT_ONCE, "{text}: {:?}", received.elapsed());
+                assert!(bot.said().last().unwrap().contains(shows), "{text}: {:?}", bot.said());
+                assert!(bot.held.lock().unwrap().is_empty(), "{text}: taken");
+            }
+            assert_eq!(m.placed.lock().unwrap().len(), 3);
+            assert!(m.running.load(Ordering::SeqCst), "the run still works");
+            assert!(!bot.said().iter().any(|t| t.starts_with("re: ")));
+            m.go.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(bot.said().last().unwrap(), "re: why did the build fail?");
+    }
+
+    /// A start that takes its time (a slow fetch, a turn that never
+    /// begins) holds up neither a stop nor a question typed after it. It is
+    /// handed to the action once, acknowledged by neither desk while it is
+    /// placed, and says its line when it is.
+    #[test]
+    fn oc03_a_slow_start_holds_up_no_stop_and_no_question() {
+        let d = dir("slow-start");
+        let slow = Arc::new(Slow::default());
+        let (bot, m) = (Bot::default(), Machine { slow: Some(slow.clone()), sessions: Mutex::new(Some(vec![fake::held_session()])), ..Machine::new(&d) });
+        let mut desk = desk(&d);
+        bot.text(1, "make the slow hero calmer");
+        bot.text(2, "stop the hero one");
+        bot.text(3, "how is it going?");
+        // As the daemon's thread looks: again as soon as one is placed.
+        let mut look = |what: &str, f: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !f() {
+                assert!(started.elapsed() < Duration::from_secs(30), "never: {what}: {:?}", bot.said());
+                desk.pass(&bot, &m, now());
+            }
+        };
+        let received = Instant::now();
+        look("both are answered", &|| bot.said().len() == 2);
+        assert!(received.elapsed() < AT_ONCE, "{:?}", received.elapsed());
+        let said = bot.said();
+        assert!(said.iter().any(|t| t.contains("Stopped")) && said.iter().any(|t| t.contains("Running")), "{said:?}");
+        // Still being placed: with the registry, whichever desk looks.
+        look("the other two are acknowledged", &|| bot.held.lock().unwrap().len() == 1);
+        Desk::taking(d.clone(), Takes::Items).pass(&bot, &m, now());
+        assert_eq!(bot.held.lock().unwrap().len(), 1, "the start is not acknowledged yet");
+        assert_eq!(bot.said().len(), 2);
+
+        slow.go.store(true, Ordering::SeqCst);
+        look("the start says its line", &|| bot.said().last().unwrap().contains("Started in"));
+        look("the start is acknowledged", &|| bot.held.lock().unwrap().is_empty());
+        assert_eq!(*slow.handed.lock().unwrap(), ["make the slow hero calmer", "stop the hero one"], "each once");
+        assert!(!desk.asker().waits());
+    }
+
+    /// A message that takes long to place is said once to be on its way, by
+    /// its words when no session is held for it yet.
+    #[test]
+    fn oc03_a_message_still_being_placed_is_said_once_to_be() {
+        let d = dir("still");
+        let slow = Arc::new(Slow::default());
+        let (bot, m) = (Bot::default(), Machine { slow: Some(slow.clone()), ..Machine::new(&d) });
+        let mut desk = Desk::taking(d.clone(), Takes::Gruntas).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(4));
+        bot.text(1, "make the slow hero calmer");
+        desk.pass(&bot, &m, now());
+        assert!(bot.said().is_empty(), "not late yet: {:?}", bot.said());
+        std::thread::sleep(Duration::from_secs(4));
+        for _ in 0..3 {
+            desk.pass(&bot, &m, now());
+        }
+        let said = bot.said();
+        assert!(matches!(said.as_slice(), [one] if one.starts_with("Still working on \"make the slow hero calmer\"")), "{said:?}");
+        slow.go.store(true, Ordering::SeqCst);
+        until("it is placed", || desk.take_placed());
+        desk.pass(&bot, &m, now());
+        assert!(bot.said().len() == 2 && bot.said()[1].contains("Started in"), "{:?}", bot.said());
+    }
+
+    /// The daemon's own action (`direction::build`: the real routing and
+    /// start path) behind the desk, over a fake engine and Placer.
+    struct Real {
+        bot: Bot,
+        m: Machine,
+        desk: Desk,
+        held: Arc<FakeHeld>,
+        engine: Arc<FakeEngine>,
+        path: StartPath,
+        place: Arc<Away>,
+        n: u8,
+    }
+
+    /// The other machine, `laptop`: a start sent there is answered once the
+    /// gate opens, with `answer`.
+    struct Away {
+        there: bool,
+        gate: Arc<Gated>,
+        answer: Decision,
+        sent: Mutex<Vec<Route>>,
+    }
+
+    #[derive(Default)]
+    struct Gated {
+        reached: AtomicBool,
+        go: AtomicBool,
+    }
+
+    impl Place for Away {
+        fn place(&self, _: &str, _: bool) -> Placement {
+            if self.there { Placement::There("laptop".into()) } else { Placement::Here }
+        }
+        fn forward(&self, _: &str, _: &Request, route: &Route) -> Decision {
+            self.sent.lock().unwrap().push(route.clone());
+            match route {
+                Route::Start { .. } => {
+                    self.gate.reached.store(true, Ordering::SeqCst);
+                    until("the other machine answers", || self.gate.go.load(Ordering::SeqCst));
+                    self.answer.clone()
+                }
+                Route::Continue { act: Act::Stop, .. } => fake::stopped(),
+                _ => fake::sent(),
+            }
+        }
+        fn holder(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn stop_all_elsewhere(&self, _: &Request) -> StoppedAll {
+            StoppedAll::default()
+        }
+    }
+
+    const LOGIN: &str = "0190f3c2-0000-7000-8000-00000000a001";
+
+    impl Real {
+        /// The login session just messaged, so in focus; then a start typed,
+        /// and held at `gate` as it begins.
+        fn starting(name: &str, gate: &Arc<Gate>) -> Real {
+            let gate = gate.clone();
+            let mut r = Real::new(name, |e| e.gate = Some(gate), None);
+            r.types("make the hero calmer in shop");
+            let g = r.engine.gate.clone().unwrap();
+            until("the start begins", || g.reached.load(Ordering::SeqCst));
+            r
+        }
+
+        /// The same, the start sent to another machine, which answers it
+        /// with `answer` once the gate opens.
+        fn sent_away(name: &str, answer: Decision) -> Real {
+            let mut r = Real::new(name, |_| {}, Some(answer));
+            r.types("make the hero calmer in shop");
+            until("the start is sent there", || r.place.gate.reached.load(Ordering::SeqCst));
+            r
+        }
+
+        fn new(name: &str, engine: impl FnOnce(&mut FakeEngine), away: Option<Decision>) -> Real {
+            let d = dir(name);
+            let login = HeldSession { session: LOGIN.into(), title: "Fix the login test".into(), project: "gruntas".into(), state: SessionState::Idle, ..fake::held_session() };
+            let held = Arc::new(FakeHeld::with(vec![login]));
+            let mut e = FakeEngine::new(4);
+            engine(&mut e);
+            let engine = Arc::new(e);
+            let place = Arc::new(Away { there: away.is_some(), gate: Arc::default(), answer: away.unwrap_or(Decision::Unplaced), sent: Mutex::default() });
+            struct Shared(Arc<Away>);
+            impl Place for Shared {
+                fn place(&self, p: &str, l: bool) -> Placement {
+                    self.0.place(p, l)
+                }
+                fn forward(&self, m: &str, r: &Request, to: &Route) -> Decision {
+                    self.0.forward(m, r, to)
+                }
+                fn holder(&self, s: &str) -> Option<String> {
+                    self.0.holder(s)
+                }
+                fn stop_all_elsewhere(&self, r: &Request) -> StoppedAll {
+                    self.0.stop_all_elsewhere(r)
+                }
+            }
+            let (action, path) = gruntas_harness::sync::direction::build(Parts {
+                here: held.clone(),
+                others: Box::new(Vec::new),
+                projects: Box::new(|| vec![Project::named("gruntas"), Project::named("shop")]),
+                policy: Arc::new(fake::FakePolicy::allow(Profile::Safe)),
+                hold: Arc::new(fake::FakeHold::default()),
+                engine: engine.clone(),
+                place: Arc::new(Shared(place.clone())),
+                ask_first: Box::new(|| false),
+                on_end: Arc::new(|_, _| {}),
+            });
+            let m = Machine { action: Some(Arc::new(move |r| gruntas_client::direction::Action::direct(&action, r))), ..Machine::new(&d) };
+            let mut r = Real { bot: Bot::default(), m, desk: desk(&d), held, engine, path, place, n: 0 };
+            r.types("tell the login one to use cents");
+            r.says("Sent to \"Fix the login test\"");
+            assert_eq!(r.turns(), [(LOGIN.to_string(), "tell the login one to use cents".to_string())]);
+            r
+        }
+
+        fn types(&mut self, text: &str) {
+            self.n += 1;
+            self.bot.text(self.n, text);
+            self.desk.pass(&self.bot, &self.m, now());
+        }
+
+        /// Until the last line the chat got has `text` in it.
+        fn says(&mut self, text: &str) {
+            let started = Instant::now();
+            while !self.bot.said().last().is_some_and(|s| s.contains(text)) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never {text:?}: {:?}", self.bot.said());
+                self.desk.pass(&self.bot, &self.m, now());
+            }
+        }
+
+        fn turns(&self) -> Vec<(String, String)> {
+            self.engine.turns.lock().unwrap().iter().map(|(s, t, ..)| (s.clone(), t.clone())).collect()
+        }
+
+        fn hero(&self) -> HeldSession {
+            self.held.list().into_iter().find(|h| h.title == "Make the hero calmer").expect("the hero session")
+        }
+
+        /// Nothing more was done to the login session than its first turn.
+        fn login_untouched(&self) {
+            assert!(!self.engine.stopped.lock().unwrap().iter().any(|s| s == LOGIN), "the login session stopped");
+            assert_ne!(self.held.get(LOGIN).unwrap().state, SessionState::Ended);
+            assert!(self.path.unread(LOGIN).is_empty(), "sent to the login session");
+            assert_eq!(self.turns().iter().filter(|(s, _)| s == LOGIN).count(), 1);
+        }
+    }
+
+    /// What is typed while a start begins, and names nothing, is about that
+    /// start, not the session acted on before it: whether its worktree is
+    /// still being made or its first turn has started.
+    #[test]
+    fn oc03_what_is_typed_as_a_start_begins_is_about_that_start() {
+        for at in [GateAt::BeforeReady, GateAt::AfterTurn] {
+            // "stop it".
+            let gate = Gate::new(at);
+            let mut r = Real::starting(&format!("focus-stop-{at:?}"), &gate);
+            r.types("stop it");
+            r.says("Stopped \"Make the hero calmer\"");
+            r.login_untouched();
+            gate.open();
+            until("the start is over", || r.desk.take_placed());
+            r.login_untouched();
+            assert_eq!(r.hero().state, SessionState::Ended);
+            // Nothing of it ran, or what did is stopped.
+            let (ran, stopped) = (r.engine.begun.lock().unwrap().len(), r.engine.stopped.lock().unwrap().clone());
+            match at {
+                GateAt::BeforeReady => assert_eq!((ran, stopped.len()), (0, 0)),
+                GateAt::AfterTurn => assert_eq!((ran, stopped), (1, vec![r.hero().session])),
+            }
+
+            // "also add a footer".
+            let gate = Gate::new(at);
+            let mut r = Real::starting(&format!("focus-more-{at:?}"), &gate);
+            r.types("also add a footer");
+            r.says("Sent to \"Make the hero calmer\"");
+            r.login_untouched();
+            gate.open();
+            r.says("Started in shop");
+            let hero = r.hero().session;
+            assert_eq!(r.path.unread(&hero).len(), 1, "kept for its first turn's end");
+            r.path.turn_ended(&hero);
+            assert_eq!(r.turns().last().unwrap(), &(hero, "also add a footer".to_string()));
+            r.login_untouched();
+        }
+    }
+
+    /// A start that ends late does not take the focus back from what was
+    /// typed since.
+    #[test]
+    fn oc03_a_start_that_ends_late_takes_no_focus_back() {
+        let gate = Gate::new(GateAt::AfterTurn);
+        let mut r = Real::starting("focus-late", &gate);
+        r.types("tell the login one to round down");
+        r.says("Sent to \"Fix the login test\"");
+        gate.open();
+        r.says("Started in shop");
+        r.types("stop it");
+        r.says("Stopped \"Fix the login test\"");
+        assert_eq!(*r.engine.stopped.lock().unwrap(), [LOGIN]);
+        assert_ne!(r.hero().state, SessionState::Ended);
+    }
+
+    /// A start being sent to another machine has no record here to name:
+    /// what means it, by its words or as "it", waits for it and reaches it
+    /// there. What names another session does not wait.
+    #[test]
+    fn oc03_what_means_a_start_sent_elsewhere_waits_for_it() {
+        let there = || Decision::Started(SessionRef { title: "Make the hero calmer".into(), project: "shop".into(), machine: Some("laptop".into()), ..fake::session_ref() });
+        for (n, text, act) in [(0, "stop it", Act::Stop), (1, "stop the hero one", Act::Stop), (2, "also add a footer", Act::Message)] {
+            let mut r = Real::sent_away(&format!("away-{n}"), there());
+            r.types(text);
+            r.desk.pass(&r.bot, &r.m, now());
+            r.login_untouched();
+            assert_eq!(r.bot.said().len(), 1, "it waits: {:?}", r.bot.said());
+            r.place.gate.go.store(true, Ordering::SeqCst);
+            until("it reaches the other machine", || r.place.sent.lock().unwrap().len() == 2);
+            assert_eq!(r.place.sent.lock().unwrap()[1], Route::Continue { session: fake::SESSION.into(), act }, "{text}");
+            r.login_untouched();
+        }
+        let mut r = Real::sent_away("away-other", there());
+        r.types("stop the login one");
+        r.says("Stopped \"Fix the login test\"");
+        assert_eq!(*r.engine.stopped.lock().unwrap(), [LOGIN]);
+        r.place.gate.go.store(true, Ordering::SeqCst);
+        r.says("Started in shop");
+    }
+
+    /// "How is it going?" while a start is still being sent to another
+    /// machine, which has no record here, says it is worked on.
+    #[test]
+    fn oc03_how_it_is_going_tells_of_a_start_still_being_sent() {
+        let mut r = Real::sent_away("away-going", fake::started());
+        *r.m.sessions.lock().unwrap() = Some(r.held.list());
+        r.types("how is it going?");
+        let said = r.bot.said();
+        assert!(said.last().unwrap().ends_with("\n\nStill working on \"make the hero calmer in shop\""), "{said:?}");
+        r.place.gate.go.store(true, Ordering::SeqCst);
+        r.says("Started in");
+    }
+
+    /// The other machine refuses it: "stop it" typed meanwhile asks which,
+    /// and never stops the session before it.
+    #[test]
+    fn oc03_a_stop_for_a_start_that_was_refused_elsewhere_asks() {
+        let mut r = Real::sent_away("away-refused", fake::refused(gruntas_client::direction::failure::Failure::NotOptedIn));
+        r.types("stop it");
+        r.place.gate.go.store(true, Ordering::SeqCst);
+        let asked = |r: &Real| r.bot.said().iter().any(|t| t.starts_with("Which session?"));
+        for _ in 0..200 {
+            if asked(&r) {
+                break;
+            }
+            r.desk.pass(&r.bot, &r.m, now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(asked(&r), "{:?}", r.bot.said());
+        r.login_untouched();
+    }
+
+    /// The other machine does not answer in time, refuses it or asks: "stop
+    /// it" typed after that is said, or in the same look as the start, asks
+    /// which, and never stops the session before it.
+    #[test]
+    fn oc03_a_stop_after_a_start_that_came_to_nothing_elsewhere_asks() {
+        let no_answer = || Decision::Refused(Refusal { code: "no_answer".into(), line: "laptop did not answer in time. It may still start it there".into(), fix: Fix { label: "See what runs on laptop".into(), command: "gruntas status".into() } });
+        for (n, answer, says) in [(0, no_answer(), "It may still start it there"), (1, fake::asked(), "Where?")] {
+            let mut r = Real::sent_away(&format!("away-after-{n}"), answer.clone());
+            r.place.gate.go.store(true, Ordering::SeqCst);
+            r.says(says);
+            r.types("stop it");
+            r.says("Which session?");
+            r.login_untouched();
+
+            let mut r = Real::new(&format!("away-with-{n}"), |_| {}, Some(answer));
+            r.place.gate.go.store(true, Ordering::SeqCst);
+            r.bot.text(8, "make the hero calmer in shop");
+            r.bot.text(9, "stop it");
+            let asked = |r: &Real| r.bot.said().iter().any(|t| t.starts_with("Which session?"));
+            let started = Instant::now();
+            while !asked(&r) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never asked: {:?}", r.bot.said());
+                r.desk.pass(&r.bot, &r.m, now());
+            }
+            r.login_untouched();
+        }
+    }
+
+    /// A start that takes long is said once to be still starting, by its
+    /// title and project.
+    #[test]
+    fn oc03_a_start_that_takes_long_is_said_once_to_be_starting() {
+        let gate = Gate::new(GateAt::BeforeReady);
+        let mut r = Real::starting("still-starting", &gate);
+        *r.m.sessions.lock().unwrap() = Some(r.held.list());
+        r.desk = r.desk.paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::ZERO);
+        for _ in 0..3 {
+            r.desk.pass(&r.bot, &r.m, now());
+        }
+        let said = r.bot.said();
+        assert!(said.len() == 2 && said[1].starts_with("Still starting \"Make the hero calmer\" in shop"), "{said:?}");
+        gate.open();
+        r.says("Started in shop");
+    }
+
+    /// What a start came to once the assistant's run no longer waited for
+    /// it: a start gets its line, one that failed or asks says so.
+    #[test]
+    fn oc03_a_late_start_of_the_assistants_is_said_whatever_it_came_to() {
+        let d = dir("late");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        let mut desk = desk(&d);
+        for (n, decision, says) in [(1, fake::started(), "Started in"), (2, fake::refused(gruntas_client::direction::failure::Failure::NotOptedIn), "Nothing was started for \"fix the login test\""), (3, fake::asked(), "Nothing was started yet for \"fix the login test\"")] {
+            chat_route::late(&d, "fix the login test", n, &decision, now()).unwrap();
+            desk.pass(&bot, &m, now());
+            assert!(bot.said().len() == n as usize && bot.said().last().unwrap().starts_with(says), "{:?}", bot.said());
+        }
+        assert!(chat_route::said_for(&d, 1, now()), "a started one can be stopped from its line");
+    }
+
+    /// Text the action takes long to leave unplaced, on a machine that is
+    /// not the assistant's, still reaches the assistant's: never
+    /// acknowledged, and the chat told once that it waits.
+    #[test]
+    fn oc03_text_slow_to_leave_unplaced_stays_with_the_registry() {
+        let d = dir("slow-unplaced");
+        let slow = Arc::new(Slow::default());
+        let (bot, m) = (Bot::default(), Machine { slow: Some(slow.clone()), designated: false, ..Machine::new(&d) });
+        let mut desk = desk(&d);
+        bot.text(1, "why is it so slow?");
+        desk.pass(&bot, &m, now());
+        desk.pass(&bot, &m, now());
+        slow.go.store(true, Ordering::SeqCst);
+        until("it is left unplaced", || desk.take_placed());
+        for _ in 0..2 {
+            desk.pass(&bot, &m, now());
+        }
+        assert_eq!(bot.held.lock().unwrap().len(), 1, "left for the assistant's machine");
+        assert!(bot.said().len() == 1 && bot.said()[0].contains("Waiting for the assistant"), "{:?}", bot.said());
+        assert_eq!(slow.handed.lock().unwrap().len(), 1);
+        assert!(!chat_route::said_for(&d, 1, now()) && !desk.asker().waits());
+    }
+
+    /// "Is it done?" in reply to a message is about what that message says,
+    /// so it is the assistant's, with the message; one that names a session
+    /// is still answered from the facts.
+    #[test]
+    fn oc03_a_general_question_in_reply_to_a_message_is_the_assistants() {
+        let d = dir("quoted");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        *m.sessions.lock().unwrap() = Some(vec![fake::held_session()]);
+        let mut desk = desk(&d);
+        bot.reply(1, "is it done?", "The deploy to staging is running");
+        desk.pass(&bot, &m, now());
+        assert!(bot.said().is_empty(), "no list of sessions: {:?}", bot.said());
+        desk.asker().pass(&bot, &m, now());
+        assert_eq!(bot.said(), ["re: is it done?"]);
+        bot.reply(2, "is the login test done?", "The deploy to staging is running");
+        desk.pass(&bot, &m, now());
+        assert!(bot.said().last().unwrap().starts_with("Fix the login test"), "{:?}", bot.said());
+    }
+
+    /// `file` can't be written in `d`: its temporary file is a directory.
+    fn unwritable(d: &Path, file: &str) -> PathBuf {
+        let tmp = d.join(format!("{file}.{}.tmp", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        tmp
+    }
+
+    /// A message that can't be kept, or remembered as taken, is not acted
+    /// on: it stays with the registry, and is acted on once it can be.
+    #[test]
+    fn oc03_a_message_that_cannot_be_kept_stays_with_the_registry() {
+        for (i, file) in ["chat-asks.json", TAKEN].into_iter().enumerate() {
+            let d = dir(&format!("unkept-{i}"));
+            let (bot, m) = (Bot::default(), Machine::new(&d));
+            let mut desk = desk(&d);
+            let blocked = unwritable(&d, file);
+            bot.text(1, "make the hero calmer");
+            desk.pass(&bot, &m, now());
+            assert!(m.placed.lock().unwrap().is_empty(), "{file}");
+            assert_eq!(bot.held.lock().unwrap().len(), 1, "{file}: with the registry");
+            assert!(!desk.asker().waits(), "{file}");
+            std::fs::remove_dir(&blocked).unwrap();
+            desk.pass(&bot, &m, now());
+            desk.pass(&bot, &m, now());
+            assert_eq!(m.placed.lock().unwrap().len(), 1, "{file}: acted on once");
+            assert!(bot.held.lock().unwrap().is_empty(), "{file}");
+        }
+    }
+
+    /// A question whose run can't be recorded as started is not started, as
+    /// a restart would run it again: the chat says why, and it is not
+    /// counted.
+    #[test]
+    fn oc03_a_run_that_cannot_be_recorded_is_not_started() {
+        let d = dir("unrecorded");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        let mut desk = desk(&d);
+        bot.text(1, "why Stripe?");
+        desk.pass(&bot, &m, now());
+        unwritable(&d, "chat-asks.json");
+        desk.asker().pass(&bot, &m, now());
+        assert!(m.asked.lock().unwrap().is_empty());
+        assert!(bot.said().len() == 1 && bot.said()[0].contains("can't save its files"), "{:?}", bot.said());
+        assert!(!d.join("chat-requests.json").exists(), "not counted");
+    }
+
+    /// A record that does not read is set aside as it is, never written
+    /// over, and the chat is told once.
+    #[test]
+    fn oc03_a_record_that_does_not_read_is_set_aside_and_said() {
+        let d = dir("unread");
+        std::fs::write(d.join("chat-asks.json"), "{not json").unwrap();
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        // The items' desk leaves it to Gruntas's.
+        Desk::taking(d.clone(), Takes::Items).pass(&bot, &m, now());
+        let mut first = desk(&d);
+        bot.text(1, "make the hero calmer");
+        first.pass(&bot, &m, now());
+        first.pass(&bot, &m, now());
+        desk(&d).pass(&bot, &m, now());
+        let asides: Vec<_> = std::fs::read_dir(&d).unwrap().filter_map(Result::ok).filter(|f| f.file_name().to_string_lossy().starts_with("chat-asks.json.unread.")).collect();
+        assert!(asides.len() == 1 && std::fs::read(asides[0].path()).unwrap() == b"{not json", "{asides:?}");
+        let said = bot.said();
+        assert!(said.len() == 2 && said[0].contains("couldn't read which of your messages") && said[1].contains("Started in"), "{said:?}");
+    }
+
+    /// How work is going is answered with each session's facts, with no
+    /// run, when no account can run one.
+    #[test]
+    fn oc03_how_it_is_going_is_answered_from_the_facts_with_no_account() {
+        let d = dir("facts");
+        let (bot, mut m) = (Bot::default(), Machine::new(&d));
+        m.refuses = true;
+        m.work = Work { changed: Some(true), pr: None };
+        let started = |mins: i64| (now() - jiff::SignedDuration::from_mins(mins)).as_millisecond();
+        let hero = HeldSession { title: "Calmer hero".into(), project: "website".into(), started_ms: started(12), ..fake::held_session() };
+        let done = HeldSession { session: fake::OTHER.into(), title: "Minor polish".into(), project: "website".into(), state: SessionState::Idle, started_ms: started(125), ..fake::held_session() };
+        // Its end, with the PR, said on its route line.
+        let outcome: Outcome = serde_json::from_value(serde_json::json!({
+            "ended": { "session": done.session, "branch": done.branch, "changed": true, "end": "done" },
+            "pr": { "pr": "opened", "url": "https://github.com/acme/website/pull/7" },
+        }))
+        .unwrap();
+        chat_route::outcome(&d, &outcome, &done, now()).unwrap();
+        *m.sessions.lock().unwrap() = Some(vec![hero.clone(), done.clone()]);
+        let mut desk = desk(&d);
+        bot.text(1, "How is it going?");
+        let received = Instant::now();
+        desk.pass(&bot, &m, now());
+        assert!(received.elapsed() < AT_ONCE);
+        let said = bot.said().last().unwrap().clone();
+        assert_eq!(said, "Calmer hero · website\nRunning · 12 min · files changed\n\nMinor polish · website\nReady · 2 h · files changed\nhttps://github.com/acme/website/pull/7");
+        for hidden in [&hero.session, &done.session, &hero.worktree, &hero.machine] {
+            assert!(!said.contains(hidden.as_str()), "{hidden}: {said}");
+        }
+        assert!(!desk.asker().waits(), "no run is asked for");
+        // Said, and the daemon ended before it was taken: said again under
+        // the same id, which the registry shows once.
+        std::fs::remove_file(d.join(gruntas_harness::sync::chat::TAKEN)).unwrap();
+        bot.text(1, "How is it going?");
+        desk.pass(&bot, &m, now());
+        let ids: Vec<String> = bot.sent.lock().unwrap().iter().filter_map(|s| if let ChatSend::Message { id, text, .. } = s { (*text == said).then(|| id.clone()) } else { None }).collect();
+        assert!(ids.len() == 2 && ids[0] == ids[1], "{ids:?}");
+        // Another asking is another message.
+        bot.text(3, "How is it going?");
+        desk.pass(&bot, &m, now());
+        assert!(matches!(bot.sent.lock().unwrap().last(), Some(ChatSend::Message { id, .. }) if *id != ids[0]));
+        // One the facts can't answer is the assistant's, and says why not.
+        bot.text(2, "how is the newsletter going?");
+        desk.pass(&bot, &m, now());
+        desk.asker().pass(&bot, &m, now());
+        assert_eq!(bot.said().last().unwrap(), "no account can run the assistant");
+    }
+
+    /// Two questions asked in a row are both answered, in order, the second
+    /// told what the first was answered.
+    #[test]
+    fn oc03_two_questions_in_a_row_are_both_answered_in_order() {
+        let d = dir("two");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        m.go.store(false, Ordering::SeqCst);
+        let mut desk = desk(&d);
+        let asker = desk.asker();
+        bot.text(1, "why Stripe?");
+        desk.pass(&bot, &m, now());
+        std::thread::scope(|s| {
+            s.spawn(|| asker.pass(&bot, &m, now()));
+            until("the first run works", || m.asked.lock().unwrap().len() == 1);
+            bot.text(2, "and why not Adyen?");
+            desk.pass(&bot, &m, now());
+            m.go.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(bot.said(), ["re: why Stripe?", "re: and why not Adyen?"]);
+        assert!(!asker.waits());
+    }
+
+    /// A daemon that ends anywhere between taking a message and dealing
+    /// with it leaves one the next daemon answers, or says it can't: never
+    /// lost, never acted on twice.
+    #[test]
+    fn oc03_a_restart_neither_loses_a_message_nor_acts_on_it_twice() {
+        // `dies`, what was typed, whether the next daemon asks it again, and what it says.
+        for (i, (dies, text, asked, says)) in [
+            (Dies::Placing, "make the hero calmer", 0, "Gruntas restarted as it took \"make the hero calmer\"."),
+            (Dies::Placing, "why Stripe?", 0, "Gruntas restarted as it took \"why Stripe?\"."),
+            (Dies::Asked, "why Stripe?", 1, "re: why Stripe?"),
+            (Dies::Running, "why Stripe?", 0, "Gruntas restarted before it answered \"why Stripe?\". Ask it again"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let d = dir(&format!("restart-{i}"));
+            let (bot, m) = (Bot::default(), Machine::new(&d));
+            *m.dies.lock().unwrap() = Some(dies);
+            bot.text(1, text);
+            let delivered = bot.held.lock().unwrap().clone();
+            let mut first = desk(&d);
+            first.pass(&bot, &m, now());
+            first.asker().pass(&bot, &m, now());
+
+            // The next daemon, on what the first left as it ended; the
+            // registry delivers again what was never acknowledged.
+            let left = after(&d);
+            let (bot, next) = (Bot::default(), Machine::new(&left));
+            *bot.held.lock().unwrap() = delivered;
+            let mut second = desk(&left);
+            second.pass(&bot, &next, now());
+            second.asker().pass(&bot, &next, now());
+            assert!(next.placed.lock().unwrap().is_empty(), "{dies:?} {text}: never handed to the action again");
+            assert_eq!(next.asked.lock().unwrap().len(), asked, "{dies:?} {text}");
+            let said = bot.said();
+            assert!(said.len() == 1 && said[0].starts_with(says), "{dies:?} {text}: {said:?}");
+            assert!(bot.held.lock().unwrap().is_empty(), "{dies:?}: acknowledged");
+            // And once only: a third daemon has nothing left to say.
+            let third = desk(&left);
+            third.asker().pass(&bot, &next, now());
+            assert_eq!(bot.said().len(), 1, "{dies:?}");
+        }
+    }
+
+    /// A message kept but not yet taken as the daemon ended was never acted
+    /// on: the registry delivers it, and it is acted on once. One placed,
+    /// its route line said, says nothing more. Questions that waited behind
+    /// a run are answered, in order.
+    #[test]
+    fn oc03_a_restart_takes_up_what_waited() {
+        let d = dir("waited");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        *m.dies.lock().unwrap() = Some(Dies::Placing);
+        bot.text(1, "make the hero calmer");
+        let delivered = bot.held.lock().unwrap().clone();
+        desk(&d).pass(&bot, &m, now());
+        let left = after(&d);
+        // Not taken: the crash came between the two writes.
+        std::fs::remove_file(left.join(gruntas_harness::sync::chat::TAKEN)).unwrap();
+        let (bot, next) = (Bot::default(), Machine::new(&left));
+        *bot.held.lock().unwrap() = delivered;
+        let mut second = desk(&left);
+        second.asker().pass(&bot, &next, now());
+        second.pass(&bot, &next, now());
+        second.asker().pass(&bot, &next, now());
+        assert_eq!(next.placed.lock().unwrap().len(), 1);
+        assert_eq!(bot.said().len(), 1, "its route line alone: {:?}", bot.said());
+
+        // Placed, its line said, and the daemon ended before it said so here.
+        let d = dir("placed");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        *m.dies.lock().unwrap() = Some(Dies::Placing);
+        bot.text(1, "make the hero calmer");
+        desk(&d).pass(&bot, &m, now());
+        std::fs::copy(d.join(chat_route::LINES), after(&d).join(chat_route::LINES)).unwrap();
+        let bot = Bot::default();
+        desk(&after(&d)).asker().pass(&bot, &m, now());
+        assert!(bot.said().is_empty(), "{:?}", bot.said());
+
+        let d = dir("queued");
+        let (bot, m) = (Bot::default(), Machine::new(&d));
+        let mut first = desk(&d);
+        bot.text(1, "why Stripe?");
+        bot.text(2, "and why not Adyen?");
+        first.pass(&bot, &m, now());
+        drop(first);
+        desk(&d).asker().pass(&bot, &m, now());
+        assert_eq!(bot.said(), ["re: why Stripe?", "re: and why not Adyen?"]);
     }
 }

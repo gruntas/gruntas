@@ -144,6 +144,32 @@ fn r_host_3_a_host_publishes_refreshes_lapses_and_clears_its_presence() {
     assert_eq!(stored(p.addr), json!({ "presences": [] }));
 }
 
+/// One presence list read serves every caller in the process for
+/// `PRESENCES_FRESH`, whichever client asks: a lapse inside the window is
+/// not read again, and this device's own refresh reads the list again.
+#[test]
+fn a_presence_list_read_is_shared_until_this_device_writes_its_own() {
+    // The window a release build has; nextest runs this test in a process
+    // of its own.
+    unsafe { std::env::set_var("GRUNTAS_TEST_PRESENCES_FRESH_MS", "5000") };
+    let p = person();
+    let (host, phone) = (p.host.client(&p.url), p.phone.client(&p.url));
+    host.put_presence(b"announced", 10).unwrap();
+    assert!(phone.list_presences().unwrap()[0].online);
+
+    // Past its ttl by the registry's clock, but read inside the window, by
+    // another client of the process: the list held.
+    p.advance(11);
+    assert!(host.list_presences().unwrap()[0].online, "read again inside the window");
+
+    // This device refreshes: the next ask reads the registry.
+    host.put_presence(b"refreshed", 10).unwrap();
+    let listed = phone.list_presences().unwrap();
+    assert_eq!((listed[0].sealed.as_slice(), listed[0].online), (&b"refreshed"[..], true));
+    host.delete_presence().unwrap();
+    assert_eq!(phone.list_presences().unwrap(), vec![]);
+}
+
 /// R-HOST-3, R-E2E-1: what the stand-in keeps is the device, the sealed
 /// bytes and the times, nothing else — the `_presences` read ticket 122's
 /// test leans on.

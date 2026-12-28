@@ -15,6 +15,8 @@ pub mod auto;
 pub mod boards;
 pub mod brief_chat;
 pub mod chat;
+pub mod chat_asks;
+pub mod chat_progress;
 pub mod chat_route;
 pub mod commands;
 pub mod designated;

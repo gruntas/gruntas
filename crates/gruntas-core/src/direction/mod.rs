@@ -452,11 +452,17 @@ pub struct Request {
     /// the word of an origin it carries.
     #[serde(skip)]
     pub sent_from: Option<String>,
+    /// Its place among this machine's own requests, in the order they came
+    /// in, given by the action as it does (`Router::arrived`): two of them
+    /// can be carried out at once, and the focus is the later one's. Never
+    /// on the wire, and none for another machine's.
+    #[serde(skip)]
+    pub turn: Option<u64>,
 }
 
 impl Request {
     pub fn new(sentence: impl Into<String>, entrance: Entrance) -> Request {
-        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), sent_at_ms: None, attendance: None, remote: false, sent_from: None }
+        Request { sentence: sentence.into(), entrance, reply_to: None, project: None, harness: None, folder: None, wait: false, answers: Vec::new(), not: None, origin: None, intent: None, needs: Vec::new(), sent_at_ms: None, attendance: None, remote: false, sent_from: None, turn: None }
     }
 
     /// The answer to a question of `kind`, when the request carries one.

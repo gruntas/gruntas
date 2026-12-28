@@ -149,6 +149,9 @@ struct Forced {
 }
 
 impl Router for Forced {
+    fn arrived(&self, r: &Request) -> Option<u64> {
+        self.routing.arrived(r)
+    }
     fn route(&self, r: &Request) -> Routed {
         let fresh = r.not.is_none() && r.answer(AskKind::Project).is_none() && r.answer(AskKind::Session).is_none();
         match fresh.then(|| (self.force)(r)).flatten() {
