@@ -513,7 +513,9 @@ fn host_refusal(code: &str, line: &str) -> Refusal {
 }
 
 fn engine_refusal(e: crate::engine::EngineError) -> Refusal {
-    host_refusal(&e.code, &e.message)
+    // Its message names the session by its id, which no chat shows.
+    let line = if e.code == "session_busy" { "It is at work already, here or in another gruntas" } else { &e.message };
+    host_refusal(&e.code, line)
 }
 
 fn now_ms() -> i64 {
@@ -1028,6 +1030,13 @@ mod tests {
         assert_eq!((claude["sandbox"]["failIfUnavailable"].as_bool(), claude["sandbox"]["allowUnsandboxedCommands"].as_bool()), (Some(true), Some(false)));
         assert!(codex.contains(&format!("{hidden}\"=\"none\"")), "{codex}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// OC04, D19: a session at work elsewhere is refused without its id.
+    #[test]
+    fn oc04_a_busy_session_is_refused_without_its_id() {
+        let r = engine_refusal(crate::engine::EngineError::new("session_busy", format!("session {} is running in another gruntas. Wait for its turn to finish", fake::SESSION)));
+        assert_eq!((r.code.as_str(), r.line.as_str()), ("session_busy", "It is at work already, here or in another gruntas"));
     }
 
     /// D13: a chat-held start or turn is fenced; any other is not.
