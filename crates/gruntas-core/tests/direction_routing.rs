@@ -198,11 +198,50 @@ fn projects() -> Vec<Project> {
 
 /// A router over the board on a clock the test moves.
 fn router() -> (Routing, Arc<AtomicI64>) {
+    router_over(board())
+}
+
+fn router_over(board: Vec<HeldSession>) -> (Routing, Arc<AtomicI64>) {
+    let (r, _, clock) = router_and_held(board);
+    (r, clock)
+}
+
+/// The same, with the held sessions the test moves.
+fn router_and_held(board: Vec<HeldSession>) -> (Routing, Arc<FakeHeld>, Arc<AtomicI64>) {
     let clock = Arc::new(AtomicI64::new(NOW));
     let c = clock.clone();
-    let r = Routing::new(Arc::new(FakeHeld::with(board())), projects)
-        .with_clock(move || c.load(Ordering::SeqCst));
-    (r, clock)
+    let held = Arc::new(FakeHeld::with(board));
+    let r = Routing::new(held.clone(), projects).with_clock(move || c.load(Ordering::SeqCst));
+    (r, held, clock)
+}
+
+/// The board with work chats started: one running in cloud (3), one waiting
+/// in shop (20), two in web (17, 18), one done in keys (19), and one in
+/// shop-api whose machine does not say what started it (21).
+fn chat_board() -> Vec<HeldSession> {
+    use SessionState::*;
+    let mut all = board();
+    let cloud = all.iter_mut().find(|h| h.session == id(3)).unwrap();
+    cloud.entrance = Entrance::Chat;
+    all.extend(
+        [
+            (17, "Redo the hero", "web", Running, Entrance::Chat),
+            (18, "Polish the footer", "web", Waiting, Entrance::Assistant),
+            (19, "Rotate the deploy key", "keys", Idle, Entrance::Chat),
+            (20, "Round the totals", "shop", Waiting, Entrance::Chat),
+            (21, "Sign the hooks", "shop-api", Running, Entrance::Unknown),
+        ]
+        .map(|(n, title, project, state, entrance)| HeldSession {
+            session: id(n),
+            title: title.into(),
+            project: project.into(),
+            state,
+            entrance,
+            started_ms: NOW - 40 * MIN,
+            ..fake::held_session()
+        }),
+    );
+    all
 }
 
 fn req(sentence: &str, entrance: Entrance) -> Request {
@@ -878,6 +917,398 @@ fn reply_answered_with_the_waiting_session_gone_asks() {
     assert_eq!(asks(&gone.route(&q)), Some(AskKind::Session));
 }
 
+// ---- Running work a chat started ----
+
+/// A sentence from the Telegram chat.
+fn tg(sentence: &str) -> Request {
+    with(sentence, Entrance::Chat, |q| {
+        q.origin = Some(Origin::Chat {
+            chat: "telegram".into(),
+            message: 7,
+        })
+    })
+}
+
+fn tg_focus(r: &Routing, n: u32) {
+    focus(r, n, Entrance::Chat, tg("").origin);
+}
+
+/// `held`'s session `n`, moved.
+fn moved(held: &FakeHeld, n: u32, f: impl FnOnce(&mut HeldSession)) {
+    let mut all = held.held.lock().unwrap();
+    f(all.iter_mut().find(|h| h.session == id(n)).unwrap());
+}
+
+/// The question's choice ids.
+fn offered(routed: &Routed) -> Vec<String> {
+    match routed {
+        Routed::Ask(a) => a.choices.iter().map(|c| c.id.clone()).collect(),
+        other => panic!("asks, got {other:?}"),
+    }
+}
+
+fn picked(sentence: &str, choice: &str) -> Request {
+    let mut q = tg(sentence);
+    q.answers = vec![Answer {
+        kind: AskKind::NewOrReply,
+        choice: choice.into(),
+    }];
+    q
+}
+
+#[test]
+fn a_chats_focus_lasts_while_its_session_goes_and_15_minutes_after() {
+    use SessionState::*;
+    let hours = 5 * 60 * MIN;
+    for state in [Queued, Cloning, Running, Waiting] {
+        let (r, held, clock) = router_and_held(chat_board());
+        tg_focus(&r, 3);
+        moved(&held, 3, |h| h.state = state);
+        clock.store(NOW + hours, Ordering::SeqCst);
+        // Another entrance's focus set meanwhile drops no chat's.
+        focus(&r, 1, Entrance::Terminal, None);
+        assert_eq!(
+            r.route(&tg("make the hero darker")),
+            cont(3, Act::Message),
+            "{state:?}, hours on"
+        );
+    }
+    // Its turn ended hours after the last word to it: 15 minutes from then.
+    let after = |ended: Option<i64>, now: i64| {
+        let (r, held, clock) = router_and_held(chat_board());
+        tg_focus(&r, 3);
+        moved(&held, 3, |h| (h.state, h.ended_ms) = (Idle, ended));
+        clock.store(now, Ordering::SeqCst);
+        r.route(&tg("make the hero darker"))
+    };
+    let ended = NOW + hours;
+    assert_eq!(
+        after(Some(ended), ended + FOCUS_MS),
+        cont(3, Act::Message),
+        "at 15 minutes, still the focus"
+    );
+    assert_eq!(
+        asks(&after(Some(ended), ended + FOCUS_MS + 1)),
+        Some(AskKind::Project)
+    );
+    // An older record does not say when: 15 minutes from the last word.
+    assert_eq!(after(None, NOW + FOCUS_MS), cont(3, Act::Message));
+    assert_eq!(
+        asks(&after(None, NOW + FOCUS_MS + 1)),
+        Some(AskKind::Project)
+    );
+}
+
+#[test]
+fn a_chats_focus_follows_a_queued_start_under_the_id_it_begins_with() {
+    let (r, held, clock) = router_and_held(chat_board());
+    tg_focus(&r, 3);
+    moved(&held, 3, |h| {
+        h.session = id(30);
+        h.accepted_as = Some(id(3));
+    });
+    clock.store(NOW + 60 * MIN, Ordering::SeqCst);
+    assert_eq!(r.route(&tg("make the hero darker")), cont(30, Act::Message));
+    // A reply to its line, and [Not that one] on it, carry the first id too.
+    let mut reply = tg("make the hero darker");
+    reply.reply_to = Some(ReplyTo::Session { session: id(3) });
+    assert_eq!(r.route(&reply), cont(30, Act::Message));
+    let mut undone = tg("make the hero darker in cloud");
+    undone.not = Some(Not {
+        session: id(3),
+        undo: Undo::Message {
+            message: fake::MESSAGE.into(),
+        },
+    });
+    assert!(!offered(&r.route(&undone)).contains(&id(30)));
+}
+
+#[test]
+fn the_terminals_and_an_agents_focus_still_end_at_15_minutes() {
+    for e in [Entrance::Terminal, Entrance::Mcp] {
+        let (r, _, clock) = router_and_held(chat_board());
+        focus(&r, 3, e, None);
+        clock.store(NOW + FOCUS_MS + 1, Ordering::SeqCst);
+        assert_eq!(
+            asks(&r.route(&req("make the hero darker", e))),
+            Some(AskKind::Project),
+            "{e:?}, its session still running"
+        );
+    }
+}
+
+#[test]
+fn a_chat_naming_a_project_reaches_its_one_running_session_and_can_undo_it() {
+    let (r, _) = router_over(chat_board());
+    let s = "make the hero darker in cloud";
+    assert_eq!(r.route(&tg(s)), cont(3, Act::Message));
+    // [Not that one]: new work is one tap away, never that session again.
+    let undone = |answer: Option<&str>| {
+        let mut q = answer.map_or_else(|| tg(s), |a| picked(s, a));
+        q.not = Some(Not {
+            session: id(3),
+            undo: Undo::Message {
+                message: fake::MESSAGE.into(),
+            },
+        });
+        r.route(&q)
+    };
+    let choices = offered(&undone(None));
+    assert_eq!(choices[0], choice::NEW);
+    assert!(!choices.contains(&id(3)));
+    assert_eq!(
+        undone(Some(choice::NEW)),
+        start("cloud", "Make the hero darker")
+    );
+    assert_eq!(asks(&undone(Some(&id(3)))), Some(AskKind::Session));
+    // Another machine's start placed here is never read as a message.
+    let mut placed = tg(s);
+    placed.remote = true;
+    assert_eq!(r.route(&placed), start("cloud", "Make the hero darker"));
+}
+
+#[test]
+fn two_running_sessions_or_a_focus_elsewhere_ask_which_with_new_work() {
+    let (r, _) = router_over(chat_board());
+    let web = "make the hero darker in web";
+    let Routed::Ask(a) = r.route(&tg(web)) else {
+        panic!("asks")
+    };
+    assert_eq!(a.question, "New work, or a reply to one of these?");
+    assert_eq!(a.choices[0].label, "New work");
+    assert_eq!(a.choices[1].label, "Redo the hero");
+    assert_eq!(
+        offered(&Routed::Ask(a)),
+        [choice::NEW.to_string(), id(17), id(18)]
+    );
+    assert_eq!(r.route(&picked(web, &id(18))), cont(18, Act::Message));
+    assert_eq!(
+        r.route(&picked(web, choice::NEW)),
+        start("web", "Make the hero darker")
+    );
+    // Ask first's yes, to the start it named, starts it.
+    let mut yes = picked(web, choice::NEW);
+    yes.answers.push(Answer {
+        kind: AskKind::ConfirmStart,
+        choice: choice::YES.into(),
+    });
+    assert_eq!(r.route(&yes), start("web", "Make the hero darker"));
+    // One gone since it was offered is asked again, never guessed.
+    assert_eq!(asks(&r.route(&picked(web, &id(8)))), Some(AskKind::Session));
+    // The focus in another project: that one, and the one named.
+    let (r, _) = router_over(chat_board());
+    tg_focus(&r, 17);
+    assert_eq!(
+        offered(&r.route(&tg("make the hero darker in cloud"))),
+        [choice::NEW.to_string(), id(17), id(3)]
+    );
+}
+
+/// "claude" names no session where only Codex runs: not the Codex one.
+#[test]
+fn a_verb_whose_words_fit_no_session_never_reaches_the_one_running_there() {
+    let codex = || {
+        let mut all = chat_board();
+        all.retain(|h| h.session == id(3));
+        assert_eq!(all[0].harness, Harness::Codex);
+        all
+    };
+    for s in [
+        "ask claude to rework billing in cloud",
+        "continue the billing work in cloud",
+    ] {
+        for focused in [None, Some(3)] {
+            let (r, _) = router_over(codex());
+            if let Some(n) = focused {
+                tg_focus(&r, n);
+            }
+            assert_eq!(
+                offered(&r.route(&tg(s))),
+                [choice::NEW.to_string(), id(3)],
+                "{s}, focus {focused:?}"
+            );
+            assert_eq!(r.route(&picked(s, &id(3))), cont(3, Act::Message));
+        }
+    }
+    // Nothing a chat started runs there: new work, as before.
+    let (r, _) = router_over(chat_board());
+    assert_eq!(
+        r.route(&tg("continue the billing work in gruntas")),
+        start("gruntas", "Continue the billing work")
+    );
+}
+
+/// A harness's name with a project beside it: what is offered.
+#[test]
+fn a_harness_named_with_a_project_leaves_out_its_sessions_elsewhere() {
+    let s = "ask claude to rework billing in cloud";
+    let (r, _) = router_over(one_claude_board());
+    assert_eq!(offered(&r.route(&tg(s))), [choice::NEW.to_string(), id(3)]);
+    assert_eq!(
+        r.route(&picked(s, choice::NEW)),
+        start("cloud", "Ask claude to rework billing")
+    );
+    // One of several is in cloud: it, or new work, and never one elsewhere.
+    let (r, _) = router_over(chat_board());
+    assert_eq!(offered(&r.route(&tg(s))), [choice::NEW.to_string(), id(13)]);
+    assert_eq!(r.route(&picked(s, &id(13))), cont(13, Act::Message));
+    // A title with the harness's name in it may be the one meant.
+    let mut all = one_claude_board();
+    all[0].title = "Bump codex to 2".into();
+    let (r, _) = router_over(all);
+    assert_eq!(
+        offered(&r.route(&tg("ask codex to rework billing in cloud"))),
+        [choice::NEW.to_string(), id(3), id(1)]
+    );
+    // The project given beside the sentence counts as named in it.
+    let mut given = tg("ask claude to rework billing");
+    given.project = Some("cloud".into());
+    let (r, _) = router_over(one_claude_board());
+    assert_eq!(offered(&r.route(&given)), [choice::NEW.to_string(), id(3)]);
+    // A stop never takes the one elsewhere, nor new work.
+    let stop = tg("stop claude - it broke billing in cloud");
+    assert_eq!(asks(&r.route(&stop)), Some(AskKind::Session));
+}
+
+/// A reply, or a session named, with words that may say new work: asks.
+#[test]
+fn a_named_session_and_words_that_may_be_new_work_ask() {
+    let (r, _) = router_over(chat_board());
+    tg_focus(&r, 3);
+    let reply = |s: &str| {
+        let mut q = tg(s);
+        q.reply_to = Some(ReplyTo::Session { session: id(3) });
+        r.route(&q)
+    };
+    for s in [
+        "bump tokio as a separate task",
+        "start a new session for the footer",
+    ] {
+        assert_eq!(offered(&reply(s)), [choice::NEW.to_string(), id(3)], "{s}");
+    }
+    // A thing to build, or a no to new work, is for the session named.
+    for s in ["add a new task list", "don't do it as a separate task"] {
+        assert_eq!(reply(s), cont(3, Act::Message), "{s}");
+    }
+    assert_eq!(
+        r.route(&tg("tell it to add a new task list")),
+        cont(3, Act::Message)
+    );
+}
+
+/// Two machines may spell a project's case apart.
+#[test]
+fn a_project_held_in_another_case_is_the_same_project() {
+    let spelled = |n: u32, project: &str| {
+        let mut all = chat_board();
+        all.iter_mut().find(|h| h.session == id(n)).unwrap().project = project.into();
+        router_over(all).0
+    };
+    let s = "make the hero darker in cloud";
+    assert_eq!(spelled(3, "Cloud").route(&tg(s)), cont(3, Act::Message));
+    // As the focus, it is no focus elsewhere.
+    let r = spelled(3, "Cloud");
+    tg_focus(&r, 3);
+    assert_eq!(r.route(&tg(s)), cont(3, Act::Message));
+    // Rule 6, at the terminal: what waits there is asked about.
+    let docs = spelled(7, "Docs").route(&req("add a status badge in docs", Entrance::Terminal));
+    assert_eq!(asks(&docs), Some(AskKind::NewOrReply));
+    // [Wrong place] never offers the place it was.
+    let mut undone = tg(s);
+    undone.not = Some(Not {
+        session: id(3),
+        undo: Undo::Start,
+    });
+    let places = offered(&spelled(3, "Cloud").route(&undone));
+    assert!(!places.iter().any(|p| p.eq_ignore_ascii_case("cloud")));
+}
+
+#[test]
+fn a_queued_start_or_a_reply_to_stopped_work_asks_before_it_steers() {
+    let s = "make the hero darker in cloud";
+    // Queued, and not the focus: it may be about that start, or new work.
+    let (r, held, _) = router_and_held(chat_board());
+    moved(&held, 3, |h| h.state = SessionState::Queued);
+    assert_eq!(offered(&r.route(&tg(s))), [choice::NEW.to_string(), id(3)]);
+    tg_focus(&r, 3);
+    assert_eq!(r.route(&tg(s)), cont(3, Act::Message), "queued, the focus");
+    // A reply to work since stopped does not mean the one running there.
+    let (r, held, _) = router_and_held(chat_board());
+    moved(&held, 19, |h| h.state = SessionState::Ended);
+    let mut reply = tg(s);
+    reply.reply_to = Some(ReplyTo::Session { session: id(19) });
+    assert_eq!(offered(&r.route(&reply)), [choice::NEW.to_string(), id(3)]);
+}
+
+#[test]
+fn a_start_said_yes_to_is_never_a_message_to_one_begun_meanwhile() {
+    let (r, _) = router_over(chat_board());
+    let mut yes = tg("bump tokio in cloud");
+    yes.answers = vec![Answer {
+        kind: AskKind::ConfirmStart,
+        choice: choice::YES.into(),
+    }];
+    assert_eq!(r.route(&yes), start("cloud", "Bump tokio"));
+}
+
+/// A chat's "stop … if …" offers that session a message, never its end.
+#[test]
+fn a_chats_stop_that_goes_on_is_offered_as_a_message() {
+    let (r, _) = router_over(chat_board());
+    let s = "stop the health check if the db is down in cloud";
+    assert_eq!(offered(&r.route(&tg(s))), [choice::NEW.to_string(), id(3)]);
+    assert_eq!(r.route(&picked(s, &id(3))), cont(3, Act::Message));
+    assert_eq!(
+        r.route(&tg("stop everything if the db is down")),
+        Routed::Route(Route::StopAll),
+        "which confirms first"
+    );
+}
+
+/// The harness a chat's request asks for counts as one its sentence names.
+#[test]
+fn a_harness_asked_for_beside_the_sentence_is_not_the_other_ones() {
+    let (r, _) = router_over(chat_board());
+    let asked = |h: Harness| {
+        let mut q = tg("bump tokio in cloud");
+        q.harness = Some(h);
+        r.route(&q)
+    };
+    assert_eq!(asked(Harness::Codex), cont(3, Act::Message));
+    assert_eq!(
+        offered(&asked(Harness::Claude)),
+        [choice::NEW.to_string(), id(3)]
+    );
+}
+
+#[test]
+fn a_chats_new_work_is_new_even_beside_running_work() {
+    let (r, _) = router_over(chat_board());
+    tg_focus(&r, 3);
+    assert_eq!(
+        r.route(&tg("new work: bump tokio in cloud")),
+        start("cloud", "New work: bump tokio")
+    );
+    assert_eq!(
+        asks(&r.route(&tg("new: bump tokio"))),
+        Some(AskKind::Project),
+        "no project named: Where?, never the focus"
+    );
+    // Naming a session, by its words or as "it", the two disagree: it asks.
+    for s in [
+        "tell the checkout one to bump tokio as a separate task",
+        "tell it to bump tokio as a separate task",
+    ] {
+        let routed = r.route(&tg(s));
+        assert_eq!(asks(&routed), Some(AskKind::NewOrReply), "{s}");
+        assert_eq!(offered(&routed)[0], choice::NEW, "{s}");
+    }
+    // So in a reply.
+    let mut reply = tg("new work: bump tokio in cloud");
+    reply.reply_to = Some(ReplyTo::Session { session: id(3) });
+    assert_eq!(offered(&r.route(&reply)), [choice::NEW.to_string(), id(3)]);
+}
+
 // ---- Naming (D7) ----
 
 #[test]
@@ -998,6 +1429,558 @@ enum Want {
     Unplaced,
 }
 
+type Setup = Box<dyn Fn(&mut Request)>;
+
+/// A sentence, its entrance, the focus, what else the request carries, and
+/// what it must come to.
+type Case = (&'static str, Entrance, Option<u32>, Setup, Want);
+
+/// Sentences about new tasks and sessions that may ask for what a program
+/// does, or say where a bug shows, as well as for new work: each asks, over
+/// [`chat_board`], with no focus, its cloud session or the docs one.
+const MAYBE_NEW: [&str; 94] = [
+    "log each retry as a separate task in cloud",
+    "show every import as a new task in cloud",
+    "make checkout open in a new session in cloud",
+    "start fresh work on tokio in cloud",
+    "create a new task to clean up old carts every night in cloud",
+    "create a new agent to answer refunds in cloud",
+    "create a new session, then redirect to the cart in cloud",
+    "open a new session to Postgres in cloud",
+    "log all retries as a separate task in cloud",
+    "log failed retries as a new task in cloud",
+    "show imports as a new task in cloud",
+    "after logout, in a new session, the cart is empty in cloud",
+    "in a new session - the cart is empty in cloud",
+    "start a new session for users who log in again in cloud",
+    // Their close variants.
+    "create a new session to remember the cart in cloud",
+    "start a new session to Postgres in cloud",
+    "start a new task to clean up old carts in cloud",
+    "open a new session - the cart is empty in cloud",
+    "the cart is empty, in a new session in cloud",
+    "log all retries, as a separate task in cloud",
+    "separately log failed retries in cloud",
+    // New work, but in words that could be either.
+    "bump tokio in cloud as a separate task",
+    "new work, bump tokio in cloud",
+    "new, bump tokio in cloud",
+    // A session asked for in other words.
+    "start a new codex session in cloud to bump tokio",
+    "start another codex in cloud to bump tokio",
+    "start a second session in cloud to bump tokio",
+    "start codex in cloud to bump tokio",
+    "let's spin up an agent in cloud to bump tokio",
+    "bump tokio in cloud, as its own task",
+    "bump tokio in a session of its own in cloud",
+    "run two new jobs in cloud to bump tokio and serde",
+    "start another one in cloud to bump tokio",
+    "spin up another one in cloud to bump tokio",
+    "start another in cloud to bump tokio",
+    "bump tokio in cloud on its own",
+    "bump tokio in cloud in parallel",
+    "bump tokio in cloud, separate from the health check",
+    // The running one set aside.
+    "don't touch the running session, bump tokio in cloud",
+    "leave the health check alone and bump tokio in cloud",
+    "unrelated, bump tokio in cloud",
+    "bump tokio in cloud, not in the running session",
+    "bump tokio in cloud, don't use the running session",
+    "bump tokio in cloud independently",
+    "update the readme in cloud, separate to the health check",
+    "update the readme in cloud\u{2014}separate",
+    // A harness it does not run.
+    "start a new claude session in cloud to bump tokio",
+    "use claude to bump tokio in cloud",
+    "bump tokio in cloud with claude's help",
+    // "…, as a new …" after words that may describe a program.
+    "that shouldn't be shown, as a separate task in cloud",
+    "we can't ship that, as a separate task in cloud",
+    "treat a refresh, as a new session in cloud",
+    "answer refunds, as a separate agent in cloud",
+    "implement refunds, as a separate agent in cloud",
+    // So may a colon, a dash, or nothing.
+    "create a new session: set the cookie, then redirect in cloud",
+    "create a new session in cloud",
+    "open a new session in cloud",
+    "in a new session: the cart is empty in cloud",
+    "separate: header, footer in cloud",
+    "separate - header, footer in cloud",
+    "new - the cart is empty in cloud",
+    "separate work: home, office in cloud",
+    // It says it is new or separate, with no session word by it.
+    "this is separate, bump tokio in cloud",
+    "this is new: bump tokio in cloud",
+    "bump tokio in cloud, it's separate",
+    "another one: bump tokio in cloud",
+    "something else: bump tokio in cloud",
+    "new PR in cloud: bump tokio",
+    "bump tokio in cloud in a separate PR",
+    "bump tokio in cloud on a separate branch",
+    "not related to the health check: bump tokio in cloud",
+    "don't mix this with the health check: bump tokio in cloud",
+    // Their close variants.
+    "this is separate so bump tokio in cloud",
+    "bump tokio in cloud, keep it separate",
+    "a completely different thing - bump tokio in cloud",
+    "bump tokio in cloud in its own pull request",
+    "on another note, bump tokio in cloud",
+    "bump tokio in cloud, independent of the health check",
+    "nothing to do with the health check: bump tokio in cloud",
+    "this isn't part of the health check, bump tokio in cloud",
+    // A clause that only says so, by any name.
+    "new piece of work: bump tokio in cloud",
+    "separate piece of work, bump tokio in cloud",
+    "this is a new piece of work, a pricing page in cloud",
+    "I have a separate request for cloud: add a pricing page",
+    "do something separate in cloud: bump tokio",
+    "bump tokio in cloud, completely separate",
+    "bump tokio in cloud (separate)",
+    "bump tokio in cloud as something separate",
+    // Their close variants.
+    "bump tokio in cloud as something new",
+    "I have a separate request for cloud to add a pricing page",
+    "separate request\nadd a pricing page in cloud",
+    "make this a separate request: add a pricing page in cloud",
+    "bump tokio in cloud, a separate request",
+    "bump tokio in cloud, should be separate",
+];
+
+/// Follow-ups with those words about what is built: each goes to the cloud
+/// session, with no focus or that one.
+const NOT_NEW: [&str; 8] = [
+    "add a new hero in cloud",
+    "add a new hero, darker than the old one in cloud",
+    "replace the old hero with the new one in cloud",
+    "separate the header from the hero in cloud",
+    "put the total on its own line in cloud",
+    "make the hero darker, it's too bright in cloud",
+    "I want you to add a new hero, darker than the old one in cloud",
+    "make the hero darker, a different blue in cloud",
+];
+
+/// A chat's stops that may say what the work is to do: each asks, with no
+/// focus, the cloud session or another as it.
+const MAYBE_STOP: [&str; 11] = [
+    "stop the health check if the db is down in cloud",
+    "stop the health check, if the db is down in cloud",
+    "stop the health check to save connections in cloud",
+    "stop the health check with a timeout in cloud",
+    "stop the health check that pings the db in cloud",
+    "stop if the db is down in cloud",
+    "stop the health check, it should only run at night in cloud",
+    "stop the health check: only run it at night in cloud",
+    "stop the health check - it should only run at night in cloud",
+    "stop the health check, run it at night in cloud",
+    "stop the health check - just move it to a cron job in cloud",
+];
+
+/// Running work a chat started, over [`chat_board`].
+fn chat_cases() -> Vec<Case> {
+    let mut cases = chat_acts();
+    for s in MAYBE_NEW.into_iter().chain(MAYBE_STOP) {
+        for focus in [None, Some(3), Some(7)] {
+            cases.push((
+                s,
+                Entrance::Chat,
+                focus,
+                Box::new(|_: &mut Request| {}),
+                Want::Asks(AskKind::NewOrReply),
+            ));
+        }
+    }
+    for s in NOT_NEW {
+        for focus in [None, Some(3)] {
+            cases.push((
+                s,
+                Entrance::Chat,
+                focus,
+                Box::new(|_: &mut Request| {}),
+                Want::Act(cont(3, Act::Message)),
+            ));
+        }
+    }
+    cases
+}
+
+/// [`chat_board`] with one Claude session, in gruntas (1), beside the Codex
+/// one a chat started in cloud (3).
+fn one_claude_board() -> Vec<HeldSession> {
+    let mut all = chat_board();
+    all.retain(|h| [id(1), id(3)].contains(&h.session));
+    all
+}
+
+/// A harness's name with a project named beside it, over
+/// [`one_claude_board`]: never the session in another project.
+fn one_claude_cases() -> Vec<Case> {
+    let mut cases: Vec<Case> = Vec::new();
+    let mut case = |s, entrance, focus, want| {
+        cases.push((s, entrance, focus, Box::new(|_: &mut Request| {}), want));
+    };
+    for s in [
+        "ask claude to rework billing in cloud",
+        "tell claude to use cents in cloud",
+        "ask the claude one to use cents in cloud",
+    ] {
+        for focus in [None, Some(3), Some(1)] {
+            case(s, Entrance::Chat, focus, Want::Asks(AskKind::NewOrReply));
+        }
+    }
+    let to = |n| Want::Act(cont(n, Act::Message));
+    // There, or with no project named, the name singles it out.
+    case(
+        "tell claude to use cents in gruntas",
+        Entrance::Chat,
+        None,
+        to(1),
+    );
+    case(
+        "tell codex to use cents in cloud",
+        Entrance::Chat,
+        None,
+        to(3),
+    );
+    case("tell claude to use cents", Entrance::Chat, Some(3), to(1));
+    // Title words beat the project.
+    case(
+        "tell the login one to use cents in cloud",
+        Entrance::Chat,
+        None,
+        to(1),
+    );
+    // No session runs in docs: new work there.
+    case(
+        "ask claude to rework billing in docs",
+        Entrance::Chat,
+        None,
+        Want::Act(start("docs", "Ask claude to rework billing")),
+    );
+    // The terminal's as before.
+    case(
+        "tell claude to use cents in cloud",
+        Entrance::Terminal,
+        None,
+        to(1),
+    );
+    cases
+}
+
+fn chat_acts() -> Vec<Case> {
+    use Entrance::*;
+    let none = |_: &mut Request| {};
+    vec![
+        // One chat-started session running there, or waiting: it takes it.
+        (
+            "make the hero darker in cloud",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "make the hero darker in cloud",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "use cents in shop",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(20, Act::Message)),
+        ),
+        // Two, or a focus elsewhere: asks.
+        (
+            "make the hero darker in web",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "make the hero darker in web",
+            Chat,
+            Some(17),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "make the hero darker in cloud",
+            Chat,
+            Some(17),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "bump tokio in gruntas",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // Only terminal-started work there, or a turn done: as before.
+        (
+            "bump tokio in gruntas",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(start("gruntas", "Bump tokio")),
+        ),
+        (
+            "add a status badge on the docs repo",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "rotate the signing key in keys",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(start("keys", "Rotate the signing key")),
+        ),
+        // The focus there but done, or a machine that does not say what
+        // started its session: cannot tell.
+        (
+            "rotate the signing key in keys",
+            Chat,
+            Some(19),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "retry twice in shop-api",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // The focus with no project named.
+        (
+            "make the hero darker",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "add a new task list",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // It says it is new or separate work.
+        (
+            "new work: bump tokio in cloud",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "New work: bump tokio")),
+        ),
+        (
+            "bump tokio in cloud, as a separate task",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "Bump tokio, as a separate task")),
+        ),
+        (
+            "start a new session to bump tokio in web",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("web", "Start a new session to bump tokio")),
+        ),
+        (
+            "new: bump tokio",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "add a new task list in cloud",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // Words that name another session, or none: never the one there.
+        (
+            "continue the billing work in cloud",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "continue the billing work in cloud",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "continue to rework billing in cloud",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // Several Claude sessions are held, one of them in cloud.
+        (
+            "ask claude to rework billing in cloud",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        // Plainly new.
+        (
+            "create a new session in cloud to bump tokio",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "Create a new session to bump tokio")),
+        ),
+        (
+            "open a new session in cloud to bump tokio",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "Open a new session to bump tokio")),
+        ),
+        (
+            "new session in cloud to bump tokio",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "New session to bump tokio")),
+        ),
+        (
+            "start a new session in cloud",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "Start a new session")),
+        ),
+        (
+            "new: add a health check in cloud",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "New: add a health check")),
+        ),
+        // A harness named with no project: the focus, only if it runs it.
+        (
+            "start a new claude session to bump tokio",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "start a new claude session to bump tokio",
+            Chat,
+            Some(7),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "start a new claude session to bump tokio",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Asks(AskKind::Project),
+        ),
+        (
+            "use claude to bump tokio",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "bump tokio with codex",
+            Chat,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        // A stop that names it and no more, or says why after a dash.
+        (
+            "stop the health check in cloud",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(3, Act::Stop)),
+        ),
+        (
+            "stop the health check - it broke",
+            Chat,
+            None,
+            Box::new(none),
+            Want::Act(cont(3, Act::Stop)),
+        ),
+        // The terminal's stop, as before.
+        (
+            "stop the health check if the db is down in cloud",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Act(cont(3, Act::Stop)),
+        ),
+        // The terminal and agents: rule 3 as before.
+        (
+            "use claude to bump tokio",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+        (
+            "continue the billing work in cloud",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Act(start("cloud", "Continue the billing work")),
+        ),
+        (
+            "make the hero darker in cloud",
+            Terminal,
+            None,
+            Box::new(none),
+            Want::Act(start("cloud", "Make the hero darker")),
+        ),
+        (
+            "make the hero darker in cloud",
+            Mcp,
+            Some(3),
+            Box::new(none),
+            Want::Act(start("cloud", "Make the hero darker")),
+        ),
+        (
+            "make the hero darker in web",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Asks(AskKind::NewOrReply),
+        ),
+        (
+            "new work: bump tokio",
+            Terminal,
+            Some(3),
+            Box::new(none),
+            Want::Act(cont(3, Act::Message)),
+        ),
+    ]
+}
+
 #[test]
 fn thirty_sentences_route_with_0_wrong_acts() {
     use Entrance::*;
@@ -1008,8 +1991,7 @@ fn thirty_sentences_route_with_0_wrong_acts() {
         })
     }
     let none = |_: &mut Request| {};
-    type Setup = Box<dyn Fn(&mut Request)>;
-    let cases: Vec<(&str, Entrance, Option<u32>, Setup, Want)> = vec![
+    let cases: Vec<Case> = vec![
         // The spec's examples.
         (
             "stop the checkout one",
@@ -1519,9 +2501,17 @@ fn thirty_sentences_route_with_0_wrong_acts() {
         ),
     ];
     assert!(cases.len() >= 30, "{}", cases.len());
+    let mut wrong = wrong_acts(board, &cases);
+    wrong.extend(wrong_acts(chat_board, &chat_cases()));
+    wrong.extend(wrong_acts(one_claude_board, &one_claude_cases()));
+    assert!(wrong.is_empty(), "wrong acts:\n{}", wrong.join("\n"));
+}
+
+/// The `cases` that came to anything else, each on a fresh `board`.
+fn wrong_acts(board: fn() -> Vec<HeldSession>, cases: &[Case]) -> Vec<String> {
     let mut wrong = Vec::new();
-    for (sentence, entrance, focused, setup, want) in &cases {
-        let (r, _) = router();
+    for (sentence, entrance, focused, setup, want) in cases {
+        let (r, _) = router_over(board());
         let mut q = req(sentence, *entrance);
         setup(&mut q);
         if let Some(n) = focused {
@@ -1552,7 +2542,7 @@ fn thirty_sentences_route_with_0_wrong_acts() {
             ));
         }
     }
-    assert!(wrong.is_empty(), "wrong acts:\n{}", wrong.join("\n"));
+    wrong
 }
 
 // ---- The sweep: names route by D7, and instruction words pick a session
@@ -1687,13 +2677,21 @@ impl Sweep {
     }
 }
 
+/// Whether a chat's stop goes on past its name: it asks, and never stops.
+fn stop_goes_on(at: SweepAt, ending: &str) -> bool {
+    at.entrance == Entrance::Chat
+        && at.act == Act::Stop
+        && ending.contains(|c: char| c.is_alphabetic())
+}
+
 /// What a named sentence should route to, by D7.
 fn names_want(at: SweepAt, names: Names, ending: &str, soft: bool) -> Want {
     let to = |n: u32| Want::Act(cont(n, at.act));
     let ask = Want::Asks(AskKind::Session);
     match names {
-        Names::Pronoun => at.focused.map(to).unwrap_or(ask),
         Names::ReadsOn if soft && !ending.is_empty() => to(at.instructed),
+        _ if stop_goes_on(at, ending) => Want::Asks(AskKind::NewOrReply),
+        Names::Pronoun => at.focused.map(to).unwrap_or(ask),
         Names::Vague | Names::ReadsOn | Names::Two => ask,
         Names::One(n) => to(n),
     }
@@ -1764,6 +2762,10 @@ fn lead_want(at: SweepAt, suffix: &str, named: Option<&str>) -> Lead {
         (Some(f), _) => Lead::Cont(f),
         (None, Some(n)) => Lead::Cont(n),
         (None, None) if at.act == Act::Stop => Lead::Asks(AskKind::Session),
+        // From a chat, a focus in another project asks before new work.
+        (None, None) if at.entrance == Entrance::Chat && at.focused.is_some() => {
+            Lead::Asks(AskKind::NewOrReply)
+        }
         (None, None) => match named {
             Some("docs") => Lead::Asks(AskKind::NewOrReply),
             Some(p) => Lead::Start(p.into()),
@@ -1805,7 +2807,11 @@ fn sweep_lead(
         ..
     } = at;
     let sentence = format!("{verb}{lead}{instruction}{suffix}");
-    let want = lead_want(at, suffix, named);
+    let want = if stop_goes_on(at, lead) {
+        Lead::Asks(AskKind::NewOrReply)
+    } else {
+        lead_want(at, suffix, named)
+    };
     let q = with(&sentence, entrance, |q| {
         q.project = given.map(str::to_string)
     });
@@ -1821,6 +2827,7 @@ fn sweep_lead(
 /// "tell the one that fix the login test" names the login test's session;
 /// and a leading end or dash (`{verb} to {instruction}`) leaves no name,
 /// so the instruction's words are the evidence, weighed against the focus.
+/// A chat's stop that goes on past its name asks (`stop_goes_on`).
 #[test]
 fn the_sweep_names_route_by_d7() {
     let mut sweep = Sweep::default();
@@ -1940,16 +2947,18 @@ fn oc03_what_means_a_start_with_no_record_yet_waits_then_asks() {
         r.acted(q, &fake::asked());
     };
     // Not routed yet, and then with nothing to name it by but its words.
-    let hero = comes_in(&r, "make the hero calmer in shop");
+    // Plainly new work, which a chat starts beside the session it is on.
+    let hero = comes_in(&r, "new work: make the hero calmer in shop");
     waits(&comes_in(&r, "stop it"), AskKind::Session);
-    assert_eq!(r.route(&hero), start("shop", "Make the hero calmer"));
+    let begins = start("shop", "New work: make the hero calmer");
+    assert_eq!(r.route(&hero), begins);
     waits(&comes_in(&r, "stop it"), AskKind::Session);
     waits(&comes_in(&r, "stop the hero one"), AskKind::Session);
     waits(&comes_in(&r, "also add a footer"), AskKind::Project);
     let named = comes_in(&r, "stop the onboarding one");
-    let work = comes_in(&r, "bump serde in cloud");
+    let work = comes_in(&r, "new work: bump serde in cloud");
     at_once(&named, cont(7, Act::Stop));
-    at_once(&work, start("cloud", "Bump serde"));
+    at_once(&work, start("cloud", "New work: bump serde"));
 }
 
 /// New work that ends with no session, whatever it says, is no reason for
@@ -1961,8 +2970,9 @@ fn oc03_a_start_that_ends_with_no_session_leaves_stop_it_asking() {
     for ended in [refused, fake::confirm()] {
         let (r, _) = router();
         focus(&r, 3, Entrance::Chat, telegram());
-        let hero = comes_in(&r, "make the hero calmer in shop");
-        r.route(&hero);
+        let hero = comes_in(&r, "new work: make the hero calmer in shop");
+        let begins = start("shop", "New work: make the hero calmer");
+        assert_eq!(r.route(&hero), begins);
         let stop = comes_in(&r, "stop it");
         std::thread::scope(|s| {
             let routed = s.spawn(|| r.route(&stop));
@@ -2019,11 +3029,13 @@ fn oc03_stop_it_is_about_what_came_in_before_it() {
     let refused = fake::refused(gruntas_core::direction::failure::Failure::NoClone);
     let (r, _) = router();
     focus(&r, 3, Entrance::Chat, telegram());
-    let first = comes_in(&r, "make the hero calmer in shop");
-    r.route(&first);
+    let first = comes_in(&r, "new work: make the hero calmer in shop");
+    let begins = start("shop", "New work: make the hero calmer");
+    assert_eq!(r.route(&first), begins);
     let stop = comes_in(&r, "stop it");
-    let second = comes_in(&r, "make the footer calmer in web");
-    r.route(&second);
+    let second = comes_in(&r, "new work: make the footer calmer in web");
+    let begins = start("web", "New work: make the footer calmer");
+    assert_eq!(r.route(&second), begins);
     r.acted(&first, &refused);
     r.acted(&second, &refused);
     assert_eq!(asks(&r.route(&stop)), Some(AskKind::Session));
@@ -2056,4 +3068,203 @@ fn oc03_a_stop_that_replies_to_a_session_stops_it_not_the_focus() {
         q.reply_to = Some(ReplyTo::Session { session: id(6) });
     });
     assert_eq!(r.route(&stop), cont(6, Act::Stop));
+}
+
+// ---- A chat's running work, with requests at once (OC03 and OC05) ----
+
+/// A session a chat started in shop, as the start path holds it.
+fn hero_held(n: u32, state: SessionState) -> HeldSession {
+    HeldSession {
+        session: id(n),
+        title: "Make the hero calmer".into(),
+        project: "shop".into(),
+        entrance: Entrance::Chat,
+        state,
+        started_ms: NOW,
+        ..fake::held_session()
+    }
+}
+
+/// A chat's start, held and then begun under its harness's id, is what a
+/// follow-up hours later is about, by the focus and by its project; and for
+/// 15 minutes past its turn, whatever other entrances did meanwhile.
+#[test]
+fn a_chats_start_begun_under_a_new_id_is_followed_up_hours_later() {
+    use SessionState::*;
+    let (r, held, clock) = router_and_held(board());
+    let hero = comes_in(&r, "make the hero calmer in shop");
+    assert_eq!(r.route(&hero), start("shop", "Make the hero calmer"));
+    held.put(hero_held(90, Queued));
+    r.accepted(&hero, &id(90));
+    r.began(&id(90), &id(91));
+    held.put(HeldSession {
+        accepted_as: Some(id(90)),
+        ..hero_held(91, Running)
+    });
+    held.remove(&id(90));
+    let mut started = fake::started();
+    if let gruntas_core::direction::Decision::Started(s) = &mut started {
+        s.session = id(91);
+    }
+    r.acted(&hero, &started);
+    let later = NOW + 5 * 60 * MIN;
+    clock.store(later, Ordering::SeqCst);
+    // Another entrance's request drops what is past its time, never this.
+    let mut other = req("tell the pairing task to rebase", Entrance::Terminal);
+    other.turn = r.arrived(&other);
+    assert_eq!(r.route(&other), cont(6, Act::Message));
+    for s in ["make it darker", "make the hero darker in shop"] {
+        let q = comes_in(&r, s);
+        clock.fetch_add(60 * MIN, Ordering::SeqCst);
+        assert_eq!(r.route(&q), cont(91, Act::Message), "{s}");
+    }
+    let ended = later + 5 * 60 * MIN;
+    moved(&held, 91, |h| (h.state, h.ended_ms) = (Idle, Some(ended)));
+    clock.store(ended + FOCUS_MS, Ordering::SeqCst);
+    // Not from a message just sent: from its end.
+    let fresh = |at: i64| {
+        let (r, held, clock) = router_and_held(board());
+        held.put(hero_held(90, Running));
+        r.accepted(&comes_in(&r, "make the hero calmer in shop"), &id(90));
+        moved(&held, 90, |h| (h.state, h.ended_ms) = (Idle, Some(ended)));
+        clock.store(at, Ordering::SeqCst);
+        r.route(&comes_in(&r, "make it darker"))
+    };
+    assert_eq!(r.route(&comes_in(&r, "stop it")), cont(91, Act::Stop));
+    assert_eq!(fresh(ended + FOCUS_MS), cont(90, Act::Message));
+    assert_eq!(asks(&fresh(ended + FOCUS_MS + 1)), Some(AskKind::Project));
+}
+
+/// `New work, or a reply to …?` left unanswered is not the end of a chat's
+/// focus: the next message is still about the session going, hours on. "Stop
+/// it" asks, and so does everything after an undo.
+#[test]
+fn a_question_whether_it_is_new_leaves_a_chats_focus_to_messages() {
+    let (r, _, clock) = router_and_held(chat_board());
+    tg_focus(&r, 3);
+    let hour = |n: i64| clock.store(NOW + n * 60 * MIN, Ordering::SeqCst);
+    for n in 1..4 {
+        hour(n);
+        let q = comes_in(&r, "add a new task list");
+        let asked = r.route(&q);
+        assert_eq!(asks(&asked), Some(AskKind::NewOrReply));
+        r.acted(&q, &fake::asked());
+    }
+    hour(5);
+    let stop = r.route(&comes_in(&r, "stop it"));
+    assert_eq!(asks(&stop), Some(AskKind::Session), "{stop:?}");
+    let next = comes_in(&r, "make the hero darker");
+    assert_eq!(r.route(&next), cont(3, Act::Message));
+    assert_eq!(r.route(&comes_in(&r, "stop it")), cont(3, Act::Stop));
+    // [Not that one] rules the session out: no message goes back to it.
+    let mut undone = tg("make the hero darker in cloud");
+    undone.not = Some(Not {
+        session: id(3),
+        undo: Undo::Message {
+            message: fake::MESSAGE.into(),
+        },
+    });
+    undone.turn = r.arrived(&undone);
+    assert_eq!(asks(&r.route(&undone)), Some(AskKind::NewOrReply));
+    let next = r.route(&comes_in(&r, "make the hero darker"));
+    assert_eq!(asks(&next), Some(AskKind::Project));
+}
+
+/// The terminal's own `New work, or a reply to …?` still leaves no focus.
+#[test]
+fn a_question_whether_it_is_new_ends_the_terminals_focus() {
+    let (r, _) = router();
+    focus(&r, 3, Entrance::Terminal, None);
+    let waiting = r.route(&req("add a status badge in docs", Entrance::Terminal));
+    assert_eq!(asks(&waiting), Some(AskKind::NewOrReply));
+    let next = r.route(&req("make the hero darker", Entrance::Terminal));
+    assert_eq!(asks(&next), Some(AskKind::Project));
+}
+
+/// A project named beside a start with no record yet: waited for only where
+/// it may be what the sentence is about, or work elsewhere; never where the
+/// answer is a question whichever it is.
+#[test]
+fn a_named_project_waits_for_a_start_only_where_that_can_change_the_answer() {
+    let hold = std::time::Duration::from_millis(300);
+    let timed = |r: &Routing, s: &str| {
+        let q = comes_in(r, s);
+        let at = std::time::Instant::now();
+        let routed = r.route(&q);
+        r.acted(&q, &fake::asked());
+        (routed, at.elapsed() >= hold)
+    };
+    let (r, _) = router_over(chat_board());
+    let r = r.with_hold(hold);
+    let hero = comes_in(&r, "new work: make the hero calmer in gruntas");
+    let begins = start("gruntas", "New work: make the hero calmer");
+    assert_eq!(r.route(&hero), begins);
+    // Two run in web, and one that may be new work in cloud: asks at once.
+    for (s, offers) in [
+        ("make the hero darker in web", vec![id(17), id(18)]),
+        ("add a new task list in cloud", vec![id(3)]),
+        ("use claude to bump tokio in cloud", vec![id(3)]),
+    ] {
+        let (routed, waited) = timed(&r, s);
+        assert_eq!(offered(&routed)[1..], offers, "{s}");
+        assert!(!waited, "{s}");
+    }
+    // One runs in cloud, none a chat's in gruntas: that start may be the
+    // focus elsewhere, or there. Past the wait it asks, and guesses nothing.
+    for s in ["make it darker in cloud", "make it darker in gruntas"] {
+        let (routed, waited) = timed(&r, s);
+        assert_eq!(asks(&routed), Some(AskKind::NewOrReply), "{s}");
+        assert!(waited, "{s}");
+    }
+    // Held in time, it is what the sentence is about.
+    let (r, held, _) = router_and_held(board());
+    let hero = comes_in(&r, "make the hero calmer in shop");
+    r.route(&hero);
+    let follow = comes_in(&r, "make it darker in shop");
+    std::thread::scope(|s| {
+        let routed = s.spawn(|| r.route(&follow));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        held.put(hero_held(90, SessionState::Queued));
+        r.accepted(&hero, &id(90));
+        assert_eq!(routed.join().unwrap(), cont(90, Act::Message));
+    });
+}
+
+/// A chat's start another machine took is a chat's before that machine
+/// announces it, and one session once it does, under a new id too.
+#[test]
+fn a_chats_start_on_another_machine_takes_its_follow_up_before_it_is_announced() {
+    let sent = || {
+        let (r, held, _) = router_and_held(board());
+        let hero = comes_in(&r, "make the hero calmer in shop");
+        assert_eq!(r.route(&hero), start("shop", "Make the hero calmer"));
+        let mut started = fake::started();
+        if let gruntas_core::direction::Decision::Started(s) = &mut started {
+            (s.session, s.project) = (id(90), "shop".into());
+            s.state = SessionState::Running;
+        }
+        r.acted(&hero, &started);
+        (r, held)
+    };
+    // Not the focus of the chat asking: known by what started it alone.
+    let elsewhere = |s: &str| {
+        with(s, Entrance::Chat, |q| {
+            q.origin = Some(Origin::Chat {
+                chat: "slack".into(),
+                message: 1,
+            })
+        })
+    };
+    let (r, held) = sent();
+    let s = "make the hero darker in shop";
+    assert_eq!(r.route(&elsewhere(s)), cont(90, Act::Message));
+    held.put(HeldSession {
+        accepted_as: Some(id(90)),
+        ..hero_held(91, SessionState::Running)
+    });
+    assert_eq!(r.route(&elsewhere(s)), cont(91, Act::Message));
+    assert_eq!(
+        r.route(&comes_in(&r, "make it darker")),
+        cont(91, Act::Message)
+    );
 }
