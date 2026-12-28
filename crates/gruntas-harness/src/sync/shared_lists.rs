@@ -1054,28 +1054,43 @@ pub enum Standing {
     /// Another machine's, `ended` once that machine says the holder's
     /// session ended.
     Theirs { ended: bool },
+    /// In no store read now, nor does one say who ran its holder: this
+    /// machine's if it did, else a copy of one in a shared project's store
+    /// that isn't open here now. Who asks tells them apart.
+    Unheld,
     /// Not known now: the store is not read.
     Unread,
 }
 
-/// `lists`' standings (`Shared::standings`), each in the store that holds
-/// it: the person's, or its shared project's. One no store holds is this
-/// machine's own, not a copy, as is a local project's and a session's
-/// permissions list. Every one is this machine's in a process with no store
-/// (`shares`). Blocking.
+/// `lists`' standings (`standings_with`), through the process's stores.
+/// Every one is this machine's in a process with no store (`shares`).
+/// Blocking.
 pub fn standings(lists: &[(&str, &str, &str)]) -> Vec<Standing> {
-    if !shares() {
-        return vec![Standing::Mine; lists.len()];
-    }
-    let synced = |project: &str, key: &str| gruntas_client::project::syncs(project) && !key.starts_with(gruntas_client::permission::LIST_PREFIX);
-    if !lists.iter().any(|(p, k, _)| synced(p, k)) {
+    if !shares() || !lists.iter().any(|(p, k, _)| synced(p, k)) {
         return vec![Standing::Mine; lists.len()];
     }
     let Some(shared) = installed() else {
         return lists.iter().map(|(p, k, _)| if synced(p, k) { Standing::Unread } else { Standing::Mine }).collect();
     };
+    standings_with(&shared, |p| super::project_share::scope_for(p).map(|s| s.lists.clone()), lists)
+}
+
+/// Whether `project`'s list `key` goes to a store: not a local project's,
+/// nor a session's permissions list.
+fn synced(project: &str, key: &str) -> bool {
+    gruntas_client::project::syncs(project) && !key.starts_with(gruntas_client::permission::LIST_PREFIX)
+}
+
+/// `lists`' standings (`Shared::standings`), each in the store that holds
+/// it: the person's, `shared`, or its shared project's, as `scope` finds
+/// it. One that goes to no store is this machine's own. No `scope` for a
+/// project isn't proof it has none: its workspace may not read now, or its
+/// people list be stale. So one no store read holds is this machine's only
+/// when the person's store says it ran the holder; where that says another
+/// did, it waits for the store that holds it; else it is `Unheld`.
+pub fn standings_with(shared: &Shared, scope: impl Fn(&str) -> Option<Arc<Shared>>, lists: &[(&str, &str, &str)]) -> Vec<Standing> {
     let personal = shared.standings(lists).ok();
-    lists
+    let mut out: Vec<Standing> = lists
         .iter()
         .enumerate()
         .map(|(i, l)| {
@@ -1085,13 +1100,22 @@ pub fn standings(lists: &[(&str, &str, &str)]) -> Vec<Standing> {
             match personal.as_ref().map(|p| p[i]) {
                 None => Standing::Unread,
                 Some(Some(s)) => s,
-                Some(None) => match super::project_share::scope_for(l.0) {
-                    None => Standing::Mine,
-                    Some(scope) => scope.lists.standings(&[*l]).map_or(Standing::Unread, |s| s[0].unwrap_or(Standing::Mine)),
-                },
+                Some(None) => scope(l.0).map_or(Standing::Unheld, |s| s.standings(&[*l]).map_or(Standing::Unread, |s| s[0].unwrap_or(Standing::Unheld))),
             }
         })
-        .collect()
+        .collect();
+    let unheld: Vec<usize> = (0..out.len()).filter(|i| out[*i] == Standing::Unheld).collect();
+    if !unheld.is_empty() {
+        let hosts = shared.session_hosts(&unheld.iter().map(|i| lists[*i].2).collect::<Vec<_>>());
+        for (n, i) in unheld.into_iter().enumerate() {
+            out[i] = match hosts.as_ref().map(|h| h[n]) {
+                Ok(None) => Standing::Unheld,
+                Ok(Some((device, _))) if device == shared.device() => Standing::Mine,
+                Ok(Some(_)) | Err(_) => Standing::Unread,
+            };
+        }
+    }
+    out
 }
 
 /// Whether this process's lists are shared through a store (`install`).

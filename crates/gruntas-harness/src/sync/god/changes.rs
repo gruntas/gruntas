@@ -31,8 +31,11 @@
 //! holds a copy of its lists, so each would log each event. Only the machine
 //! running the list's holder logs it (`shared_lists::Standing`): the one
 //! that has the holder registered, known without a network, else the one
-//! the store says ran it last. While the store cannot say, the event is
-//! left as not seen yet, so a later look logs it: late, never lost. An event
+//! the store says ran it last. A list no store read now holds is this
+//! machine's only if it was at its last look, or its holder is on this
+//! machine's board: else it is a copy whose store is not open here. While
+//! the store cannot say, the event is left as not seen yet, so a later look
+//! logs it: late, never lost. An event
 //! from before the list or its session came to this machine was the machine's
 //! it came from, and is not logged again; but a decision still open on a list
 //! that is this machine's is logged however old, since no other says it. A
@@ -444,10 +447,6 @@ impl Log {
         let news = |l: &List| ended(l) || gone_due(l) || store.decisions().iter().any(|d| d.project == l.project && d.list == l.key && (opened(d) || answered(d)));
         let asked: Vec<&List> = store.lists().iter().filter(|l| here(&l.holder.session) != Some(true) && news(l)).collect();
         let told = whose.of(&asked.iter().map(|l| (l.project.as_str(), l.key.as_str(), l.holder.session.as_str())).collect::<Vec<_>>(), now);
-        let standing = |l: &List| match asked.iter().position(|a| std::ptr::eq(*a, l)) {
-            Some(i) => told.get(i).copied().unwrap_or(Standing::Unread),
-            None => Standing::Mine,
-        };
         // Whether what happened at `when` on `l` was before the list, or the
         // session `by` it, came here: the machine it came from says it.
         let copies = whose.copies();
@@ -456,6 +455,14 @@ impl Log {
         // Never on a list that was this machine's at its last look: what
         // happened since is its to say, its session here again or not.
         let was_ours = |l: &List| seen_as(l).is_some_and(|b| b.ours && b.holder == l.holder.session);
+        let standing = |l: &List| match asked.iter().position(|a| std::ptr::eq(*a, l)) {
+            Some(i) => match told.get(i).copied().unwrap_or(Standing::Unread) {
+                Standing::Unheld if was_ours(l) || hosted(&l.holder.session) => Standing::Mine,
+                Standing::Unheld => Standing::Unread,
+                s => s,
+            },
+            None => Standing::Mine,
+        };
         let elsewhere = |l: &List, by: &str, when: &str| {
             let came = registry.as_ref().and_then(|r| r.registered_at(by));
             copies
@@ -485,7 +492,7 @@ impl Log {
                         }
                     }
                     Standing::Theirs { .. } => {}
-                    Standing::Unread => {
+                    Standing::Unheld | Standing::Unread => {
                         if let Some(b) = was.decisions.get(&d.id) {
                             seen.decisions.insert(d.id.clone(), *b);
                         }
@@ -505,7 +512,7 @@ impl Log {
                 || match asked.iter().any(|a| std::ptr::eq(*a, l)).then(|| standing(l)) {
                     Some(Standing::Mine) => true,
                     Some(Standing::Theirs { .. }) => false,
-                    Some(Standing::Unread) | None => was_ours(l),
+                    Some(Standing::Unheld | Standing::Unread) | None => was_ours(l),
                 };
             if ended(l) {
                 match standing(l) {
@@ -515,7 +522,7 @@ impl Log {
                     }
                     Standing::Mine | Standing::Theirs { .. } => {}
                     // Unfinished still, as far as the log saw.
-                    Standing::Unread => s.state = seen_as(l).map_or(ListState::Working, |b| b.state),
+                    Standing::Unheld | Standing::Unread => s.state = seen_as(l).map_or(ListState::Working, |b| b.state),
                 }
             }
             // A finished list's holder is never gone; one reopened is
@@ -530,7 +537,7 @@ impl Log {
                     Standing::Theirs { ended: true } => s.gone_logged = true,
                     // Alive there, or that machine asleep, which says it
                     // once it is back.
-                    Standing::Theirs { ended: false } | Standing::Unread => {}
+                    Standing::Theirs { ended: false } | Standing::Unheld | Standing::Unread => {}
                 }
             }
             seen.lists.push(s);
@@ -744,6 +751,31 @@ mod tests {
         assert!(all.changes.iter().all(|c| c.list.as_ref().is_some_and(|l| l.project == PROJECT) && c.state.is_none() && c.summary.is_none()));
         // Asked since the answer, only what came after it.
         assert_eq!(events(d, &all.changes[1].at), want[2..]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC06: what happens on a list no store read now holds, whose session
+    /// left before a look saw it here, is this machine's to say while its
+    /// board has that session, and waits while it doesn't.
+    #[test]
+    fn oc06_a_list_no_store_holds_is_the_machines_whose_board_has_its_session() {
+        use gruntas_client::lists::NewDecision;
+        let dir = scratch("unheld");
+        let d = dir.as_path();
+        let t0 = at("2026-11-28T10:00:00Z");
+        registered(d, &[]);
+        let mut w = Watch::asking(|lists| vec![Standing::Unheld; lists.len()]);
+        w.observe(d, &[], t0);
+        lists(d, t0, |s| s.put(PROJECT, "train", claim("Train", HOLDER), t0).map(|_| ()));
+        let ask = NewDecision { key: "store".into(), question: "Which store?".into(), options: vec!["json".into(), "sqlite".into()], ..NewDecision::default() };
+        lists(d, t0, |s| s.ask(PROJECT, "train", ask, HOLDER, t0, || "dec-1".into()).map(|_| ()));
+        for i in 1..10 {
+            w.observe(d, &[], plus(t0, i * 60));
+        }
+        assert!(events(d, "2026-11-28T00:00:00Z").is_empty(), "a copy, as far as it knows");
+        w.observe(d, &[task(HOLDER, TaskState::Working, "")], plus(t0, 600));
+        let said: Vec<_> = events(d, "2026-11-28T00:00:00Z").into_iter().map(|e| e.1).collect();
+        assert_eq!(said, [ListEvent::DecisionOpened, ListEvent::HolderGone]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

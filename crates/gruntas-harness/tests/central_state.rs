@@ -2766,7 +2766,7 @@ mod oc06 {
     use gruntas_harness::sync::answers::{rule, Holder};
     use gruntas_harness::sync::god::changes::{Watch, SEEN};
     use gruntas_harness::sync::rings::{self, Ringer, Unsent};
-    use gruntas_harness::sync::shared_lists::{self, Shared, Standing};
+    use gruntas_harness::sync::shared_lists::{self, Shared};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -2802,10 +2802,7 @@ mod oc06 {
 
         fn watch(shared: &Arc<Shared>, home: &std::path::Path) -> Watch {
             let shared = shared.clone();
-            let mut w = Watch::asking(move |lists| match shared.standings(lists) {
-                Ok(s) => s.into_iter().map(|s| s.unwrap_or(Standing::Mine)).collect(),
-                Err(_) => vec![Standing::Unread; lists.len()],
-            });
+            let mut w = Watch::asking(move |lists| shared_lists::standings_with(&shared, |_| None, lists));
             w.keep_in(home);
             w
         }
