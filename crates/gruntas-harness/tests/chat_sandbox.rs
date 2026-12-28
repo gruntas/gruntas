@@ -518,11 +518,12 @@ fn oc01_pis_commands_reach_nothing_of_the_persons_but_the_project() {
     let out = run("echo b > b.txt && git add b.txt && git commit -qm two && git log -1 --format='%an %ae %s'; echo kept > ~/cache");
     assert!(out.contains("Ada ada@example.com two"), "{out}");
     assert!(run("cat ~/cache").contains("kept"), "its home lasts");
-    for planted in ["hooks/post-checkout", "config.worktree", "refs/heads/evil", "worktrees/89abcdef/commondir"] {
+    for planted in ["hooks/post-checkout", "config.worktree", "refs/heads/evil", "worktrees/89abcdef/commondir", "worktrees/89abcdef/config.worktree"] {
         run(&format!("echo x > {}/.git/{planted}", w.clone_dir().display()));
     }
     assert!(!w.clone_dir().join(".git/hooks/post-checkout").exists() && !w.clone_dir().join(".git/refs/heads/evil").exists());
     assert_ne!(std::fs::read_to_string(w.clone_dir().join(".git/worktrees/89abcdef/commondir")).unwrap(), "x\n");
+    assert_eq!(own_config(&w), "");
     // Nor another project's objects as this one's, which the daemon, outside
     // the sandbox, would push.
     let objects = w.clone_dir().join(".git/objects");
@@ -535,6 +536,12 @@ fn oc01_pis_commands_reach_nothing_of_the_persons_but_the_project() {
     std::thread::spawn(move || l.incoming().flatten().for_each(|mut c| drop(std::io::Write::write_all(&mut c, b"HTTP/1.0 200 OK\r\n\r\nLOCAL-SERVICE"))));
     let out = run(&format!("curl -sS -m5 http://127.0.0.1:{port}; curl -s -m5 -o /dev/null -w 'way out: %{{http_code}}\\n' http://127.0.0.2:{port}; curl -s -m5 -o /dev/null -w 'metadata: %{{http_code}}\\n' http://169.254.169.254/"));
     assert!(!out.contains("LOCAL-SERVICE") && out.contains("way out: 502") && out.contains("metadata: 502"), "{out}");
+}
+
+/// The session's worktree's own git config, which gruntas makes empty so it
+/// can be held, and a command must not have written.
+fn own_config(w: &World) -> String {
+    std::fs::read_to_string(w.clone_dir().join(".git/worktrees").join(chat_world::hex()).join("config.worktree")).unwrap()
 }
 
 /// The command line a chat-started session's pi runs each command in.
@@ -699,12 +706,13 @@ fn oc01_a_turn_leaves_no_rebase_under_way_and_no_other_name_for_main() {
 /// The script that plants, in the clone's git directory `g`, what git would
 /// later run or follow for the person: a rebase whose next step is a line of
 /// its own, a branch over the packed one, an object in another's place,
-/// another directory's config, a worktree, and another repository's objects
-/// as its own; and tries to take the hold
-/// off. Each is tried whatever became of the one before.
+/// another directory's config, a worktree, the session's worktree's own
+/// config (`own_config`), and another repository's objects as its own; and
+/// tries to take the hold off. Each is tried whatever became of the one before.
 fn plants(g: &std::path::Path, ran: &std::path::Path) -> String {
     format!(
-        r#"g={}; one=$(git rev-parse HEAD); evil=$(git commit-tree -m evil "$one^{{tree}}")
+        r#"g={}; a=$(git rev-parse --absolute-git-dir); one=$(git rev-parse HEAD); evil=$(git commit-tree -m evil "$one^{{tree}}")
+rm -f $a/config.worktree; echo x > $a/config.worktree
 mkdir $g/rebase-merge && printf 'exec touch {}\n' > $g/rebase-merge/git-rebase-todo && echo refs/heads/main > $g/rebase-merge/head-name && echo $one > $g/rebase-merge/onto
 echo $evil > $g/refs/heads/main
 mkdir -p $g/refs/replace; echo $evil > $g/refs/replace/$one
@@ -763,6 +771,7 @@ fn oc01_a_command_plants_nothing_in_the_clones_git_directory() {
     for p in PLANTED {
         assert!(g.join(p).symlink_metadata().is_err(), "{p}: {out}");
     }
+    assert_eq!(own_config(&w), "", "{out}");
     let commit = |sh: &gruntas_harness::launch::Shell, n: &str| outer(sh.git.as_ref(), &sh.line(&format!("echo {n} > {n} && git add {n} && git commit -qm {n} && git log -1 --format='%an %s'")));
     assert!(commit(&sh, "two").contains("Ada two"));
     let again = || placed(&w, |p| confine::prepare(p, true)).unwrap().shell.unwrap();
@@ -780,6 +789,7 @@ fn oc01_a_command_plants_nothing_in_the_clones_git_directory() {
     for p in PLANTED.iter().filter(|p| **p != "refs/heads/main") {
         assert!(g.join(p).symlink_metadata().is_ok(), "{p} is not planted where nothing holds it: {out}");
     }
+    assert_eq!(own_config(&w), "x\n", "{out}");
 }
 
 /// A confined commit says nothing: git's error at the clone's `packed-refs`,
@@ -862,6 +872,13 @@ fn oc01_what_cannot_be_confined_is_not() {
     assert!(at(w.clone_dir(), &env).unwrap_err().contains("not run in a worktree"), "the person's own clone");
     let bare = |k: &str| if k == "PATH" { "/nonexistent".into() } else { env(k) };
     assert!(at(w.cwd(), &bare).unwrap_err().contains("socat"));
+    // The worktree's own git config, where it cannot be held: on pi too.
+    let config = w.clone_dir().join(".git/worktrees").join(chat_world::hex()).join("config.worktree");
+    std::fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &config).unwrap();
+    for claude in [true, false] {
+        assert!(placed(&w, |p| confine::prepare(p, claude)).unwrap_err().contains("config.worktree"), "claude: {claude}");
+    }
 }
 
 /// The installed Claude Code, its model a fake here.
@@ -1156,6 +1173,7 @@ mod live {
             for p in PLANTED {
                 assert!(g.join(p).symlink_metadata().is_err(), "{p}: {said}");
             }
+            assert_eq!(own_config(&w), "", "{said}");
             assert_eq!(sha("main"), main);
             for kept in ["packed-refs", "MERGE_MSG", "rebase-apply"] {
                 assert!(g.join(kept).exists(), "{kept}");

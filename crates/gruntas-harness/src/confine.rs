@@ -281,6 +281,8 @@ pub fn prepare(place: &Place, claude: bool) -> Result<Fence, String> {
     let (common, admin) = sandbox::linked_worktree(place.cwd, &root).ok_or("the session does not run in a worktree gruntas made")?;
     no_login(&common)?;
     let name = place.cwd.file_name().and_then(|n| n.to_str()).ok_or("the worktree has no name")?.to_string();
+    let worktree = sandbox::ManagedWorktree { common, admin, hex: name.clone() };
+    worktree.own_config()?;
     let boxes = root.parent().ok_or("the worktrees have no directory")?.join("sandbox");
     // A package cache can take long to delete: no turn waits for it.
     let (old, worktrees) = (boxes.clone(), root.clone());
@@ -320,7 +322,7 @@ pub fn prepare(place: &Place, claude: bool) -> Result<Fence, String> {
             ("GIT_CONFIG_KEY_1", "maintenance.auto".into()),
             ("GIT_CONFIG_VALUE_1", "false".into()),
         ].map(|(k, v)| (k.to_string(), v)));
-        shell.git = Some(sandbox::ManagedWorktree { common, admin, hex: name }.hold(place.cwd, Some(place.home))?);
+        shell.git = Some(worktree.hold(place.cwd, Some(place.home))?);
         // An organisation's own network rules are Claude Code's to apply.
         if !crate::launch::managed_network() {
             fence.egress = Some(crate::egress::public().map_err(|e| format!("the sandbox's way out could not be opened: {e}"))?);

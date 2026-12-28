@@ -443,7 +443,7 @@ fn wt4_only_a_worktree_gruntas_made_is_opened_to_a_commit() {
     let w = crate::sandbox::managed_worktree(&r.wt, &root).expect("gruntas's worktree");
     assert_eq!((w.common.clone(), w.admin.clone(), w.hex.as_str()), (common.clone(), common.join("worktrees/abcd1234"), "abcd1234"));
     let plan = r.plan(&r.wt);
-    assert_eq!(plan.git, [(common.clone(), false), (common.join("objects"), true), (common.join("objects/info"), false), (common.join("refs/heads/gruntas"), true), (common.join("logs/refs/heads/gruntas"), true), (common.join("worktrees/abcd1234"), true)]);
+    assert_eq!(plan.git, [(common.clone(), false), (common.join("objects"), true), (common.join("objects/info"), false), (common.join("refs/heads/gruntas"), true), (common.join("logs/refs/heads/gruntas"), true), (common.join("worktrees/abcd1234"), true), (common.join("worktrees/abcd1234/config.worktree"), false)]);
     for p in ["config", "hooks", "info", "HEAD", "packed-refs", "worktrees/own", "worktrees/feedbeef", "refs/heads/gruntas/feedbeef", "worktrees/abcd1234/commondir"] {
         assert!(plan.read_only.contains(&common.join(p)), "{p}: {:?}", plan.read_only);
     }
@@ -602,6 +602,13 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
     let commondir = read(&c.join("worktrees/abcd1234/commondir"));
     let (out, err) = bash(&r.wt, &scope, &format!("echo '{}' > '{}'", r.base.join("evil").display(), c.join("worktrees/abcd1234/commondir").display()));
     assert!(err && out.contains(rofs) && read(&c.join("worktrees/abcd1234/commondir")) == commondir, "its own commondir: {out}");
+    // Nor its own config, which it did not have, by name or by a new file
+    // where the old one was.
+    let config = c.join("worktrees/abcd1234/config.worktree");
+    let (out, err) = bash(&r.wt, &scope, &format!("echo x > '{}'", config.display()));
+    assert!(err && out.contains(rofs) && read(&config) == Some(Vec::new()), "its own config.worktree: {out}");
+    let (out, err) = bash(&r.wt, &scope, &format!("rm -f '{0}'; mv '{0}' '{0}.old'; echo x > '{0}'", config.display()));
+    assert!(err && read(&config) == Some(Vec::new()), "its own config.worktree, replaced: {out}");
 
     no_link_outlives_a_call(&r, &scope);
     // And git still works there after all of it.

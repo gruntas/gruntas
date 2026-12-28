@@ -38,11 +38,13 @@
 //! worktree's own admin directory writable, and then, read-only on top,
 //! `objects/info`, whose `alternates` would have git outside the sandbox
 //! read, and push, another repository's objects (the directory, not the
-//! file: a fence on the file is undone by renaming its parent), and
+//! file: a fence on the file is undone by renaming its parent), the
+//! worktree's `config.worktree` (made empty if missing, since git outside
+//! the sandbox may run what it names while a command still runs), and
 //! what in them decides
 //! what runs or what another checkout is on: every other entry in
 //! `refs/heads/gruntas` (another agent's branch), and this worktree's
-//! `config.worktree`, `commondir`, `gitdir` and `modules`. The rest of
+//! `commondir`, `gitdir` and `modules`. The rest of
 //! `refs` stays read-only, not just the branches checked out somewhere: a
 //! fence on `refs/heads/main` inside a writable `refs` is undone by
 //! renaming `refs/heads` and making a new one (a mount point cannot be
@@ -1016,15 +1018,33 @@ impl ManagedWorktree {
     /// commit does not write: its `alternates` names other repositories
     /// whose objects git reads as this one's, so the daemon's push would
     /// send another project's. Made here when missing too, and `objects`
-    /// left read-only whole where it cannot be held.
+    /// left read-only whole where it cannot be held; and so with the admin
+    /// directory and its `config.worktree` (`own_config`).
     fn binds(&self) -> Vec<(PathBuf, bool)> {
         let c = &self.common;
         let info = own_dir(c, "objects/info");
         let mut out = vec![(c.clone(), false), (c.join("objects"), info.is_some())];
         out.extend(info.map(|d| (d, false)));
         out.extend(["refs/heads/gruntas", "logs/refs/heads/gruntas"].into_iter().filter_map(|d| own_dir(c, d)).map(|d| (d, true)));
-        out.push((self.admin.clone(), true));
+        let config = self.own_config();
+        out.push((self.admin.clone(), config.is_ok()));
+        out.extend(config.ok().map(|f| (f, false)));
         out
+    }
+
+    /// The worktree's `config.worktree`, made empty when missing: a missing
+    /// one cannot be bound read-only, and git outside the sandbox, asked how
+    /// the session is going while a turn runs, would run the filters one a
+    /// command made names. Or why it cannot be held: a bind follows a link,
+    /// and leaves the link itself to be replaced.
+    pub(crate) fn own_config(&self) -> Result<PathBuf, String> {
+        let at = self.admin.join("config.worktree");
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&at);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_file() => Ok(at),
+            Ok(_) => Err("the worktree's own git config (config.worktree) is not a regular file, so its commands could not be kept from changing it".into()),
+            Err(e) => Err(format!("the worktree's own git config (config.worktree) could not be made, so its commands could not be kept from making one: {}", made.err().unwrap_or(e))),
+        }
     }
 
     /// The writable directories `sweep` keeps to regular files and
@@ -1601,6 +1621,47 @@ mod tests {
         std::os::unix::fs::symlink(&base, &info).unwrap();
         let git = w.binds();
         assert!(shut(&git, &info.join("alternates")) && shut(&git, &objects.join("ab/cd")), "{git:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// OC01: the worktree's own `config.worktree`, whose filters git outside
+    /// the sandbox would run while the turn goes on, is bound read-only over
+    /// the writable admin directory, made first when missing; what it held
+    /// stays. Where it is no file of its own nothing is confined, and the
+    /// admin directory is not writable at all.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_no_command_makes_the_worktrees_own_config() {
+        let base = dir("sandbox-own-config").canonicalize().unwrap();
+        let common = base.join("clone/.git");
+        let admin = common.join("worktrees/abcd1234");
+        for d in [&common.join("objects"), &admin] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let w = ManagedWorktree { common, admin: admin.clone(), hex: "abcd1234".into() };
+        let config = admin.join("config.worktree");
+        let git = w.binds();
+        assert_eq!(std::fs::read(&config).unwrap(), b"", "made, so there is something to bind");
+        assert!(shut(&git, &config) && !shut(&git, &admin.join("index")), "{git:?}");
+        let at = |p: &Path| git.iter().position(|(d, _)| d == p).unwrap();
+        assert!(at(&admin) < at(&config), "bound after the admin directory, or its bind would cover it: {git:?}");
+        std::fs::write(&config, "[core]\n\tsparseCheckout = true\n").unwrap();
+        assert!(w.own_config().is_ok() && shut(&w.binds(), &config));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[core]\n\tsparseCheckout = true\n", "the person's is kept");
+        let refused = |what: &str| {
+            assert!(w.own_config().unwrap_err().contains("config.worktree"), "{what}");
+            let git = w.binds();
+            assert!(shut(&git, &config) && shut(&git, &admin.join("index")), "{what}: {git:?}");
+        };
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink(base.join("elsewhere"), &config).unwrap();
+        refused("a link");
+        assert!(!base.join("elsewhere").exists(), "made through no link");
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        refused("a directory");
+        std::fs::remove_dir_all(&admin).unwrap();
+        refused("one that cannot be made");
         let _ = std::fs::remove_dir_all(&base);
     }
 
