@@ -1438,7 +1438,7 @@ type Case = (&'static str, Entrance, Option<u32>, Setup, Want);
 /// Sentences about new tasks and sessions that may ask for what a program
 /// does, or say where a bug shows, as well as for new work: each asks, over
 /// [`chat_board`], with no focus, its cloud session or the docs one.
-const MAYBE_NEW: [&str; 89] = [
+const MAYBE_NEW: [&str; 94] = [
     "log each retry as a separate task in cloud",
     "show every import as a new task in cloud",
     "make checkout open in a new session in cloud",
@@ -1484,6 +1484,11 @@ const MAYBE_NEW: [&str; 89] = [
     "don't touch the running session, bump tokio in cloud",
     "leave the health check alone and bump tokio in cloud",
     "unrelated, bump tokio in cloud",
+    "bump tokio in cloud, not in the running session",
+    "bump tokio in cloud, don't use the running session",
+    "bump tokio in cloud independently",
+    "update the readme in cloud, separate to the health check",
+    "update the readme in cloud\u{2014}separate",
     // A harness it does not run.
     "start a new claude session in cloud to bump tokio",
     "use claude to bump tokio in cloud",

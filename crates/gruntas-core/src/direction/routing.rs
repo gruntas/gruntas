@@ -1915,10 +1915,11 @@ fn less_projects(sentence: &str, projects: &[String]) -> String {
 /// ("in a new session: bump …"), [`CODE_WORK`] closed by "…, as a separate
 /// task", "start a new session" alone, or "… to" and [`CODE_WORK`].
 fn says_new(sentence: &str, projects: &[String]) -> SaysNew {
-    // A new line ends a clause.
+    // A new line ends a clause, and so does a long dash with no spaces.
     let less = less_projects(sentence, projects)
         .trim()
-        .replace('\n', " ; ");
+        .replace('\n', " ; ")
+        .replace('\u{2014}', " \u{2014} ");
     let said = Said::of(&less);
     let any = |f: &dyn Fn(usize) -> bool| (0..said.raw.len()).any(f);
     if said.opens_new() || any(&|i| said.closes_new(i)) {
@@ -2017,7 +2018,11 @@ impl<'a> Said<'a> {
     fn alone(&self, i: usize) -> bool {
         let ends = || self.last(i) || self.marked(i, &CLAUSE_ENDS);
         match self.word(i) {
-            "separate" => self.word(i + 1) == "from",
+            "separate" => {
+                let opens = i == 0 || self.ends_clause(i - 1) || is_dash(self.raw[i - 1]);
+                self.word(i + 1) == "from" || (opens && self.word(i + 1) == "to")
+            }
+            "independently" if ends() => true,
             "independent" | "independently" => ["of", "from"].contains(&self.word(i + 1)),
             "parallel" => i > 0 && self.word(i - 1) == "in",
             "own" => i >= 2 && self.word(i - 2) == "on" && ends(),
@@ -2212,12 +2217,16 @@ impl<'a> Said<'a> {
     }
 
     /// Whether word `i` sets running work aside: "don't touch …", "leave …
-    /// alone", "unrelated".
+    /// alone", "unrelated", "not in the running session".
     fn sets_aside(&self, i: usize) -> bool {
         let then = |ends: &[&str]| self.words[i..].iter().any(|w| ends.contains(&w.as_str()));
         match self.word(i) {
             "unrelated" => true,
             "leave" => then(&["alone", "running"]),
+            "running" => {
+                self.session_like(i + 1)
+                    && (i.saturating_sub(4)..i).any(|j| NEGATIONS.contains(&self.word(j)))
+            }
             w => TOUCHES.contains(&w) && i > 0 && NEGATIONS.contains(&self.word(i - 1)),
         }
     }
