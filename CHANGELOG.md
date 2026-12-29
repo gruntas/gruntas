@@ -23,6 +23,50 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.39] - 2026-12-29
+
+### Changed
+
+- **A machine starts up to 50 sessions a day from your chat, and you can
+  change the number.** It was 20 and fixed. At a terminal on the machine,
+  `gruntas config set chatStarts 100` sets it for that machine, from 1 to
+  500; an agent, a script, the chat, a browser or a repository's config
+  can't. `gruntas trust --chat` says the number in force, and so does the
+  refusal once it is reached. A start that failed before anything ran and
+  is tried again no longer counts twice, and a message delivered again
+  while its session waits or runs is answered with that session. If the
+  number in the config can't be read, the machine starts nothing from a
+  chat until you set it again.
+
+### Fixed
+
+- **A macOS folder prompt no longer takes a machine offline.** With a
+  trusted folder in Downloads, Documents or on the Desktop, macOS asks
+  again after every upgrade whether gruntas may read it. Until someone
+  answered, the machine vanished from your others, and the upgrade was
+  undone. It now stays online and leaves only that folder out until you
+  answer.
+
+- **The count of your sessions stays pinned at the top of the Telegram
+  chat.** "0 need you · 1 ready · 0 running" is one message, edited in
+  place, and there is one pinned count, also after the assistant moves to
+  another machine. A machine whose pin was refused no longer takes the
+  message for pinned: it asks again, at most once a day, so the count is
+  pinned within a day of gruntas.com taking pins.
+
+- **A machine writes its list of sessions only when it changes.** It was
+  written again every ten seconds, changed or not, most of what your
+  machines wrote to the registry. A change still reaches it within ten
+  seconds, and an unchanged list goes every five minutes. This starts by
+  itself once every machine you used in the last week runs 2026.12.38 or
+  later.
+
+- **New Claude sessions start on Claude Opus 5.6, and `gruntas run pi`
+  follows your `defaultModel`.** pi always started on the model built into
+  gruntas, whatever `~/.gruntas/config.json` said. It now starts on
+  `defaultModel` when that is a Claude model, and on Opus 5.6 otherwise. A
+  `defaultModel` you already have is left as it is.
+
 ## [2026.12.38] - 2026-12-29
 
 ### Changed
