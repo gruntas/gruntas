@@ -30,6 +30,7 @@
 
 use super::chat::{message_id, Host, Link, Via, WORKING};
 use crate::assistant::chat::{Context, Who};
+use crate::daemon::lasting;
 use gruntas_client::chat::{self, ChatSend, Label};
 use gruntas_client::host_command::HostAnswer;
 use jiff::Timestamp;
@@ -39,7 +40,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The messages taken and not yet dealt with.
+/// The messages taken and not yet dealt with, kept past a reboot
+/// (`lasting`).
 pub const FILE: &str = "chat-asks.json";
 /// How often a question's run is started before it counts as cut short: a
 /// run whose start ends the daemon each time is not tried for ever.
@@ -121,7 +123,7 @@ impl Asks {
     /// never written over, and whether one was is told with them: what it
     /// held is not known.
     pub(crate) fn open(dir: &Path) -> (Asks, bool) {
-        let file = dir.join(FILE);
+        let file = lasting::path(dir, FILE);
         let read = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice::<Vec<Ask>>(&b).map_err(|e| e.to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -129,7 +131,7 @@ impl Asks {
         };
         let lost = read.is_err();
         let mut held = read.unwrap_or_else(|e| {
-            let aside = dir.join(format!("{FILE}.unread.{}", Timestamp::now().as_nanosecond()));
+            let aside = file.with_file_name(format!("{FILE}.unread.{}", Timestamp::now().as_nanosecond()));
             let kept = std::fs::rename(&file, &aside).map_or_else(|e| format!("it could not be set aside: {e}"), |()| format!("it is kept at {}", aside.display()));
             eprintln!("gruntas: {FILE} does not read ({e}), so the chat messages it held are not answered; {kept}");
             Vec::new()
@@ -143,7 +145,7 @@ impl Asks {
     fn change(&self, f: impl FnOnce(&mut Vec<Ask>)) -> std::io::Result<()> {
         let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut held);
-        let written = serde_json::to_vec(&*held).map_err(std::io::Error::other).and_then(|b| crate::daemon::registry::write_private_synced(&self.dir, FILE, &b));
+        let written = serde_json::to_vec(&*held).map_err(std::io::Error::other).and_then(|b| crate::daemon::registry::write_private_synced(&lasting::at(&self.dir, FILE), FILE, &b));
         let failed = self.failing.swap(written.is_err(), Ordering::SeqCst);
         if let Err(e) = &written
             && !failed
@@ -362,5 +364,32 @@ mod tests {
         asks.step(&first, Step::Waiting).unwrap();
         assert_eq!(asks.next().map(|a| a.message), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a question not answered yet is kept past a reboot, which
+    /// empties the runtime directory, and so is what became of it since.
+    #[test]
+    fn oc04_a_question_not_answered_yet_outlives_a_reboot() {
+        let root = std::env::temp_dir().join(format!("gruntas-oc04-asks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, home) = (root.join("run"), root.join("home"));
+        let boot = || {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            lasting::keep_in(&dir, &home).unwrap();
+        };
+        // One an older gruntas kept in the runtime directory is moved.
+        std::fs::create_dir_all(&dir).unwrap();
+        let asks = Asks::none(&dir);
+        let first = asks.placing("u1", 1, "why?", None, Timestamp::now()).unwrap();
+        asks.step(&first, Step::Waiting).unwrap();
+        lasting::keep_in(&dir, &home).unwrap();
+        for step in [Step::Waiting, Step::Running] {
+            boot();
+            let (asks, lost) = Asks::open(&dir);
+            assert_eq!((asks.next().map(|a| (a.text, a.step)), lost), (Some(("why?".to_string(), step)), false));
+            asks.step(&first, Step::Running).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

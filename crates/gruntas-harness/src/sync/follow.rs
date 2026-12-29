@@ -23,6 +23,7 @@
 //! texts are what the machine would show the person anyway.
 
 use super::rings::Unsent;
+use crate::daemon::lasting;
 use crate::daemon::lists::Store;
 use crate::daemon::registry::write_private_synced;
 use crate::protocol::Origin;
@@ -41,7 +42,8 @@ use std::sync::Mutex;
 
 use super::god::inbox::Steer;
 
-/// What the follow-ups keep, beside the daemon's other state.
+/// What the follow-ups keep, and the chat's outbox, past a reboot
+/// (`lasting`).
 pub const FILE: &str = "chat-follow.json";
 /// How long a message waits for its session's outcome.
 pub const PENDING_KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
@@ -119,7 +121,7 @@ struct State {
 }
 
 fn load(dir: &Path) -> std::io::Result<State> {
-    match std::fs::read(dir.join(FILE)) {
+    match std::fs::read(lasting::path(dir, FILE)) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -139,7 +141,7 @@ fn with<T>(dir: &Path, f: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
     let out = f(&mut s);
     let after = serde_json::to_vec(&s).map_err(std::io::Error::other)?;
     if after != before {
-        write_private_synced(dir, FILE, &after)?;
+        write_private_synced(&lasting::at(dir, FILE), FILE, &after)?;
     }
     Ok(out)
 }

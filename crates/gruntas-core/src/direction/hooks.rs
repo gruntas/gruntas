@@ -171,6 +171,107 @@ fn unknown_state() -> SessionState {
     SessionState::Unknown
 }
 
+/// What a start runs: everything the engine needs to begin the session,
+/// fixed when the start was accepted (the policy's answer included), so a
+/// queued start never asks again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    /// The id it is held under until its harness names its own: a queued or
+    /// cloning start has no harness session yet.
+    pub held_as: String,
+    pub project: String,
+    pub title: String,
+    /// The person's own words: the first prompt.
+    pub sentence: String,
+    pub harness: Harness,
+    /// `Profile::Chat` runs inside the OS sandbox (D13).
+    pub profile: Profile,
+    /// Always on for a started session (D2).
+    pub rollover: bool,
+    pub entrance: Entrance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    pub started_by: StartedBy,
+    /// Asked by another machine (`Request::remote`): its origin names no
+    /// session here, so no parent is recorded on it.
+    #[serde(default)]
+    pub remote: bool,
+}
+
+impl Plan {
+    /// Whether its turns run inside the OS sandbox: a chat's limits.
+    pub fn confined(&self) -> bool {
+        self.profile.or_narrowest() == Profile::Chat
+    }
+}
+
+/// What cut a turn short that nobody stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Cut {
+    /// The daemon ended it as it went: told to stop, or restarted onto an
+    /// update. No failure of the session's.
+    Restart,
+    /// The daemon went without a word: it crashed, or the machine did.
+    Crash,
+    /// It went quiet, and was interrupted for it.
+    Hang,
+    /// One a newer side added: read as a crash.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What is kept beside a held session's record to take its work up again
+/// once its turn was cut short: written with the record, in one write, by
+/// the start path and, as it goes, the daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    /// Its start, until its first turn has begun: what a queued one runs
+    /// once there is room, after a restart too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Plan>,
+    /// Its turn was cut short by this, and is to be taken up again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
+    /// The person's interrupt was ending its turn as the daemon went: not
+    /// to be taken up again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// Its running turn is one gruntas took up again, after this. None once
+    /// a turn finished, or the person said something to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<Cut>,
+    /// Given up on, after it was taken up again: only the person has it go
+    /// on. Until its next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gave_up: bool,
+    /// What the turn that takes it up again says, when it is not
+    /// [`GO_ON`]: the person's answer, or a message no turn had read. Kept
+    /// when that turn never started and the work was given up on: the turn
+    /// the next message runs says it first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+impl Work {
+    /// Whether it was taken up again after a failure already: the next one
+    /// is the last. A restart is none.
+    pub fn spent(&self) -> bool {
+        self.resumed.is_some_and(|c| c != Cut::Restart)
+    }
+
+    /// Nothing left to take up.
+    pub fn clear(&mut self) {
+        *self = Work::default();
+    }
+}
+
+/// What a turn cut short is taken up again with, and what `[Try again]`
+/// says.
+pub const GO_ON: &str = "continue";
+
 /// Held sessions (written by the start path, U03; read by naming, status,
 /// Telegram, outcomes and the PR).
 ///
@@ -212,6 +313,34 @@ pub trait HeldSessions: Send + Sync {
     /// once it is stopped (`Ended`) and its outcome reported (U09), or when
     /// its worktree is removed.
     fn remove(&self, session: &str);
+    /// What is kept beside `session`'s record to take its work up again.
+    fn work(&self, session: &str) -> Work {
+        let _ = session;
+        Work::default()
+    }
+    /// Hold `held` with `work` beside it, in place of the one held as
+    /// `was`, in one write: a crash finds one or the other, never both and
+    /// never neither. No end of the session.
+    fn hold(&self, was: &str, held: HeldSession, work: Work) {
+        let _ = work;
+        if was != held.session {
+            self.remove(was);
+        }
+        self.put_back(held)
+    }
+    /// `session`'s record and work changed by `change`, in one write. No
+    /// end of the session.
+    fn change(&self, session: &str, change: &mut dyn FnMut(&mut HeldSession, &mut Work)) {
+        if let Some(mut held) = self.get(session) {
+            change(&mut held, &mut self.work(session));
+            self.put_back(held);
+        }
+    }
+    /// Say `end` of `held`, which its record's states do not: it was taken
+    /// up again, or given up on.
+    fn tell(&self, held: &HeldSession, end: End, reason: Option<String>) {
+        let _ = (held, end, reason);
+    }
 }
 
 /// Where routing sends a sentence.
@@ -480,6 +609,12 @@ pub trait QuestionHold: Send + Sync {
     /// attached client answered it, or the hold's own answer came back):
     /// its questions no longer wait on the person, nor ring.
     fn answered(&self, session: &str, request: &str);
+    /// The question `session` waits on the person with, in its words, when
+    /// the answer can still reach it once its turn has gone.
+    fn open(&self, session: &str) -> Option<String> {
+        let _ = session;
+        None
+    }
 }
 
 /// How a session ended.
@@ -497,6 +632,12 @@ pub enum End {
     Failed,
     /// Its process died; its work is kept (`failure::crashed`).
     Crashed,
+    /// No end: its turn was cut short (a restart, a crash, a hang) and
+    /// gruntas took it up again, or waits for the person's answer to.
+    Resumed,
+    /// What gruntas took up again failed too, so it stopped trying: the
+    /// person may try again, the session taking the next message.
+    GaveUp,
     /// One a newer side added: no PR, said as failed.
     #[serde(other)]
     Unknown,
@@ -632,5 +773,17 @@ impl<T: HeldSessions + ?Sized> HeldSessions for std::sync::Arc<T> {
     }
     fn remove(&self, session: &str) {
         (**self).remove(session)
+    }
+    fn work(&self, session: &str) -> Work {
+        (**self).work(session)
+    }
+    fn hold(&self, was: &str, held: HeldSession, work: Work) {
+        (**self).hold(was, held, work)
+    }
+    fn change(&self, session: &str, change: &mut dyn FnMut(&mut HeldSession, &mut Work)) {
+        (**self).change(session, change)
+    }
+    fn tell(&self, held: &HeldSession, end: End, reason: Option<String>) {
+        (**self).tell(held, end, reason)
     }
 }
