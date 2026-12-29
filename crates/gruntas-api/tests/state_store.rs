@@ -482,3 +482,25 @@ fn d20_a_poll_asked_again_loses_no_command_and_an_answered_one_is_gone() {
     assert_eq!(ids(&host.state_feed(since, Duration::ZERO).unwrap()), Vec::<String>::new());
     assert_eq!(ids(&host.state_feed(0, Duration::ZERO).unwrap()), Vec::<String>::new());
 }
+
+/// The registry's word that a record is unchanged serves the process for
+/// `RECORDS_FRESH`; a reader behind it, one that asks for the record itself,
+/// and any write here go to the registry.
+#[test]
+fn a_record_found_unchanged_is_not_asked_for_again_until_one_is_written() {
+    // The window a release build has; nextest runs this test in a process
+    // of its own.
+    unsafe { std::env::set_var("GRUNTAS_TEST_PRESENCES_FRESH_MS", "10000") };
+    let p = person();
+    let (host, phone) = (p.host.client(&p.url), p.phone.client(&p.url));
+    host.put_person_record("assistantV2", b"one", 1, 0).unwrap();
+    assert_eq!(phone.person_record("assistantV2", Some(0)).unwrap().unwrap().sealed, b"one");
+    assert_eq!(phone.person_record("assistantV2", Some(1)).unwrap(), None);
+    assert_eq!(host.person_record("assistantV2", Some(0)).unwrap().unwrap().revision, 1, "a reader behind it gets the record");
+    assert_eq!(host.person_record("assistantV2", None).unwrap().unwrap().revision, 1);
+
+    // Refused, a write still ends it: what it conflicted with is read.
+    assert_eq!(host.put_person_record("assistantV2", b"stale", 5, 4).unwrap_err().status, 409);
+    host.put_person_record("assistantV2", b"two", 2, 1).unwrap();
+    assert_eq!(phone.person_record("assistantV2", Some(1)).unwrap().unwrap().sealed, b"two");
+}

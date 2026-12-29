@@ -41,14 +41,28 @@ static PRESENCES: std::sync::LazyLock<std::sync::Mutex<HeldPresences>> = std::sy
 /// `GRUNTAS_TEST_PRESENCES_FRESH_MS` to shorten the window; a release build
 /// reads nothing.
 fn presences_held(key: &str) -> Option<Vec<Presence>> {
-    let fresh = if cfg!(debug_assertions) {
-        std::env::var("GRUNTAS_TEST_PRESENCES_FRESH_MS").ok().and_then(|v| v.parse().ok()).map_or(PRESENCES_FRESH, std::time::Duration::from_millis).min(PRESENCES_FRESH)
-    } else {
-        PRESENCES_FRESH
-    };
+    let fresh = fresh_for(PRESENCES_FRESH);
     let held = PRESENCES.lock().unwrap_or_else(|e| e.into_inner());
     held.get(key).filter(|(at, _)| at.elapsed() < fresh).map(|(_, list)| list.clone())
 }
+
+/// `window`, or what a debug build's test shortened it to.
+fn fresh_for(window: std::time::Duration) -> std::time::Duration {
+    if !cfg!(debug_assertions) {
+        return window;
+    }
+    std::env::var("GRUNTAS_TEST_PRESENCES_FRESH_MS").ok().and_then(|v| v.parse().ok()).map_or(window, std::time::Duration::from_millis).min(window)
+}
+
+/// How long the registry's word that a person's record is unchanged serves
+/// this process (`person_record`): the assistant's publisher, its chat desk
+/// and its triggers each asked every few seconds for a record that changes
+/// a few times a month. As long as the publisher's own refresh.
+pub const RECORDS_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The revision each record was last read at, by registry, person and kind,
+/// and when: never the record.
+static RECORDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (Instant, u64)>>> = std::sync::LazyLock::new(Default::default);
 
 const ATTEMPTS: u32 = 3;
 
@@ -1250,20 +1264,32 @@ impl Client {
     pub fn put_person_record(&self, kind: &str, sealed: &[u8], revision: u64, replaces: u64) -> Result<PersonRecord, Error> {
         let body = json!({ "record": { "sealed": crate::client::hex(sealed), "revision": revision, "replaces": replaces } });
         let path = format!("{}/records/{}", self.user_path()?, slug_path(kind));
-        let (answer, _): (PersonRecordAnswer, u16) = self.call_as_device("PUT", &path, Some(body), 1, None)?;
-        Ok(answer.record)
+        let put = self.call_as_device::<PersonRecordAnswer>("PUT", &path, Some(body), 1, None);
+        // Landed, refused or its answer lost: read again at the next ask.
+        RECORDS.lock().unwrap_or_else(|e| e.into_inner()).remove(&format!("{}{path}", self.base_url));
+        Ok(put?.0.record)
     }
 
     /// The person's record of `kind`, unless its revision is not above
     /// `known` (the revision this device has; None for none): then None, a
     /// `204` with no bytes sent. No record is `no_record`. Signed by this
-    /// device, its query string with it.
+    /// device, its query string with it. A revision read within
+    /// `RECORDS_FRESH` by any client of this process, and not above
+    /// `known`, is answered None with no call; a write here ends that.
     pub fn person_record(&self, kind: &str, known: Option<u64>) -> Result<Option<PersonRecord>, Error> {
         let mut path = format!("{}/records/{}", self.user_path()?, slug_path(kind));
+        let key = format!("{}{path}", self.base_url);
         if let Some(n) = known {
+            let held = RECORDS.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+            if held.is_some_and(|(at, revision)| revision <= n && at.elapsed() < fresh_for(RECORDS_FRESH)) {
+                return Ok(None);
+            }
             path.push_str(&format!("?known={n}"));
         }
+        let asked = Instant::now();
         let (answer, status): (PersonRecordAnswer, u16) = self.call_as_device("GET", &path, None, ATTEMPTS, None)?;
+        let revision = if status == 204 { known.unwrap_or_default() } else { answer.record.revision };
+        RECORDS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (asked, revision));
         Ok((status != 204).then_some(answer.record))
     }
 

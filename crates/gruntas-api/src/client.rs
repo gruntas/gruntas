@@ -162,6 +162,10 @@ fn request_target(url: &str) -> &str {
     rest.find('/').map_or("/", |i| &rest[i..])
 }
 
+/// Whose each key of this process is (`Client::user_id`), by registry and
+/// token. In memory only, as the token itself is.
+static PEOPLE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), String>>> = std::sync::LazyLock::new(Default::default);
+
 /// One CLI invocation's client. It holds no state between calls.
 pub struct Client {
     pub base_url: String,
@@ -268,9 +272,17 @@ impl Client {
     }
 
     /// The person this key speaks for, as the registry names them: read
-    /// once (`GET /v1/key`), then kept.
+    /// once (`GET /v1/key`), then kept, for every client of this process
+    /// with the same key: a daemon builds its client again many times a
+    /// minute, and a key never changes whose it is. A key since revoked is
+    /// refused by the call the id is asked for.
     pub fn user_id(&self) -> Result<String, Error> {
         if let Some(id) = self.user.get() {
+            return Ok(id.clone());
+        }
+        let key = (self.base_url.clone(), self.token.clone());
+        if let Some(id) = PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            let _ = self.user.set(id.clone());
             return Ok(id.clone());
         }
         let id = self.verify_key()?.user_id;
@@ -278,6 +290,7 @@ impl Client {
             return Err(fail("service_key", "this key names no person, and sync belongs to a person. Sign in with gruntas login"));
         }
         let _ = self.user.set(id.clone());
+        PEOPLE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, id.clone());
         Ok(id)
     }
 
@@ -1910,6 +1923,20 @@ mod boundary {
             let e = c.request_url::<Value>("GET", &target, None, 1, None, None).unwrap_err();
             assert_eq!(e.code(), "untrusted_endpoint", "{target}");
         }
+    }
+
+    /// Whose a key is is asked once a process, whichever client asks; another
+    /// key is asked for itself.
+    #[test]
+    fn the_person_of_a_key_is_asked_once_for_every_client_that_holds_it() {
+        let person = |id: &str| respond("200 OK", "", &format!("{{\"key_id\":\"key_1\",\"user_id\":\"{id}\"}}"));
+        let (port, log) = server(vec![person("ada"), person("bo")]);
+        let client = |token: &str| no_wait(Client::new(&format!("http://127.0.0.1:{port}/v1"), token));
+        assert_eq!(client("krowk_sk_once_a").user_id().unwrap(), "ada");
+        assert_eq!(client("krowk_sk_once_a").user_id().unwrap(), "ada");
+        assert_eq!(client("krowk_sk_once_b").user_id().unwrap(), "bo");
+        assert_eq!(client("krowk_sk_once_a").user_id().unwrap(), "ada");
+        assert_eq!(log.lock().unwrap().len(), 2);
     }
 
     #[test]
