@@ -58,9 +58,32 @@
 //! **Questions** a started session asks are handed to the question hold
 //! (U09) through [`Events::asked`]: nothing here waits on them, and nothing
 //! refuses them after a minute.
+//!
+//! **Work survives.** What takes a session's work up again is kept beside
+//! its record (`Work`), so a daemon that starts finds it ([`StartPath::take_up`],
+//! then [`StartPath::go_on`]):
+//!
+//! - A turn cut short that nobody stopped (`Cut`: the daemon went, or
+//!   crashed; or the turn went quiet, [`TurnOver::Hung`]) is taken up again
+//!   with `GO_ON` in its worktree, on its branch, under the limits it had,
+//!   and said where the work was asked (`End::Resumed`). That it is, is
+//!   written before it runs, so one more crash never runs it twice.
+//! - **Once.** Cut short by a crash or a hang after that, or failed however,
+//!   it is given up on: said once, with why and a way to try again
+//!   (`End::GaveUp`), its session taking the next message. A restart is no
+//!   failure: it uses up nothing. A turn that finishes, or a word from the
+//!   person, starts the count again. What it was to be told, when its turn
+//!   never started (the person's answer), is kept (`Work::next`), and the
+//!   turn the next message runs says it, before that message.
+//! - One waiting on the person's answer waits on (`SessionState::Waiting`):
+//!   nothing runs until they answer, and the answer is what its next turn
+//!   says ([`StartPath::answered`]).
+//! - A queued start keeps its plan, and begins when there is room.
+//! - One the person stopped, or was stopping, is never taken up.
 
 use gruntas_client::direction::failure::{self, Fix, Refusal};
-use gruntas_client::direction::hooks::{End, HeldQuestion, HeldSession, HeldSessions, PolicyAnswer, PolicyAsk, Profile, QuestionHold, Route, StartPolicy, StartedBy, Starter, Turn};
+pub use gruntas_client::direction::hooks::Plan;
+use gruntas_client::direction::hooks::{Cut, End, HeldQuestion, HeldSession, HeldSessions, PolicyAnswer, PolicyAsk, Profile, QuestionHold, Route, StartPolicy, StartedBy, Starter, Turn, Work, GO_ON};
 use gruntas_client::direction::routing::Routing;
 use gruntas_client::direction::{Act, Decision, Entrance, Harness, Origin, Request, SessionRef, SessionState, StoppedAll};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -70,31 +93,6 @@ use std::time::Duration;
 /// How often a start queued here looks for room, while one is.
 pub const QUEUE_EVERY: Duration = Duration::from_secs(5);
 
-/// What a start runs: everything the engine needs to begin the session,
-/// fixed when the start was accepted (the policy's answer included), so a
-/// queued start never asks again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Plan {
-    /// The id it is held under until its harness names its own: a queued or
-    /// cloning start has no harness session yet.
-    pub held_as: String,
-    pub project: String,
-    pub title: String,
-    /// The person's own words: the first prompt.
-    pub sentence: String,
-    pub harness: Harness,
-    /// `Profile::Chat` runs inside the OS sandbox (D13).
-    pub profile: Profile,
-    /// Always on for a started session (D2).
-    pub rollover: bool,
-    pub entrance: Entrance,
-    pub origin: Option<Origin>,
-    pub started_by: StartedBy,
-    /// Asked by another machine (`Request::remote`): its origin names no
-    /// session here, so no parent is recorded on it.
-    pub remote: bool,
-}
-
 /// Where a session started for `request` says its outcomes and questions
 /// (D14): its origin; for a person at another machine's terminal, that
 /// machine (`Origin::Terminal`, the device that signed the `direct`), so
@@ -103,13 +101,6 @@ pub fn held_origin(request: &Request) -> Option<Origin> {
     match (&request.origin, &request.sent_from) {
         (None, Some(device)) if request.remote && request.entrance.or_narrowest() == Entrance::Terminal => Some(Origin::Terminal { device: device.clone() }),
         _ => request.origin.clone(),
-    }
-}
-
-impl Plan {
-    /// Whether its turns run inside the OS sandbox: a chat's limits.
-    pub fn confined(&self) -> bool {
-        self.profile.or_narrowest() == Profile::Chat
     }
 }
 
@@ -133,6 +124,10 @@ pub enum TurnOver {
     Failed(String),
     /// Its harness's process died: the same.
     Crashed(String),
+    /// The daemon ended it as it went: the next one takes it up again.
+    DaemonWent,
+    /// It went quiet, and was interrupted for it.
+    Hung,
 }
 
 /// This machine, as the start path drives it.
@@ -251,6 +246,15 @@ struct State {
     /// ended, if it did meanwhile: a stop that fails then puts the record back
     /// and takes that end up (`end`).
     stopping: HashMap<String, Option<TurnOver>>,
+    /// Sessions being taken up again, each with how that turn ended, if it
+    /// did already: its end is told after its being taken up is (`resume`).
+    resuming: HashMap<String, Option<TurnOver>>,
+    /// Sessions whose turn went with this daemon: the next one's to take
+    /// up, so a message meanwhile is tried, and refused, never kept for a
+    /// turn that does not come.
+    left: HashSet<String>,
+    /// This daemon said it is going (`host_stopping`): it begins nothing.
+    went: bool,
 }
 
 struct Inner {
@@ -356,6 +360,43 @@ impl StartPath {
         self.inner.drain();
     }
 
+    /// What the daemon before this one left, read back (`HeldStore::open`),
+    /// made this one's: its queued starts queued, oldest first; a session
+    /// that waited on the person waiting on (and said so, once). Before
+    /// anything looks at the held questions, or takes a request.
+    pub fn take_up(&self) {
+        self.inner.take_up();
+    }
+
+    /// The turns the daemon before this one was cut short in taken up again,
+    /// one after the other, then the queued starts begun while there is
+    /// room. Each waits for its turn to start.
+    pub fn go_on(&self) {
+        let i = &self.inner;
+        for h in i.held.list() {
+            i.resume(&h.session);
+        }
+        i.drain();
+        i.watch_queue();
+    }
+
+    /// The person answered what `session`, whose turn went with a daemon,
+    /// waited on: `text`, the answer in words, is what its next turn says.
+    /// To one at work again meanwhile it is its next message. Whether it was
+    /// taken; false, it is to be handed over again.
+    pub fn answered(&self, session: &str, text: &str) -> bool {
+        self.inner.answered(session, text)
+    }
+
+    /// gruntas's own word to `session`, that what it delegated ended (OC08,
+    /// `crate::handles`), as its next turn, under the limits its own work
+    /// has: whether that runs. Only for one idle with nothing left to do:
+    /// one cut short is taken up again by [`StartPath::go_on`] alone, and
+    /// one given up on, or waiting on the person, by the person.
+    pub fn told(&self, session: &str, text: &str) -> bool {
+        self.inner.told(session, text)
+    }
+
     /// Any session here ended, the person's own included: the daemon's
     /// hook, so a start queued for its slot begins.
     pub fn room_freed(&self) {
@@ -424,6 +465,30 @@ fn stopped_before() -> Refusal {
     Refusal { code: "stopped".into(), line: "It was stopped before it started".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } }
 }
 
+/// Whether the turn that takes `held` up again runs under a chat's limits
+/// (D13): it was started from a chat, or a chat-held turn was cut short, or
+/// one waited behind it.
+fn confined(held: &HeldSession) -> bool {
+    held.profile.or_narrowest() == Profile::Chat || held.chat_turn
+}
+
+/// Why a session was taken up again after `cut`, as its chat is told.
+fn taken_up(cut: Cut) -> &'static str {
+    match cut {
+        Cut::Restart => "gruntas restarted, so it goes on where it was",
+        Cut::Crash | Cut::Unknown => "gruntas stopped unexpectedly, so it goes on where it was",
+        Cut::Hang => "It went quiet for too long, so it was interrupted and goes on where it was",
+    }
+}
+
+/// Why a session cut short once more, by `cut`, is not taken up again.
+fn given_up(cut: Cut) -> &'static str {
+    match cut {
+        Cut::Hang => "It went quiet for too long again",
+        _ => "gruntas stopped unexpectedly again while it worked",
+    }
+}
+
 /// `held` as a decision names it.
 pub fn session_ref(held: &HeldSession) -> SessionRef {
     SessionRef {
@@ -471,11 +536,11 @@ impl Inner {
         self.held.get(st.alias.get(session).map_or(session, String::as_str))
     }
 
-    /// `held`, just accepted for `request`: held, and the focus from now on,
-    /// before anything of it runs.
-    fn accept(&self, request: &Request, held: HeldSession) {
+    /// `held`, just accepted for `request`: held with its `plan`, and the
+    /// focus from now on, before anything of it runs.
+    fn accept(&self, request: &Request, held: HeldSession, plan: &Plan) {
         let session = held.session.clone();
-        self.held.put(held);
+        self.held.hold("", held, Work { start: Some(plan.clone()), ..Work::default() });
         if let Some(r) = &self.routing {
             r.accepted(request, &session);
         }
@@ -544,6 +609,8 @@ impl Inner {
             rollover: plan.rollover,
             started_by: plan.started_by,
             started_ms: now_ms(),
+            ended_ms: None,
+            accepted_as: None,
             state,
             chat_turn: false,
         };
@@ -559,7 +626,7 @@ impl Inner {
         match how {
             Placement::Here if room => {
                 // Held, with its profile, before anything of it runs.
-                self.accept(request, held(SessionState::Running));
+                self.accept(request, held(SessionState::Running), &plan);
                 match self.begin(&plan) {
                     Ok(held) => Decision::Started(session_ref(&held)),
                     Err(r) => {
@@ -576,7 +643,7 @@ impl Inner {
             }
             // Room taken since the Placer looked: queued here all the same.
             Placement::Here | Placement::Queued => {
-                self.accept(request, held(SessionState::Queued));
+                self.accept(request, held(SessionState::Queued), &plan);
                 self.lock().queue.push_back(plan.clone());
                 // Room may have freed since the Placer looked.
                 self.drain();
@@ -587,9 +654,13 @@ impl Inner {
             }
             _ => {
                 let waiting = held(SessionState::Cloning);
-                self.accept(request, waiting.clone());
+                self.accept(request, waiting.clone(), &plan);
                 let me = Arc::clone(self);
-                std::thread::spawn(move || me.begin_waiting(plan));
+                std::thread::spawn(move || {
+                    if !me.begin_waiting(plan) {
+                        me.watch_queue();
+                    }
+                });
                 Decision::Started(session_ref(&waiting))
             }
         }
@@ -634,21 +705,17 @@ impl Inner {
             rollover: plan.rollover,
             started_by: plan.started_by,
             started_ms: waiting.as_ref().map_or_else(now_ms, |h| h.started_ms),
+            ended_ms: None,
+            accepted_as: (begun.session != plan.held_as).then(|| plan.held_as.clone()),
             state: if stopped { SessionState::Ended } else { SessionState::Running },
             chat_turn: false,
         };
+        let work = Work { resumed: self.held.work(&plan.held_as).resumed, ..Work::default() };
         // Held under its harness's id from now on; anything said to it while
         // it waited stays unread until this first turn ends.
-        // Never without a record, nor the focus without one: held under the
-        // new before the old goes.
-        let renamed = begun.session != plan.held_as;
-        let put = |held: HeldSession| {
-            self.held.put(held);
-            if renamed {
-                self.held.remove(&plan.held_as);
-            }
-        };
-        if renamed {
+        // Never without a record, nor the focus without one: the new takes
+        // the old one's place in one write.
+        if begun.session != plan.held_as {
             if let Some(r) = &self.routing {
                 r.began(&plan.held_as, &begun.session);
             }
@@ -663,7 +730,7 @@ impl Inner {
         if stopped {
             st.inbox.remove(&begun.session);
             st.early.remove(&begun.session);
-            put(held.clone());
+            self.held.hold(&plan.held_as, held.clone(), Work { resumed: None, ..work });
             drop(st);
             if let Err(r) = self.engine.stop(&held) {
                 eprintln!("gruntas: the session {:?}, stopped as it began, could not be stopped: {}", held.title, r.line);
@@ -672,7 +739,7 @@ impl Inner {
         }
         let chat_turn = st.inbox.get(&begun.session).is_some_and(|q| q.iter().any(|m| m.chat));
         let held = HeldSession { chat_turn, ..held };
-        put(held.clone());
+        self.held.hold(&plan.held_as, held.clone(), work);
         let early = st.early.remove(&begun.session);
         drop(st);
         if let Some(how) = early {
@@ -682,19 +749,34 @@ impl Inner {
         Ok(held)
     }
 
-    /// A queued or cloning start begun, or failed with its work kept.
-    fn begin_waiting(self: &Arc<Self>, plan: Plan) {
+    /// A queued or cloning start begun, or failed with its work kept; or,
+    /// refused by a daemon that is going, queued still, for the next one.
+    /// False then: no other is worth trying now.
+    fn begin_waiting(self: &Arc<Self>, plan: Plan) -> bool {
         if self.held.get(&plan.held_as).is_none_or(|h| h.state == SessionState::Ended) {
             self.lock().beginning.remove(&plan.held_as);
-            return;
+            return true;
         }
         if let Err(r) = self.begin(&plan) {
             eprintln!("gruntas: the session {:?} did not start: {}", plan.title, r.line);
+            if super::start_engine::daemon_went(&r) {
+                let mut st = self.lock();
+                st.went |= r.code == "host_stopping";
+                self.held.change(&plan.held_as, &mut |h, w| {
+                    if h.state != SessionState::Ended {
+                        (h.state, h.worktree, h.branch, w.cut) = (SessionState::Queued, String::new(), String::new(), None);
+                    }
+                });
+                st.queue.push_front(plan);
+                return false;
+            }
             if let Some(h) = self.held.get(&plan.held_as).filter(|h| h.state != SessionState::Ended) {
                 super::direction::failed_because(&h.session, &r.line);
+                self.held.change(&h.session, &mut |_, w| w.clear());
                 self.held.put(HeldSession { state: SessionState::Failed, ..h });
             }
         }
+        true
     }
 
     /// Begins queued starts while there is room: room read past every
@@ -705,14 +787,16 @@ impl Inner {
         loop {
             let plan = {
                 let mut st = self.lock();
-                if st.queue.is_empty() || !self.engine.has_room(st.beginning.len()) {
+                if st.went || st.queue.is_empty() || !self.engine.has_room(st.beginning.len()) {
                     return;
                 }
                 let Some(plan) = st.queue.pop_front() else { return };
                 st.beginning.insert(plan.held_as.clone());
                 plan
             };
-            self.begin_waiting(plan);
+            if !self.begin_waiting(plan) {
+                return;
+            }
         }
     }
 
@@ -733,7 +817,7 @@ impl Inner {
                 let Some(me) = me.upgrade() else { return };
                 me.drain();
                 let mut st = me.lock();
-                if st.queue.is_empty() {
+                if st.went || st.queue.is_empty() {
                     st.watching = false;
                     return;
                 }
@@ -778,6 +862,14 @@ impl Inner {
         };
         match held.state {
             SessionState::Ended => return Decision::Refused(no_session()),
+            // A start given up on before its first turn: begun afresh, the
+            // person having said so (`[Try again]`).
+            SessionState::Failed if self.held.work(&held.session).start.is_some() => {
+                return match self.engine.may_steer(request, &held) {
+                    Ok(()) => self.start_again(&held),
+                    Err(r) => Decision::Refused(r),
+                };
+            }
             // Nothing reads a failed session's messages: its fix is attach.
             SessionState::Failed | SessionState::Unknown => return Decision::Refused(failure::crashed(&held.title)),
             _ => {}
@@ -794,17 +886,37 @@ impl Inner {
         if chat && !self.engine.sandbox() {
             return Decision::Refused(no_sandbox());
         }
-        let m = Message { id: gruntas_store::new_id(), text: request.sentence.clone(), chat };
+        self.say(&held.session, request.sentence.clone(), chat, false)
+    }
+
+    /// `StartPath::told`.
+    fn told(self: &Arc<Self>, session: &str, text: &str) -> bool {
+        let Some(held) = self.current(&self.lock(), session) else { return false };
+        let chat = confined(&held);
+        (!chat || self.engine.sandbox()) && matches!(self.say(&held.session, text.to_string(), chat, true), Decision::Sent(_))
+    }
+
+    /// `text` said to `session` as its next turn, or kept for it while it is
+    /// at work; with `idle`, refused unless it is idle and nothing of it is
+    /// left to take up, by gruntas or by the person.
+    fn say(self: &Arc<Self>, session: &str, text: String, chat: bool, idle: bool) -> Decision {
+        let m = Message { id: gruntas_store::new_id(), text, chat };
         let id = m.id.clone();
         let any_chat = |q: &VecDeque<Message>| q.iter().any(|m| m.chat);
         let mut st = self.lock();
         // Re-read under the lock: the record's one writer is here.
         // Gone since: a start that did not begin, which no turn reads.
-        let Some(mut held) = self.current(&st, &held.session) else { return Decision::Refused(no_session()) };
+        let Some(mut held) = self.current(&st, session) else { return Decision::Refused(no_session()) };
         if held.state == SessionState::Ended {
             return Decision::Refused(no_session());
         }
-        if held.state != SessionState::Idle {
+        // Not at work: idle, or waiting on the person since before a
+        // restart. One about to be taken up again reads this after that.
+        let (was, work) = (held.clone(), self.held.work(&held.session));
+        if idle && (was.state != SessionState::Idle || work.cut.is_some() || work.gave_up || st.inbox.get(&held.session).is_some_and(|q| !q.is_empty())) {
+            return Decision::Refused(no_session());
+        }
+        if !matches!(was.state, SessionState::Idle | SessionState::Waiting) || (work.cut.is_some() && !st.left.contains(&held.session)) {
             // Marked before the harness has it, so no call its turn makes
             // finds the mark unset (`HeldSession::chat_turn`).
             if chat && !held.chat_turn {
@@ -814,6 +926,9 @@ impl Inner {
             st.inbox.entry(held.session.clone()).or_default().push_back(m);
             return Decision::Sent(SessionRef { message: Some(id), ..session_ref(&held) });
         }
+        // Given up on before it was told this (`give_up`): told now, first,
+        // under the limits it had.
+        let kept = work.next.clone().filter(|_| work.cut.is_none());
         // Idle: its next turn is its oldest unread message, this one unless
         // a turn that failed left some waiting. Claimed as running under the
         // lock, then run with the lock let go, so nothing else here waits on
@@ -827,17 +942,27 @@ impl Inner {
             }
             None => m,
         };
-        held.chat_turn = next.chat || any_chat(q);
-        held.state = SessionState::Running;
-        self.held.put(held.clone());
-        if next.chat {
+        let limits = next.chat || (kept.is_some() && confined(&was));
+        let text = match &kept {
+            Some(k) if next.text == GO_ON => k.clone(),
+            Some(k) => format!("{k}\n\n{}", next.text),
+            None => next.text.clone(),
+        };
+        held.chat_turn = limits || any_chat(q);
+        (held.state, held.ended_ms) = (SessionState::Running, None);
+        self.held.hold(&held.session, held.clone(), Work { next: kept.clone(), ..Work::default() });
+        if limits {
             st.chat_running.insert(held.session.clone());
         } else {
             st.chat_running.remove(&held.session);
         }
+        let left = st.left.remove(&held.session);
         drop(st);
-        if let Err(r) = self.engine.deliver(&held, &next.text, next.chat, self.events(&held.title)) {
+        if let Err(r) = self.engine.deliver(&held, &text, limits, self.events(&held.title)) {
             let mut st = self.lock();
+            if left {
+                st.left.insert(held.session.clone());
+            }
             st.chat_running.remove(&held.session);
             // What came meanwhile is kept: a message queued for this turn
             // (and its chat mark), which no turn reads now, holds it failed,
@@ -850,18 +975,26 @@ impl Inner {
                     q.push_front(next);
                 }
                 let chat_turn = any_chat(q);
-                let state = if q.len() > waited && !super::start_engine::daemon_went(&r) { SessionState::Failed } else { SessionState::Idle };
-                let after = HeldSession { state, chat_turn, ..now };
+                let state = if q.len() > waited && !super::start_engine::daemon_went(&r) { SessionState::Failed } else { was.state };
+                // What was cut short keeps the limits it ran under.
+                let cut = was.state == SessionState::Waiting || work.cut.is_some() || kept.is_some();
+                // Its last turn ended when it did: this one never ran.
+                let after = HeldSession { state, chat_turn: chat_turn || (cut && was.chat_turn), ended_ms: was.ended_ms, ..now };
                 if state == SessionState::Failed {
                     super::direction::failed_because(&after.session, &r.line);
                     self.held.put(after);
                 } else {
                     // No turn ran, so none is done: the refusal says it.
-                    self.held.put_back(after);
+                    self.held.hold(&held.session, after, work);
                 }
             }
             drop(st);
             return Decision::Refused(r);
+        }
+        if kept.is_some() {
+            // Told: no later turn says it.
+            let _st = self.lock();
+            self.held.change(&held.session, &mut |_, w| w.next = w.next.take().filter(|n| Some(n) != kept.as_ref()));
         }
         self.stop_if_ended(&held.session);
         Decision::Sent(SessionRef { message: Some(id), ..session_ref(&held) })
@@ -922,7 +1055,9 @@ impl Inner {
         let unread = st.inbox.remove(&held.session);
         let chat_running = st.chat_running.remove(&held.session);
         let ended = HeldSession { state: SessionState::Ended, chat_turn: false, ..held.clone() };
+        let work = self.held.work(&held.session);
         self.held.put(ended.clone());
+        self.held.change(&held.session, &mut |_, w| w.clear());
         if waiting || held.state == SessionState::Failed {
             return Ok(ended);
         }
@@ -933,7 +1068,7 @@ impl Inner {
         let turn_over = st.stopping.remove(&held.session).flatten();
         let Err(r) = stopped else { return Ok(ended) };
         if self.held.get(&held.session).is_some_and(|h| h.state == SessionState::Ended) {
-            self.held.put(held.clone());
+            self.held.hold(&held.session, held.clone(), work);
             st.queue.extend(queued);
             if let Some(q) = unread {
                 st.inbox.insert(held.session.clone(), q);
@@ -966,6 +1101,7 @@ impl Inner {
         // Idle behind a turn that failed, with no chat-held message left to
         // read: no turn's end comes to clear its mark (`chat_turn`).
         if !q.iter().any(|m| m.chat)
+            && self.held.work(&held.session).next.is_none()
             && let Some(h) = self.held.get(&held.session).filter(|h| h.state == SessionState::Idle && h.chat_turn)
         {
             self.held.put(HeldSession { chat_turn: false, ..h });
@@ -1016,11 +1152,18 @@ impl Inner {
     /// message's Done would say its work was finished. Failed, it is idle
     /// all the same, and the next message continues it; crashed, it is held
     /// as failed. A message that could not be delivered is kept unread, and
-    /// the session held as failed, its fix attach (`failure::crashed`); or
-    /// idle when the daemon is going, as a restart finds it.
+    /// the session held as failed, its fix attach (`failure::crashed`).
+    ///
+    /// Cut short by a daemon that is going, or by going quiet, it is no end
+    /// (the module docs, "Work survives"); one gruntas had taken up again
+    /// that breaks is given up on.
     fn turn_ended(self: &Arc<Self>, session: &str, how: TurnOver) {
         let session = self.resolve(session);
         let mut st = self.lock();
+        if let Some(over) = st.resuming.get_mut(&session) {
+            *over = Some(how);
+            return;
+        }
         let Some(mut held) = self.held.get(&session) else {
             st.early.insert(session, how);
             return;
@@ -1032,11 +1175,31 @@ impl Inner {
             return;
         }
         st.chat_running.remove(&session);
+        let work = self.held.work(&session);
         let broke = match &how {
+            TurnOver::Failed(why) | TurnOver::Crashed(why) if work.resumed.is_some() => {
+                self.give_up(&mut st, &session, why);
+                drop(st);
+                self.drain();
+                return;
+            }
             TurnOver::Failed(why) => Some((End::Failed, SessionState::Idle, why.clone())),
             TurnOver::Crashed(why) => Some((End::Crashed, SessionState::Failed, why.clone())),
+            TurnOver::DaemonWent => {
+                self.left(&mut st, &session, None);
+                return;
+            }
+            TurnOver::Hung => {
+                self.held.change(&session, &mut |h, w| (h.state, w.cut) = (SessionState::Idle, Some(Cut::Hang)));
+                drop(st);
+                self.resume(&session);
+                self.drain();
+                return;
+            }
             TurnOver::Done | TurnOver::Stopped => None,
         };
+        // Its turn ended: nothing of it is left to take up.
+        self.held.change(&session, &mut |_, w| w.clear());
         if let Some((end, state, why)) = broke {
             held.state = state;
             held.chat_turn = st.inbox.get(&session).is_some_and(|q| q.iter().any(|m| m.chat));
@@ -1065,10 +1228,11 @@ impl Inner {
             eprintln!("gruntas: a message to the session {:?} was not delivered: {}", held.title, r.line);
             let mut st = self.lock();
             st.chat_running.remove(&session);
+            let text = next.text.clone();
             st.inbox.entry(session.clone()).or_default().push_front(next);
             if let Some(h) = self.held.get(&session).filter(|h| h.state == SessionState::Running) {
                 if super::start_engine::daemon_went(&r) {
-                    self.held.put_ended(HeldSession { state: SessionState::Idle, ..h }, End::Failed, Some(super::start_engine::DAEMON_WENT.into()));
+                    self.left(&mut st, &session, Some(text));
                 } else {
                     super::direction::failed_because(&h.session, &r.line);
                     self.held.put(HeldSession { state: SessionState::Failed, ..h });
@@ -1077,6 +1241,209 @@ impl Inner {
             return;
         }
         self.stop_if_ended(&session);
+    }
+
+    /// `session`'s turn cut short by this daemon, which is going: written as
+    /// the next one takes it up, waiting on the person when it asked them
+    /// something, else idle; `next` a message no turn had read yet, which is
+    /// what it then says.
+    fn left(&self, st: &mut State, session: &str, next: Option<String>) {
+        st.left.insert(session.to_string());
+        let asks = self.hold.open(session).is_some();
+        self.held.change(session, &mut |h, w| {
+            h.state = if asks { SessionState::Waiting } else { SessionState::Idle };
+            w.cut = Some(Cut::Restart);
+            w.next = next.clone().or(w.next.take());
+        });
+    }
+
+    /// What `session` was doing given up on, because of `why`: said once,
+    /// with a way to try again, its session taking the next message. What
+    /// it was never told (`Work::next`) is kept for that, with its limits.
+    fn give_up(&self, st: &mut State, session: &str, why: &str) {
+        let chat_turn = st.inbox.get(session).is_some_and(|q| q.iter().any(|m| m.chat));
+        self.held.change(session, &mut |h, w| {
+            let next = w.next.take();
+            (h.state, h.chat_turn) = (SessionState::Idle, chat_turn || (next.is_some() && h.chat_turn));
+            w.clear();
+            (w.next, w.gave_up) = (next, true);
+        });
+        if let Some(h) = self.held.get(session) {
+            self.held.tell(&h, End::GaveUp, Some(super::direction::reason(why)));
+        }
+    }
+
+    /// `StartPath::take_up`.
+    fn take_up(self: &Arc<Self>) {
+        let mut all = self.held.list();
+        all.sort_by_key(|h| h.started_ms);
+        for h in all {
+            let work = self.held.work(&h.session);
+            if let Some(was) = h.accepted_as.clone() {
+                self.lock().alias.insert(was, h.session.clone());
+            }
+            match h.state {
+                SessionState::Queued => self.queue_again(&h, work),
+                SessionState::Idle | SessionState::Waiting if work.cut.is_some() || h.state == SessionState::Waiting => {
+                    let asks = work.next.is_none().then(|| self.hold.open(&h.session)).flatten();
+                    match asks {
+                        // Said once: one that waited already before the
+                        // daemon went was told then.
+                        Some(question) if work.cut.is_some() => {
+                            self.held.change(&h.session, &mut |h, w| (h.state, w.cut) = (SessionState::Waiting, None));
+                            self.held.tell(&HeldSession { state: SessionState::Waiting, ..h }, End::Resumed, Some(format!("gruntas restarted, and it goes on once you answer: {question}")));
+                        }
+                        Some(_) => {}
+                        // Its question went meanwhile: nothing to wait for.
+                        None if h.state == SessionState::Waiting => self.held.change(&h.session, &mut |h, w| (h.state, w.cut) = (SessionState::Idle, w.cut.or(Some(Cut::Restart)))),
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `held`, a start the daemon before this one had not begun, queued
+    /// here. One it was beginning is said to start again, once; cut short by
+    /// a crash the second time, it is given up on.
+    fn queue_again(&self, held: &HeldSession, work: Work) {
+        let Some(plan) = work.start.clone() else { return };
+        {
+            // One accepted since this daemon started is in hand already.
+            let st = self.lock();
+            if st.beginning.contains(&plan.held_as) || st.queue.iter().any(|p| p.held_as == plan.held_as) {
+                return;
+            }
+        }
+        if let Some(cut) = work.cut {
+            if cut != Cut::Restart && work.spent() {
+                self.held.change(&held.session, &mut |h, w| (h.state, w.cut, w.resumed) = (SessionState::Failed, None, None));
+                self.held.tell(held, End::GaveUp, Some("gruntas stopped unexpectedly again as it started".into()));
+                return;
+            }
+            self.held.change(&held.session, &mut |_, w| (w.resumed, w.cut) = (if work.spent() { w.resumed } else { Some(cut) }, None));
+            self.held.tell(held, End::Resumed, Some("gruntas restarted as it began, so it starts again".into()));
+        }
+        self.lock().queue.push_back(plan);
+    }
+
+    /// A start given up on queued again, on the person's word.
+    fn start_again(self: &Arc<Self>, held: &HeldSession) -> Decision {
+        let Some(plan) = self.held.work(&held.session).start else { return Decision::Refused(no_session()) };
+        {
+            let mut st = self.lock();
+            let mut queued = false;
+            self.held.change(&held.session, &mut |h, _| {
+                queued = h.state == SessionState::Failed;
+                h.state = SessionState::Queued;
+            });
+            if queued {
+                st.queue.push_back(plan);
+            }
+        }
+        self.drain();
+        self.watch_queue();
+        let now = self.held.get(&self.resolve(&held.session)).unwrap_or_else(|| held.clone());
+        let notice = (now.state == SessionState::Queued).then(|| failure::queued(&now.machine));
+        Decision::Started(SessionRef { notice, ..session_ref(&now) })
+    }
+
+    /// `session`'s turn that was cut short (`Work::cut`) taken up again, in
+    /// its worktree, under the limits it had; or given up on, when it was
+    /// already once. Nothing for any other session: one the person stopped
+    /// has none.
+    fn resume(self: &Arc<Self>, session: &str) {
+        let (held, text, why) = {
+            let mut st = self.lock();
+            let work = self.held.work(session);
+            let Some(cut) = work.cut else { return };
+            if self.held.get(session).is_none_or(|h| h.state != SessionState::Idle) {
+                return;
+            }
+            if cut != Cut::Restart && work.spent() {
+                return self.give_up(&mut st, session, given_up(cut));
+            }
+            // Written before it runs: a crash from here on finds it taken
+            // up already.
+            self.held.change(session, &mut |h, w| {
+                h.state = SessionState::Running;
+                (w.resumed, w.cut) = (if work.spent() { work.resumed } else { Some(cut) }, None);
+            });
+            let Some(held) = self.held.get(session) else { return };
+            if confined(&held) {
+                st.chat_running.insert(session.to_string());
+            }
+            st.resuming.insert(session.to_string(), None);
+            (held, work.next.unwrap_or_else(|| GO_ON.to_string()), taken_up(cut))
+        };
+        if self.run_again(&held, &text) {
+            self.held.tell(&held, End::Resumed, Some(why.to_string()));
+        }
+        let over = self.lock().resuming.remove(session).flatten();
+        if let Some(how) = over {
+            self.turn_ended(session, how);
+        }
+    }
+
+    /// `text` run as `held`'s next turn, its record written as running it
+    /// already: whether it runs. One that cannot start is given up on; one a
+    /// going daemon refuses is left to the next, as it was.
+    fn run_again(self: &Arc<Self>, held: &HeldSession, text: &str) -> bool {
+        let session = held.session.as_str();
+        let ran = self.engine.deliver(held, text, confined(held), self.events(&held.title));
+        let mut st = self.lock();
+        let running = self.held.get(session).is_some_and(|h| h.state == SessionState::Running);
+        match ran {
+            Ok(()) => {
+                self.held.change(session, &mut |_, w| w.next = None);
+                drop(st);
+                self.stop_if_ended(session);
+                running
+            }
+            Err(r) => {
+                st.chat_running.remove(session);
+                eprintln!("gruntas: the session {:?} was not taken up again: {}", held.title, r.line);
+                if running && super::start_engine::daemon_went(&r) {
+                    self.left(&mut st, session, (text != GO_ON).then(|| text.to_string()));
+                } else if running {
+                    self.give_up(&mut st, session, &r.line);
+                }
+                false
+            }
+        }
+    }
+
+    /// `StartPath::answered`.
+    fn answered(self: &Arc<Self>, session: &str, text: &str) -> bool {
+        let mut st = self.lock();
+        let session = st.alias.get(session).cloned().unwrap_or_else(|| session.to_string());
+        let Some(held) = self.held.get(&session) else { return true };
+        if st.went {
+            return false;
+        }
+        match held.state {
+            SessionState::Waiting => {
+                // Written with the answer before it runs, and taken from the
+                // hold by that: a crash from here on says it, once.
+                self.held.change(&session, &mut |h, w| {
+                    h.state = SessionState::Running;
+                    (w.cut, w.resumed, w.next) = (None, Some(Cut::Restart), Some(text.to_string()));
+                });
+                if confined(&held) {
+                    st.chat_running.insert(session.clone());
+                }
+                drop(st);
+                self.run_again(&held, text);
+                true
+            }
+            SessionState::Running => {
+                let chat = confined(&held);
+                st.inbox.entry(session).or_default().push_back(Message { id: gruntas_store::new_id(), text: text.to_string(), chat });
+                true
+            }
+            _ => true,
+        }
     }
 }
 
@@ -1154,7 +1521,8 @@ pub mod fakes {
         pub fail_begin: AtomicBool,
         /// Every turn it is handed fails to start.
         pub fail_deliver: AtomicBool,
-        /// The daemon is going: every turn it is handed is refused for it.
+        /// The daemon is going: every start and turn it is handed is refused
+        /// for it.
         pub going: AtomicBool,
         /// Where a turn it is handed waits, before it starts, for the test.
         pub deliver_gate: Option<Arc<Gate>>,
@@ -1170,6 +1538,11 @@ pub mod fakes {
         pub fn new(room: usize) -> FakeEngine {
             FakeEngine { room: AtomicUsize::new(room), turns: Mutex::new(Vec::new()), begun: Mutex::new(Vec::new()), stopped: Mutex::new(Vec::new()), steer: Mutex::new(None), sandbox: true, confined: Mutex::new(Vec::new()), held_at_turn: Mutex::new(Vec::new()), gate: None, cannot: None, others: 0, fail_begin: AtomicBool::new(false), fail_deliver: AtomicBool::new(false), going: AtomicBool::new(false), deliver_gate: None, running: Mutex::new(HashSet::new()), fail_stop: AtomicBool::new(false), turn_ends_in_stop: Mutex::new(None) }
         }
+    }
+
+    /// What a daemon that is going answers.
+    fn stopping() -> Refusal {
+        Refusal { code: "host_stopping".into(), line: "the gruntas server is exiting. Send it again, and the next server runs it".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } }
     }
 
     impl Engine for FakeEngine {
@@ -1204,6 +1577,9 @@ pub mod fakes {
             if !events.ready(&plan.held_as, &worktree, &branch) {
                 return Err(stopped_before());
             }
+            if self.going.load(Ordering::SeqCst) {
+                return Err(stopping());
+            }
             // The first turn runs: what a check its calls make would find.
             self.held_at_turn.lock().unwrap().push(events.held(&plan.held_as));
             self.begun.lock().unwrap().push(plan.clone());
@@ -1230,7 +1606,7 @@ pub mod fakes {
                 g.wait();
             }
             if self.going.load(Ordering::SeqCst) {
-                return Err(Refusal { code: "host_stopping".into(), line: "the gruntas server is exiting. Send it again, and the next server runs it".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
+                return Err(stopping());
             }
             if self.fail_deliver.load(Ordering::SeqCst) {
                 return Err(Refusal { code: "not_started".into(), line: "The turn did not start".into(), fix: Fix { label: "See what runs".into(), command: "gruntas status".into() } });
@@ -1764,6 +2140,9 @@ mod tests {
         w.path.room_freed();
         // The watch may have begun it first, and still be inside the begin.
         until(|| w.engine.begun.lock().unwrap().len() == 1);
+        // Held under its harness's id, it still says the one it was answered
+        // with: a chat's focus on it follows (D5).
+        until(|| w.held.list().iter().any(|h| h.session != s.session && h.accepted_as.as_deref() == Some(&*s.session)));
         // With no hook called, the watch finds it.
         let w = here(FakePolicy::allow(Profile::Safe), FakeHeld::default(), 0);
         w.path.start(&Request::new("fix it", Entrance::Terminal), &start_in("gruntas", "Fix it"));
@@ -2043,6 +2422,26 @@ mod tests {
         assert_eq!(*ends.lock().unwrap(), [gruntas_client::direction::End::Done]);
     }
 
+    /// Such a message leaves when the session's last turn ended as it was,
+    /// so a chat's focus still lasts 15 minutes past that; a turn that
+    /// breaks writes its own end.
+    #[test]
+    fn a_refused_delivery_keeps_when_the_last_turn_ended() {
+        let idle = HeldSession { state: SessionState::Idle, ended_ms: Some(7), ..held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe) };
+        let (path, engine, store, _) = telling(idle, |_| {});
+        let to_it = Route::Continue { session: SESSION.into(), act: Act::Message };
+        engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Refused(_)));
+        let h = store.get(SESSION).unwrap();
+        assert_eq!((h.state, h.ended_ms), (SessionState::Idle, Some(7)));
+        engine.fail_deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(path.start(&Request::new("now the docs", Entrance::Terminal), &to_it), Decision::Sent(_)));
+        assert_eq!(store.get(SESSION).unwrap().ended_ms, None, "going");
+        path.turn_over(SESSION, TurnOver::Failed("no".into()));
+        let h = store.get(SESSION).unwrap();
+        assert!(h.state == SessionState::Idle && h.ended_ms.is_some_and(|at| at > 7), "{h:?}");
+    }
+
     /// Every end the store's `Ending` told, with why.
     type Told = Arc<Mutex<Vec<(End, Option<String>)>>>;
 
@@ -2133,7 +2532,8 @@ mod tests {
     }
 
     /// OC02: a waiting message the daemon refuses because it is going does
-    /// not lock its session: held idle, its end told with why.
+    /// not lock its session: held idle. OC04: the next daemon's to say, so
+    /// nothing is told.
     #[test]
     fn oc02_a_message_the_going_daemon_refuses_leaves_the_session_idle() {
         let (path, engine, store, told) = telling(held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe), |_| {});
@@ -2141,7 +2541,8 @@ mod tests {
         engine.going.store(true, std::sync::atomic::Ordering::SeqCst);
         path.turn_ended(SESSION);
         assert_eq!((store.get(SESSION).unwrap().state, path.unread(SESSION).len()), (SessionState::Idle, 1));
-        assert_eq!(*told.lock().unwrap(), [(End::Failed, Some(super::super::start_engine::DAEMON_WENT.to_string()))]);
+        assert_eq!(*told.lock().unwrap(), []);
+        assert_eq!((store.work(SESSION).cut, store.work(SESSION).next.as_deref()), (Some(Cut::Restart), Some("now the docs")));
     }
 
     /// OC02: a turn that broke while a stop was being asked for, which then
@@ -2159,5 +2560,490 @@ mod tests {
         assert!(matches!(path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Sent(_)));
         path.turn_over(SESSION, TurnOver::Failed("interrupted".into()));
         assert_eq!((store.get(SESSION).unwrap().state, told.lock().unwrap().clone()), (SessionState::Ended, vec![(End::Stopped, None)]));
+    }
+
+    /// One daemon after another over the same files, its engine a fake: each
+    /// `daemon` reads what the last one left, as one that starts does.
+    struct Daemon {
+        path: StartPath,
+        engine: Arc<FakeEngine>,
+        store: Arc<dyn HeldSessions>,
+        hold: Arc<FakeHold>,
+        told: Told,
+    }
+
+    impl Daemon {
+        /// Takes up what the daemon before left.
+        fn up(self) -> Daemon {
+            self.path.take_up();
+            self.path.go_on();
+            self
+        }
+        fn ran(&self) -> Vec<String> {
+            self.engine.turns.lock().unwrap().iter().map(|t| t.1.clone()).collect()
+        }
+        fn told(&self) -> Vec<(End, String)> {
+            self.told.lock().unwrap().iter().map(|(e, why)| (*e, why.clone().unwrap_or_default())).collect()
+        }
+        fn state(&self) -> SessionState {
+            self.store.get(SESSION).unwrap().state
+        }
+        fn say(&self, text: &str) -> Decision {
+            self.path.start(&Request::new(text, Entrance::Terminal), &Route::Continue { session: SESSION.into(), act: Act::Message })
+        }
+        fn stop(&self) -> Decision {
+            self.path.start(&Request::new("stop", Entrance::Terminal), &Route::Continue { session: SESSION.into(), act: Act::Stop })
+        }
+    }
+
+    fn daemon(dir: &std::path::Path, room: usize, f: impl FnOnce(&mut FakeEngine, &FakeHold)) -> Daemon {
+        let told = Told::default();
+        let t = told.clone();
+        let store: Arc<dyn HeldSessions> = Arc::new(super::super::direction::Ending { store: Arc::new(super::super::held_store::HeldStore::open(dir)), on_end: Arc::new(move |e, _| t.lock().unwrap().push((e.end, e.reason))) });
+        let (mut engine, hold) = (FakeEngine::new(room), Arc::new(FakeHold::default()));
+        f(&mut engine, &hold);
+        let engine = Arc::new(engine);
+        let path = StartPath::new(Arc::new(FakePolicy::allow(Profile::Safe)), hold.clone(), store.clone(), engine.clone(), Arc::new(FakePlace::new(if room > 0 { Placement::Here } else { Placement::Queued })));
+        Daemon { path, engine, store, hold, told }
+    }
+
+    /// A daemon's directory in which `h` runs a turn, the daemon gone
+    /// without a word.
+    fn crashed_in(name: &str, h: HeldSession) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("gruntas-oc04-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        super::super::held_store::HeldStore::open(&dir).put(h);
+        dir
+    }
+
+    fn running() -> HeldSession {
+        held(SESSION, "Ship it", StartedBy::Terminal, Profile::Safe)
+    }
+
+    const NOTHING: fn(&mut FakeEngine, &FakeHold) = |_, _| {};
+
+    /// OC04: a session running when the daemon crashed, or as it was told
+    /// to go, is taken up again by the next one: told to go on in its own
+    /// worktree, on its branch, once, and said so once. Looked at again, it
+    /// is left running.
+    #[test]
+    fn oc04_a_running_session_goes_on_after_a_restart_once_and_is_said() {
+        for restart in [false, true] {
+            let dir = crashed_in("goes-on", running());
+            if restart {
+                // As it runs: held running again by this one, which goes.
+                let going = daemon(&dir, 1, NOTHING).up();
+                going.told.lock().unwrap().clear();
+                going.path.turn_ended(SESSION);
+                going.say("and the docs");
+                going.told.lock().unwrap().clear();
+                going.path.turn_over(SESSION, TurnOver::DaemonWent);
+                assert_eq!((going.told(), going.state()), (vec![], SessionState::Idle), "the next one says it, not this one");
+            }
+            let d = daemon(&dir, 1, NOTHING).up();
+            assert_eq!(d.ran(), ["continue"], "restart: {restart}");
+            let now = d.store.get(SESSION).unwrap();
+            assert_eq!((now.state, now.branch, now.worktree), (SessionState::Running, running().branch, running().worktree));
+            let why = if restart { "gruntas restarted, so it goes on where it was" } else { "gruntas stopped unexpectedly, so it goes on where it was" };
+            assert_eq!(d.told(), [(End::Resumed, why.to_string())]);
+            d.path.go_on();
+            assert_eq!((d.ran().len(), d.told().len()), (1, 1), "once");
+            d.path.turn_ended(SESSION);
+            assert_eq!((d.told()[1].0, d.state()), (End::Done, SessionState::Idle));
+            // Done: another restart takes nothing up.
+            let after = daemon(&dir, 1, NOTHING).up();
+            assert_eq!((after.ran(), after.told()), (vec![], vec![]));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// OC04: work taken up again that is cut short or breaks once more,
+    /// however, is not taken up a second time: that is said once, with why
+    /// and a way to try again, which the session then takes.
+    #[test]
+    fn oc04_a_second_failure_stops_and_says_why_once() {
+        let tried = |d: &Daemon, why: &str, turns: usize| {
+            assert_eq!(d.told().iter().filter(|(e, _)| *e != End::Resumed).cloned().collect::<Vec<_>>(), [(End::GaveUp, why.to_string())]);
+            assert_eq!((d.ran().len(), d.state()), (turns, SessionState::Idle), "{why}");
+            assert!(matches!(d.say(GO_ON), Decision::Sent(_)), "trying again is a message it takes: {why}");
+            assert_eq!((d.ran().len(), d.state()), (turns + 1, SessionState::Running));
+        };
+        // The daemon crashes again.
+        let dir = crashed_in("again", running());
+        drop(daemon(&dir, 1, NOTHING).up());
+        tried(&daemon(&dir, 1, NOTHING).up(), "gruntas stopped unexpectedly again while it worked", 0);
+        // The turn it was taken up with breaks, by itself or by going quiet.
+        for (how, why) in [
+            (TurnOver::Failed("The account reached its limit".into()), "The account reached its limit"),
+            (TurnOver::Crashed("Claude Code exited before it finished".into()), "Claude Code exited before it finished"),
+            (TurnOver::Hung, "It went quiet for too long again"),
+        ] {
+            let dir = crashed_in("again", running());
+            let d = daemon(&dir, 1, NOTHING).up();
+            d.path.turn_over(SESSION, how);
+            tried(&d, why, 1);
+        }
+        // It could not start at all: one message, not two.
+        let dir = crashed_in("again", running());
+        let d = daemon(&dir, 1, |e, _| e.fail_deliver = true.into()).up();
+        assert_eq!((d.told(), d.state()), (vec![(End::GaveUp, "The turn did not start".to_string())], SessionState::Idle));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04, D5: when a turn ended is written however it was cut short or
+    /// given up on, and gone once the session goes again: a chat's focus
+    /// lasts 15 minutes past it.
+    #[test]
+    fn oc04_a_turn_cut_short_or_given_up_on_says_when_it_ended() {
+        let dir = crashed_in("ended", running());
+        let d = daemon(&dir, 1, NOTHING);
+        let ended = |d: &Daemon| d.store.get(SESSION).unwrap().ended_ms;
+        assert!(ended(&d).is_some(), "with the daemon");
+        let d = d.up();
+        assert_eq!((d.state(), ended(&d)), (SessionState::Running, None), "going on");
+        d.path.turn_over(SESSION, TurnOver::Failed("no".into()));
+        let at = ended(&d);
+        assert!(d.told().last().unwrap().0 == End::GaveUp && at.is_some(), "{:?}", d.told());
+        d.engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(d.say(GO_ON), Decision::Refused(_)));
+        assert_eq!(ended(&d), at, "that one never ran");
+        d.engine.fail_deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.say(GO_ON);
+        assert_eq!((d.state(), ended(&d)), (SessionState::Running, None));
+        d.path.turn_over(SESSION, TurnOver::DaemonWent);
+        assert!(d.state() == SessionState::Idle && ended(&d).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: after a restart a session still answers to the id its start was
+    /// accepted under, which what the chat said of it then names; one begun
+    /// by a gruntas that kept no work beside its record too.
+    #[test]
+    fn oc04_a_session_answers_to_the_id_it_was_accepted_under_after_a_restart() {
+        let accepted = "0190f3c2-0000-7000-8000-00000000acce";
+        let dir = crashed_in("accepted", HeldSession { state: SessionState::Idle, accepted_as: Some(accepted.into()), ..running() });
+        let d = daemon(&dir, 1, NOTHING).up();
+        let to_it = Route::Continue { session: accepted.into(), act: Act::Message };
+        let said = d.path.start(&Request::new("and the docs", Entrance::Terminal), &to_it);
+        assert!(matches!(&said, Decision::Sent(s) if s.session == SESSION), "{said:?}");
+        assert_eq!(d.ran(), ["and the docs"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a restart, an update's say, is no failure: work goes on after
+    /// any number of them, and still has its one try after a crash. A turn
+    /// that finishes gives the next one its own.
+    #[test]
+    fn oc04_a_restart_for_an_update_is_no_failure() {
+        let dir = crashed_in("update", running());
+        super::super::held_store::HeldStore::open(&dir).change(SESSION, &mut |h, w| (h.state, w.cut) = (SessionState::Running, Some(Cut::Restart)));
+        for _ in 0..3 {
+            let d = daemon(&dir, 1, NOTHING).up();
+            assert_eq!(d.told(), [(End::Resumed, "gruntas restarted, so it goes on where it was".to_string())]);
+            d.path.turn_over(SESSION, TurnOver::DaemonWent);
+        }
+        drop(daemon(&dir, 1, NOTHING).up());
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert_eq!(d.told()[0].0, End::Resumed, "its one try after a crash");
+        // A restart meanwhile gives back no try.
+        d.path.turn_over(SESSION, TurnOver::DaemonWent);
+        drop(daemon(&dir, 1, NOTHING).up());
+        assert_eq!(daemon(&dir, 1, NOTHING).up().told()[0].0, End::GaveUp);
+        let d = daemon(&dir, 1, NOTHING);
+        d.say("go on");
+        d.path.turn_ended(SESSION);
+        d.say("and the docs");
+        drop(d);
+        assert_eq!(daemon(&dir, 1, NOTHING).up().told()[0].0, End::Resumed, "another turn, its own try");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a turn that went quiet and was interrupted for it is taken up
+    /// again at once, once, and said so.
+    #[test]
+    fn oc04_a_hung_session_is_taken_up_again_once() {
+        let (path, engine, store, told) = telling(running(), |_| {});
+        path.turn_over(SESSION, TurnOver::Hung);
+        assert_eq!((engine.turns.lock().unwrap()[0].1.clone(), store.get(SESSION).unwrap().state), (GO_ON.to_string(), SessionState::Running));
+        assert_eq!(*told.lock().unwrap(), [(End::Resumed, Some("It went quiet for too long, so it was interrupted and goes on where it was".to_string()))]);
+        path.turn_over(SESSION, TurnOver::Hung);
+        assert_eq!(engine.turns.lock().unwrap().len(), 1);
+        assert_eq!(told.lock().unwrap()[1..], [(End::GaveUp, Some("It went quiet for too long again".to_string()))]);
+    }
+
+    /// OC04: a start queued when the daemon went, crashed or refused by one
+    /// that was going, is queued still, with its sentence, and begins when
+    /// there is room, answering to the id it was accepted with; and after a
+    /// restart of its own, to that id still.
+    #[test]
+    fn oc04_a_queued_start_keeps_its_sentence_and_begins_when_there_is_room() {
+        let dir = crashed_in("queued", HeldSession { state: SessionState::Ended, ..running() });
+        let first = daemon(&dir, 0, NOTHING);
+        let Decision::Started(s) = first.path.start(&Request::new("fix the login test", Entrance::Terminal), &start_in("shop", "Fix it")) else { panic!() };
+        assert_eq!(s.state, SessionState::Queued);
+        // The next has no room either; the one after is going as it begins.
+        // One it accepts itself before it looks is queued once, not twice.
+        let full = daemon(&dir, 0, NOTHING);
+        full.path.start(&Request::new("tidy the readme", Entrance::Terminal), &start_in("shop", "Tidy"));
+        let full = full.up();
+        assert_eq!(full.path.inner.lock().queue.len(), 2);
+        let tidy = full.store.list().into_iter().find(|h| h.title == "Tidy").unwrap();
+        full.path.start(&Request::new("stop", Entrance::Terminal), &Route::Continue { session: tidy.session, act: Act::Stop });
+        assert_eq!((full.engine.begun.lock().unwrap().len(), full.store.get(&s.session).unwrap().state), (0, SessionState::Queued));
+        let going = daemon(&dir, 1, |e, _| e.going = true.into()).up();
+        let left = going.store.get(&s.session).unwrap();
+        assert_eq!((left.state, left.worktree.as_str(), going.told()), (SessionState::Queued, "", vec![]));
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert_eq!(d.engine.begun.lock().unwrap().iter().map(|p| p.sentence.clone()).collect::<Vec<_>>(), ["fix the login test"]);
+        assert_eq!(d.told(), [], "it only waited: nothing was cut short");
+        let begun = d.store.list().into_iter().find(|h| h.state == SessionState::Running).unwrap();
+        assert_ne!(begun.session, s.session);
+        drop(d);
+        let after = daemon(&dir, 1, NOTHING).up();
+        let stop = Route::Continue { session: s.session, act: Act::Stop };
+        assert!(matches!(after.path.start(&Request::new("stop", Entrance::Terminal), &stop), Decision::Sent(_)), "the line said as it was queued still stops it");
+        assert_eq!(after.store.get(&begun.session).unwrap().state, SessionState::Ended);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a start the daemon crashed on as it began starts again, once,
+    /// and is said; crashed on again, it is given up on, and trying again
+    /// begins it afresh.
+    #[test]
+    fn oc04_a_start_cut_short_as_it_began_starts_again_once() {
+        let dir = crashed_in("beginning", HeldSession { state: SessionState::Ended, ..running() });
+        let plan = Plan { held_as: "accepted".into(), project: "shop".into(), title: "Fix it".into(), sentence: "fix the login test".into(), harness: Harness::Claude, profile: Profile::Safe, rollover: true, entrance: Entrance::Chat, origin: None, started_by: StartedBy::Terminal, remote: false };
+        let store = super::super::held_store::HeldStore::open(&dir);
+        store.hold("", HeldSession { session: "accepted".into(), ..running() }, Work { start: Some(plan), ..Work::default() });
+        // No room: it is queued as this one crashes on it again.
+        let d = daemon(&dir, 0, NOTHING).up();
+        assert_eq!(d.told(), [(End::Resumed, "gruntas restarted as it began, so it starts again".to_string())]);
+        d.store.change("accepted", &mut |h, _| h.state = SessionState::Running);
+        drop(d);
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert_eq!((d.told(), d.engine.begun.lock().unwrap().len()), (vec![(End::GaveUp, "gruntas stopped unexpectedly again as it started".to_string())], 0));
+        let again = Route::Continue { session: "accepted".into(), act: Act::Message };
+        assert!(matches!(d.path.start(&Request::new(GO_ON, Entrance::Terminal), &again), Decision::Started(_)));
+        assert_eq!(d.engine.begun.lock().unwrap()[0].sentence, "fix the login test");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a session that waited on the person waits on after a restart,
+    /// said once, and nothing of it runs until they answer: the answer is
+    /// what its next turn says, once, a crash right after included.
+    #[test]
+    fn oc04_an_answer_after_a_restart_reaches_the_session_taken_up() {
+        let dir = crashed_in("asks", running());
+        let asks: fn(&mut FakeEngine, &FakeHold) = |_, h| h.open.lock().unwrap().push((SESSION.into(), "Which way?".into()));
+        let d = daemon(&dir, 1, asks).up();
+        assert_eq!((d.ran(), d.state()), (vec![], SessionState::Waiting));
+        assert_eq!(d.told(), [(End::Resumed, "gruntas restarted, and it goes on once you answer: Which way?".to_string())]);
+        // Another restart changes nothing, and says nothing more.
+        let d = daemon(&dir, 1, asks).up();
+        assert_eq!((d.ran(), d.told(), d.state()), (vec![], vec![], SessionState::Waiting));
+        assert!(d.path.answered(SESSION, "Left"));
+        assert_eq!((d.ran(), d.state()), (vec!["Left".to_string()], SessionState::Running));
+        d.path.turn_ended(SESSION);
+        assert_eq!(d.told(), [(End::Done, String::new())]);
+
+        // Given to a daemon that goes as it hands it over: the next one
+        // says it, whatever its question's record still says.
+        let dir = crashed_in("asks", running());
+        drop(daemon(&dir, 1, asks).up());
+        let going = daemon(&dir, 1, |e, h| (e.going = true.into(), asks(e, h)).1).up();
+        assert!(going.path.answered(SESSION, "Left"));
+        let d = daemon(&dir, 1, asks).up();
+        assert_eq!((d.ran(), d.state()), (vec!["Left".to_string()], SessionState::Running));
+
+        // A graceful stop as it waits: waiting, never idle, so the hold
+        // keeps its question.
+        let dir = crashed_in("asks", HeldSession { state: SessionState::Idle, ..running() });
+        let d = daemon(&dir, 1, NOTHING);
+        d.say("ask me");
+        d.hold.open.lock().unwrap().push((SESSION.into(), "Which way?".into()));
+        d.path.turn_over(SESSION, TurnOver::DaemonWent);
+        assert_eq!((d.state(), d.told()), (SessionState::Waiting, vec![]));
+        assert_eq!(daemon(&dir, 1, asks).up().told().len(), 1);
+        // And one whose question went meanwhile goes on.
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert_eq!((d.ran(), d.state()), (vec![GO_ON.to_string()], SessionState::Running));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: an answer whose turn was refused before it started (signed
+    /// out, say) is kept, a restart included, and is what trying again
+    /// says, once, however often that is refused too. Another message is
+    /// said after it, in the same turn; a stop drops it.
+    #[test]
+    fn oc04_an_answer_whose_turn_was_refused_is_said_on_the_next_try() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let asks: fn(&mut FakeEngine, &FakeHold) = |_, h| h.open.lock().unwrap().push((SESSION.into(), "Which way?".into()));
+        let refused = |h: HeldSession| {
+            let dir = crashed_in("refused", h);
+            let d = daemon(&dir, 1, asks).up();
+            d.told.lock().unwrap().clear();
+            d.engine.fail_deliver.store(true, SeqCst);
+            assert!(d.path.answered(SESSION, "Left"));
+            assert_eq!((d.told(), d.state()), (vec![(End::GaveUp, "The turn did not start".to_string())], SessionState::Idle));
+            (dir, d)
+        };
+        for restart in [false, true] {
+            let (dir, mut d) = refused(running());
+            if restart {
+                d = daemon(&dir, 1, NOTHING).up();
+                assert_eq!((d.ran(), d.told()), (vec![], vec![]), "it waits for the person");
+                d.engine.fail_deliver.store(true, SeqCst);
+            }
+            assert!(matches!(d.say(GO_ON), Decision::Refused(_)));
+            d.engine.fail_deliver.store(false, SeqCst);
+            assert!(matches!(d.say(GO_ON), Decision::Sent(_)));
+            d.path.turn_ended(SESSION);
+            d.say(GO_ON);
+            assert_eq!(d.ran(), ["Left", GO_ON], "once; restart: {restart}");
+        }
+        let (_, d) = refused(running());
+        d.engine.fail_deliver.store(false, SeqCst);
+        d.say("and the docs");
+        assert_eq!(d.ran(), ["Left\n\nand the docs"]);
+
+        // The daemon crashes as it hands it over again: the next one says it.
+        let (dir, _) = refused(running());
+        let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+        let d = daemon(&dir, 1, |e, _| e.deliver_gate = Some(gate.clone())).up();
+        std::thread::scope(|s| {
+            s.spawn(|| d.say(GO_ON));
+            until(|| gate.reached.load(SeqCst));
+            let next = daemon(&dir, 1, NOTHING).up();
+            gate.open();
+            assert_eq!(next.ran(), ["Left"]);
+        });
+
+        // D13: a chat-held one keeps the chat's limits, whoever tries again.
+        let (dir, _) = refused(HeldSession { chat_turn: true, ..running() });
+        let d = daemon(&dir, 1, NOTHING).up();
+        d.say(GO_ON);
+        assert_eq!((d.ran(), d.engine.confined.lock().unwrap().len()), (vec!["Left".to_string()], 1));
+
+        let (dir, d) = refused(running());
+        assert!(matches!(d.stop(), Decision::Sent(_)));
+        assert_eq!(d.store.work(SESSION).next, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a session the person stopped, interrupted, or was stopping as
+    /// the daemon went, is never taken up again; nor is one they stop before
+    /// it was.
+    #[test]
+    fn oc04_a_session_the_person_stopped_is_never_taken_up() {
+        let nothing = |dir: &std::path::Path, state: SessionState| {
+            let d = daemon(dir, 1, NOTHING).up();
+            assert_eq!((d.ran(), d.told(), d.state()), (vec![], vec![], state));
+        };
+        let dir = crashed_in("stopped", running());
+        let d = daemon(&dir, 1, NOTHING);
+        d.say("and the docs");
+        assert!(matches!(d.stop(), Decision::Sent(_)), "before it was taken up");
+        d.path.go_on();
+        assert_eq!(d.ran(), Vec::<String>::new());
+        nothing(&dir, SessionState::Ended);
+
+        let dir = crashed_in("stopped", running());
+        let d = daemon(&dir, 1, NOTHING).up();
+        d.path.turn_over(SESSION, TurnOver::Stopped);
+        nothing(&dir, SessionState::Idle);
+
+        let dir = crashed_in("stopped", running());
+        super::super::held_store::HeldStore::open(&dir).hold(SESSION, running(), Work { stopped: true, ..Work::default() });
+        nothing(&dir, SessionState::Idle);
+
+        // Stopped while it is being taken up: that turn is stopped too.
+        let dir = crashed_in("stopped", running());
+        let gate = fakes::Gate::new(fakes::GateAt::AfterTurn);
+        let d = daemon(&dir, 1, |e, _| e.deliver_gate = Some(gate.clone()));
+        std::thread::scope(|s| {
+            s.spawn(|| d.path.go_on());
+            until(|| gate.reached.load(std::sync::atomic::Ordering::SeqCst));
+            assert!(matches!(d.stop(), Decision::Sent(_)));
+            gate.open();
+        });
+        assert_eq!((d.state(), d.engine.running.lock().unwrap().len()), (SessionState::Ended, 0));
+        assert_eq!(d.told(), [(End::Stopped, String::new())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04, OC08: gruntas's own word to a session, that what it delegated
+    /// ended, begins a turn only in one idle with nothing left to do: never
+    /// in one cut short, taken up again once, by `go_on`; nor in one given up
+    /// on, waiting on the person or stopped, a restart included.
+    #[test]
+    fn oc04_a_delegated_tasks_end_takes_up_no_session_cut_short_or_given_up_on() {
+        let end = "The task you delegated is done";
+        let dir = crashed_in("told", running());
+        let d = daemon(&dir, 1, NOTHING);
+        assert!(!d.path.told(SESSION, end), "before it is taken up");
+        d.path.take_up();
+        d.path.go_on();
+        assert!(!d.path.told(SESSION, end), "at work: it takes it in that turn");
+        assert_eq!((d.ran(), d.told()[0].0, d.told().len()), (vec![GO_ON.to_string()], End::Resumed, 1));
+        d.path.turn_ended(SESSION);
+        assert!(d.path.told(SESSION, end));
+        assert_eq!((d.ran()[1].as_str(), d.state()), (end, SessionState::Running));
+        drop(d);
+        // Cut short in that turn: taken up again as any other is, once.
+        drop(daemon(&dir, 1, NOTHING).up());
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert_eq!((d.told()[0].0, d.path.told(SESSION, end)), (End::GaveUp, false));
+        let d = daemon(&dir, 1, NOTHING).up();
+        assert!(!d.path.told(SESSION, end), "after a restart too: the person tries again");
+        d.say(GO_ON);
+        d.path.turn_ended(SESSION);
+        assert!(d.path.told(SESSION, end));
+        assert_eq!(d.ran(), [GO_ON, end]);
+        d.stop();
+        assert!(!d.path.told(SESSION, end));
+
+        let dir = crashed_in("told", running());
+        let d = daemon(&dir, 1, |_, h| h.open.lock().unwrap().push((SESSION.into(), "Which way?".into()))).up();
+        assert!(!d.path.told(SESSION, end) && d.state() == SessionState::Waiting && d.ran().is_empty());
+        // D13: under the limits its own work has, or not at all.
+        let dir = crashed_in("told", HeldSession { profile: Profile::Chat, state: SessionState::Idle, ..running() });
+        assert!(!daemon(&dir, 1, |e, _| e.sandbox = false).path.told(SESSION, end));
+        let d = daemon(&dir, 1, NOTHING);
+        assert!(d.path.told(SESSION, end) && d.engine.confined.lock().unwrap().len() == 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: a message sent before the session was taken up again waits for
+    /// that turn, and then runs.
+    #[test]
+    fn oc04_a_message_before_it_is_taken_up_runs_after() {
+        let dir = crashed_in("message", running());
+        let d = daemon(&dir, 1, NOTHING);
+        assert!(matches!(d.say("and the docs"), Decision::Sent(_)));
+        assert_eq!(d.ran(), Vec::<String>::new());
+        d.path.go_on();
+        d.path.turn_ended(SESSION);
+        assert_eq!(d.ran(), [GO_ON, "and the docs"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04, D13: a chat-held turn is taken up again under the chat's
+    /// limits, in a session of any profile, and on a machine with no sandbox
+    /// not at all.
+    #[test]
+    fn oc04_a_chat_held_turn_goes_on_under_its_limits() {
+        for h in [HeldSession { chat_turn: true, ..running() }, HeldSession { profile: Profile::Chat, ..running() }] {
+            let dir = crashed_in("limits", h.clone());
+            let d = daemon(&dir, 1, NOTHING).up();
+            assert_eq!((d.engine.confined.lock().unwrap().len(), d.store.get(SESSION).unwrap().chat_turn), (1, h.chat_turn));
+            let dir = crashed_in("limits", h);
+            let d = daemon(&dir, 1, |e, _| e.sandbox = false).up();
+            assert_eq!((d.ran(), d.told()[0].0), (vec![], End::GaveUp));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let dir = crashed_in("limits", running());
+        assert_eq!(daemon(&dir, 1, NOTHING).up().engine.confined.lock().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

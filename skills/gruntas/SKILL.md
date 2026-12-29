@@ -564,7 +564,9 @@ task that should run whenever one of the person's accounts has tokens that
 would otherwise go unused before its usage window resets, on a machine nobody
 is using; pass `detach: true` for one to run now that must outlive you. Either
 returns a `task_id` at once and never lands in your working tree: the machine
-that runs it keeps the result as a branch `gruntas/backlog/<id>`.
+that runs it keeps the result as a branch `gruntas/backlog/<id>`. If that
+machine dies, another of the person's takes the task over, once, from the
+start; don't queue it again unless it reads `lost`.
 `gruntas_backlog` lists the backlog (with `task_id`, one task, and where its
 result is); `gruntas_collect` with that `task_id` says where it is, and with
 `cancel: true` removes a waiting task or stops a running one.

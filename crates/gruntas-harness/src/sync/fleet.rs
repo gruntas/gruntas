@@ -83,20 +83,10 @@ pub struct Registry {
     /// Each child's log as far as it was read, so the next look reads only
     /// the chunks after it.
     logs: Mutex<HashMap<String, Followed>>,
-    /// The presence list last read and when: following a child looks at
-    /// its machine's presence twice a poll, and it moves only once an
-    /// announcement (`announce::EVERY`).
-    presences: Mutex<Option<(Instant, Vec<gruntas_api::sync::Presence>)>>,
     /// This machine takes none of what is placed: it is what the task has no
     /// room on (OC08).
     away: bool,
 }
-
-/// How long a presence list read stays the one `seen` and `asleep` answer
-/// from: half an announcement's period, so each announcement is seen
-/// within it, and a followed child's machine costs one read where it cost
-/// five.
-const PRESENCES_FRESH: Duration = Duration::from_secs(announce::EVERY.as_secs() / 2);
 
 /// A followed child's log as far as `watch` read it.
 struct Followed {
@@ -112,18 +102,6 @@ struct Followed {
 const FOLLOWED_FOR: Duration = Duration::from_secs(10 * 60);
 
 impl Registry {
-    /// The person's presences, read at most once every `PRESENCES_FRESH`;
-    /// none when the registry did not answer.
-    fn presences_now(&self) -> Option<Vec<gruntas_api::sync::Presence>> {
-        let mut held = self.presences.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, list)) = held.as_ref().filter(|(at, _)| at.elapsed() < PRESENCES_FRESH) {
-            return Some(list.clone());
-        }
-        let list = self.announcer.api.list_presences().ok()?;
-        *held = Some((Instant::now(), list.clone()));
-        Some(list)
-    }
-
     /// The default pools of this machine and the models a call names whole
     /// (or by a model id alone, as a subagent's `--model` is read): what a
     /// caller with no config of its own gets.
@@ -142,7 +120,7 @@ impl Registry {
             }
             (None, None) => Err("no model was named, and none is chosen for a task from here".to_string()),
         });
-        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default(), logs: Mutex::default(), presences: Mutex::default(), away: false }
+        Registry { announcer, builds, commands, agents, worktrees: gruntas_api::home::worktrees_root(&env), resolve, local: None, runs_commands: None, stop: None, signing: None, home: gruntas_api::home::dir(&gruntas_api::home::process_env).ok(), keys: Mutex::default(), logs: Mutex::default(), away: false }
     }
 
     /// The pools this machine's capacity is read from, when the caller's
@@ -551,7 +529,7 @@ impl Fleet for Registry {
     }
 
     fn seen(&self, device: &str) -> Option<i64> {
-        let presences = self.presences_now()?;
+        let presences = self.announcer.api.list_presences().ok()?;
         let p = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device))?;
         crate::http::rfc3339_ms(&p.updated_at)
     }
@@ -560,9 +538,15 @@ impl Fleet for Registry {
         crate::sizes::size(self.home.as_deref()?, &crate::sizes::task_kind(origin))
     }
 
+    fn reached(&self) -> bool {
+        // A refusal (a removed device, a plan) is an answer: only no answer,
+        // or a registry that is down, is being cut off.
+        !matches!(self.announcer.api.list_presences(), Err(e) if e.status == 0 || e.status >= 500)
+    }
+
     fn asleep(&self, device: &str) -> bool {
         let a = &self.announcer;
-        let Some(presences) = self.presences_now() else { return false };
+        let Ok(presences) = a.api.list_presences() else { return false };
         let Some(p) = presences.into_iter().find(|p| p.device.eq_ignore_ascii_case(device)) else { return false };
         DeviceId::parse(&p.device).and_then(|from| presence::open(&p.sealed, &from, &a.keys, &a.chain).ok()).is_some_and(|a| a.asleep)
     }
@@ -648,4 +632,38 @@ pub(crate) fn register(a: &Announcer, signing: &SigningKey, title: &str) -> Resu
     let wrapped = e2e::hex(&sealed_key);
     a.api.put_sync_session(&id, &wrapped, Some((&e2e::hex(&signature), &a.device.to_string())), Some(&sealed_index), None).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
     Ok(Registered { id, keys, wrapped, index })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// A registry that answers every request with `status`: its URL.
+    fn answers(status: u16) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let _ = c.read(&mut [0; 4096]);
+                let _ = write!(c, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{{\"error\":\"no\"}}\n");
+            }
+        });
+        url
+    }
+
+    /// OC09: a registry that refuses this machine is reached: only one that
+    /// does not answer, or is down, holds back what is taken for lost.
+    #[test]
+    fn oc09_a_refusal_is_not_being_cut_off() {
+        let p = gruntas_client::assistant::fake::Person::new("u_1", &["desk"]);
+        let reached = |url: &str| {
+            let api = std::sync::Arc::new(gruntas_api::Client::new(url, "t"));
+            Registry::new(Announcer { api, keys: gruntas_client::user_key::UserKeys::new(p.keys.newest().clone(), []).unwrap(), chain: p.chain.clone(), device: p.device("desk").id() }).reached()
+        };
+        assert!(reached(&answers(401)) && reached(&answers(402)), "refused");
+        assert!(!reached(&answers(503)), "down");
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(!reached(&format!("http://{gone}/v1")), "no answer");
+    }
 }

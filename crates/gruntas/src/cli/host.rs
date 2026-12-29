@@ -104,6 +104,15 @@ fn serving(ctx: &mut Ctx, config: &serde_json::Value) -> Result<Serving, Error> 
 pub(super) fn serve(ctx: &mut Ctx) -> Result<(), Error> {
     let config = prompt::config_json()?;
     let socket = daemon::socket(ctx.io.env).map_err(|e| fail("host_unavailable", e))?;
+    // What outlives a reboot is kept in gruntas's home, an older gruntas's
+    // moved there once: before anything here reads or writes it, and never
+    // under another daemon, which this one gives way to once it binds.
+    if let (Some(dir), Ok(home)) = (socket.parent(), gruntas_api::home::dir(ctx.io.env))
+        && std::os::unix::net::UnixStream::connect(&socket).is_err()
+        && let Err(e) = daemon::lasting::keep_in(dir, &home)
+    {
+        eprintln!("gruntas: some of what this machine's sessions and chat keep is lost at the next reboot, and stays where it was: {e}");
+    }
     let idle = daemon::idle_window(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
     let websocket = daemon::websocket_addr(ctx.io.env, Some(&config)).map_err(|e| fail("bad_config", e))?;
     // Auto-upgrade (gruntas_api::autoupgrade): this binary's path captured

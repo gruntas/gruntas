@@ -43,14 +43,18 @@
 //!   interrupt the person asked for ([`interrupt_asked`]) is a stop; one
 //!   they did not (an agent's, the harness's own) is a failure, as a turn's
 //!   error is; a harness whose process died crashed. A turn the daemon
-//!   ended as it went ([`daemon_going`]) is a failure that says so, however
-//!   its harness took it.
+//!   ended as it went ([`daemon_going`]) is none of these, however its
+//!   harness took it: the next daemon takes it up again.
+//! - **A turn gone quiet** (`super::quiet`): one with nothing said for
+//!   [`QUIET`], waiting on nobody, none of whose commands ran on, is
+//!   interrupted, and so ends `TurnOver::Hung`.
 
 use super::start::{Begun, Engine, Events, Plan, TurnOver};
 use crate::daemon::client::{Client, ConnectError};
+use crate::daemon::lasting;
 use crate::protocol::{Attendance, Command, LiveEvent, LogBody, ModelRef, PermissionMode, Rollover, RunResult, StreamLine, TurnStatus};
 use gruntas_client::direction::failure::{self, Fix, Refusal};
-use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
+use gruntas_client::direction::hooks::{Cut, HeldSession, HeldSessions};
 use gruntas_client::direction::{Entrance, Harness, Origin, Request, SessionState};
 use gruntas_client::presence::{AnnouncedInstance, Capacity};
 use std::collections::HashMap;
@@ -293,10 +297,17 @@ impl StartedHere {
     }
 }
 
+/// How long a running turn may be quiet before it is taken for hung.
+pub const QUIET: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// How long a hung turn has to end once it is interrupted: past each
+/// engine's own grace, which ends its harness's process.
+const HUNG_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The file beside the held sessions (`held_store::FILE`) each started
-/// session's pin is kept in, by its worktree's real path.
+/// session's pin is kept in, by its worktree's real path; past a reboot, as
+/// they are (`daemon::lasting`).
 pub const PINS: &str = "held-pins.json";
-const PINS_LOCK: &str = "held-pins.lock";
+pub(crate) const PINS_LOCK: &str = "held-pins.lock";
 
 type Pins = std::collections::BTreeMap<String, crate::permissions::profile::Pin>;
 
@@ -311,7 +322,7 @@ pub fn unpinned() -> crate::permissions::profile::Pin {
 }
 
 fn pins_in(dir: &Path) -> Result<Pins, String> {
-    let file = dir.join(PINS);
+    let file = lasting::path(dir, PINS);
     let fix = "Fix or delete it (its sessions then hold none of their repositories' allow rules)";
     match std::fs::read(&file) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the started sessions' settings, kept in {}, do not read ({e}). {fix}", file.display())),
@@ -330,7 +341,7 @@ pub fn pin_started(dir: &Path, worktree: &Path, pin: crate::permissions::profile
     pins.retain(|at, _| Path::new(at).is_dir());
     pins.entry(real(worktree).display().to_string()).or_insert(pin);
     let bytes = serde_json::to_vec(&pins).map_err(|e| e.to_string())?;
-    crate::daemon::registry::write_private(dir, PINS, &bytes).map_err(|e| e.to_string())
+    crate::daemon::registry::write_private_synced(&lasting::at(dir, PINS), PINS, &bytes).map_err(|e| e.to_string())
 }
 
 /// Drops the pin kept for the session started in `worktree`, once no
@@ -344,9 +355,9 @@ pub fn unpin_started(dir: &Path, worktree: &Path) {
     pins.remove(&real(worktree).display().to_string());
     pins.remove(&worktree.display().to_string());
     if pins.len() != before
-        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private(dir, PINS, &b).map_err(|e| e.to_string()))
+        && let Err(e) = serde_json::to_vec(&pins).map_err(|e| e.to_string()).and_then(|b| crate::daemon::registry::write_private_synced(&lasting::at(dir, PINS), PINS, &b).map_err(|e| e.to_string()))
     {
-        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", dir.join(PINS).display());
+        eprintln!("gruntas: a started session's settings could not be let go from {}: {e}", lasting::path(dir, PINS).display());
     }
 }
 
@@ -403,11 +414,12 @@ impl HeldAt {
 }
 
 /// The daemon's directory in this process's environment, where its held
-/// sessions are kept, without making it (`daemon::dir` makes it).
+/// sessions are kept, without making it (`daemon::dir` makes it): their
+/// lasting place itself once a reboot emptied it (`lasting::find`).
 fn held_dir() -> Option<PathBuf> {
     let env = gruntas_api::home::process_env;
     let home = gruntas_api::home::resolve(&env).ok()?;
-    Some(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)))
+    Some(lasting::find(crate::slots::runtime_dir(&env).join(crate::daemon::home_key(&home)), &home))
 }
 
 /// `started_in`, among `held`, its pin read from the daemon's directory
@@ -458,6 +470,8 @@ pub struct Machine {
     /// A started session's repository settings, taken as its worktree is
     /// made (`Policy::pin`).
     pub pin_for: PinFor,
+    /// How long a running turn may be quiet ([`QUIET`]).
+    pub quiet: std::time::Duration,
 }
 
 /// The daemon engine: this machine's `Engine`.
@@ -500,7 +514,9 @@ fn host_refusal(code: &str, line: &str) -> Refusal {
 }
 
 fn engine_refusal(e: crate::engine::EngineError) -> Refusal {
-    host_refusal(&e.code, &e.message)
+    // Its message names the session by its id, which no chat shows.
+    let line = if e.code == "session_busy" { "It is at work already, here or in another gruntas" } else { &e.message };
+    host_refusal(&e.code, line)
 }
 
 fn now_ms() -> i64 {
@@ -514,6 +530,9 @@ enum By {
     Person,
     /// The daemon, as it went.
     Daemon,
+    /// The start path, a turn gone quiet: its own interrupt is noted after
+    /// it, as a person's is.
+    Quiet,
 }
 
 /// Each interrupt asked for and not taken yet ([`take_asked`]), by its
@@ -559,17 +578,53 @@ fn by_person(origin: Option<&crate::protocol::Origin>) -> bool {
 }
 
 /// The daemon is going, and ends `session`'s running turn: told before it
-/// interrupts it.
+/// interrupts it, and written beside its record, so that the next daemon
+/// takes that turn up again (`Cut::Restart`) even when this one exits
+/// before the turn's end is taken; or never does, when the person's own
+/// interrupt was ending it.
+// blocking: on the way out, and only for a session held here.
 pub fn daemon_going(session: &str) {
+    let person = who(session) == Some(By::Person);
     note_asked(session, By::Daemon);
+    if let Some(here) = super::direction::here() {
+        here.change(session, &mut |_, w| {
+            if person {
+                w.stopped = true;
+            } else {
+                w.cut = w.cut.or(Some(Cut::Restart));
+            }
+        });
+    }
 }
 
-/// Who ended `session`'s turn since last taken: the person, when both did.
+/// `session`'s turn went quiet and is about to be interrupted for it,
+/// unless something is ending it already: whether it is.
+fn hung(session: &str) -> bool {
+    let ending = who(session).is_some();
+    if !ending {
+        note_asked(session, By::Quiet);
+    }
+    !ending
+}
+
+/// Who ended `session`'s turn, of those asked since last taken: the person,
+/// whoever else did too; the start path for a quiet one, whose own
+/// interrupt is the first after it, unless the person asked as well.
+fn who(session: &str) -> Option<By> {
+    let its: Vec<By> = asked().iter().filter(|(s, _)| s == session).map(|(_, by)| *by).collect();
+    let persons = its.iter().filter(|by| **by == By::Person).count();
+    match its.first()? {
+        By::Quiet if persons <= 1 => Some(By::Quiet),
+        _ if persons > 0 => Some(By::Person),
+        by => Some(*by),
+    }
+}
+
+/// `who`, taken: forgotten.
 fn take_asked(session: &str) -> Option<By> {
-    let mut a = asked();
-    let its: Vec<By> = a.iter().filter(|(s, _)| s == session).map(|(_, by)| *by).collect();
-    a.retain(|(s, _)| s != session);
-    its.iter().copied().find(|by| *by == By::Person).or_else(|| its.first().copied())
+    let by = who(session);
+    asked().retain(|(s, _)| s != session);
+    by
 }
 
 /// Whether a turn's error `code` says its harness's process died: Claude
@@ -579,13 +634,14 @@ pub fn harness_died(code: &str) -> bool {
     matches!(code, "backend_exited" | "pi_exited" | "pi_gate_lost")
 }
 
-/// Why a turn the daemon ended as it went did not finish.
-pub const DAEMON_WENT: &str = "gruntas stopped before it finished";
-
 /// Whether a turn was refused because the daemon is going: it takes no new
 /// one (`host_stopping`), or its socket is let go already.
 pub fn daemon_went(r: &Refusal) -> bool {
-    matches!(r.code.as_str(), "host_stopping" | "host_unavailable")
+    going(&r.code)
+}
+
+fn going(code: &str) -> bool {
+    matches!(code, "host_stopping" | "host_unavailable" | "host_gone")
 }
 
 /// How a turn that started ended, by what the daemon answered for it;
@@ -600,7 +656,10 @@ fn over(harness: Harness, asked: Option<By>, spent: impl FnOnce() -> Option<Stri
     match (status, error) {
         (Some(TurnStatus::Completed), _) => TurnOver::Done,
         _ if asked == Some(By::Person) => TurnOver::Stopped,
-        _ if asked == Some(By::Daemon) => TurnOver::Failed(DAEMON_WENT.into()),
+        _ if asked == Some(By::Daemon) => TurnOver::DaemonWent,
+        // The daemon is this process: its socket closing is it going.
+        (_, Some(e)) if going(&e.code) => TurnOver::DaemonWent,
+        _ if asked == Some(By::Quiet) => TurnOver::Hung,
         (_, Some(e)) if harness_died(&e.code) => TurnOver::Crashed(format!("{} exited before it finished", harness.name())),
         (_, Some(e)) => TurnOver::Failed(why(harness, &instance, spent, &e)),
         (Some(TurnStatus::Interrupted), None) => TurnOver::Failed("It was interrupted before it finished".into()),
@@ -669,10 +728,15 @@ fn run_turn(m: Arc<Machine>, cwd: PathBuf, switch: Option<ModelRef>, (harness, c
             let run = d.execute(cmd, out);
             tokio::pin!(run);
             let (mut session, mut closed) = (None::<String>, false);
+            let mut quiet = super::quiet::Watch::new(&cwd, m.quiet);
+            let mut look = tokio::time::interval(m.quiet / 15);
+            look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Interrupted for being quiet: until when its end is waited for.
+            let mut ending = None::<tokio::time::Instant>;
             loop {
                 tokio::select! {
                     biased;
-                    line = lines.recv(), if !closed => match line {
+                    line = lines.recv(), if !closed => match line.inspect(|l| quiet.heard(l)) {
                         Some(StreamLine::Log(ev)) if session.is_none() && matches!(ev.body, LogBody::TurnStarted { .. }) => {
                             session = Some(ev.session_id.clone());
                             let _ = tx.send(Ok(ev.session_id));
@@ -681,6 +745,25 @@ fn run_turn(m: Arc<Machine>, cwd: PathBuf, switch: Option<ModelRef>, (harness, c
                         Some(_) => {}
                         None => closed = true,
                     },
+                    _ = look.tick(), if ending.is_none() => {
+                        if let Some(s) = &session
+                            && quiet.hung()
+                            && hung(s)
+                        {
+                            eprintln!("gruntas: a started session said nothing for {:?} and none of its commands ran on: interrupting it", m.quiet);
+                            ending = Some(tokio::time::Instant::now() + HUNG_GRACE);
+                            let (m, s) = (m.clone(), s.clone());
+                            std::thread::spawn(move || interrupt(&m, &s).map_err(|r| eprintln!("gruntas: a session gone quiet could not be interrupted: {}", r.line)));
+                        }
+                    }
+                    // Its harness is deaf to that too: no longer waited for.
+                    _ = async { tokio::time::sleep_until(ending.unwrap_or_else(tokio::time::Instant::now)).await }, if ending.is_some() => {
+                        if let Some(s) = &session {
+                            take_asked(s);
+                            events.turn_ended(s, TurnOver::Hung);
+                        }
+                        return;
+                    }
                     done = &mut run => {
                         match (&session, done) {
                             (Some(s), done) => events.turn_ended(s, over(harness, take_asked(s), || spent(&m, harness), done)),
@@ -706,9 +789,31 @@ fn approval(ev: &LiveEvent, events: &Events) {
                 events.asked(&r.session_id, &r.request_id, q);
             }
         }
+        // The daemon, going, ends the turn and so the approval: its question
+        // is still the person's to answer, to the next one.
+        LiveEvent::ApprovalResolved { session_id, .. } if who(session_id) == Some(By::Daemon) => {}
         LiveEvent::ApprovalResolved { session_id, request_id, .. } => events.answered(session_id, request_id),
         _ => {}
     }
+}
+
+/// `session`'s running turn on `m`'s daemon interrupted; none running is
+/// stopped already.
+fn interrupt(m: &Machine, session: &str) -> Result<(), Refusal> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| host_refusal("host_failed", "This machine has no async runtime to stop the session"))?;
+    rt.block_on(async {
+        match Client::connect_as(&m.socket, Path::new("/"), &m.version, false, true).await {
+            Ok(d) => match d.execute(Command::Interrupt { session_id: session.to_string(), origin: None }, tokio::sync::mpsc::channel(1).0).await {
+                // No turn running is stopped already; one about to
+                // start is stopped once it has (`start::stop_if_ended`).
+                Err(e) if e.code != "no_running_turn" => Err(engine_refusal(e)),
+                _ => Ok(()),
+            },
+            Err(ConnectError::Failed(e)) => Err(engine_refusal(e)),
+            // No daemon here: nothing of the session runs.
+            Err(ConnectError::Absent) => Ok(()),
+        }
+    })
 }
 
 impl Engine for DaemonEngine {
@@ -721,7 +826,8 @@ impl Engine for DaemonEngine {
     }
 
     fn others_running(&self) -> u32 {
-        let held = self.held.list().iter().filter(|h| matches!(h.state, SessionState::Running | SessionState::Waiting)).count();
+        // One waiting on the person since before a restart runs no turn.
+        let held = self.held.list().iter().filter(|h| h.state == SessionState::Running).count();
         (self.m.capacity)().agent_slots.in_use.saturating_sub(u32::try_from(held).unwrap_or(u32::MAX))
     }
 
@@ -803,21 +909,7 @@ impl Engine for DaemonEngine {
     }
 
     fn stop(&self, held: &HeldSession) -> Result<(), Refusal> {
-        let (socket, version, session) = (self.m.socket.clone(), self.m.version.clone(), held.session.clone());
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| host_refusal("host_failed", "This machine has no async runtime to stop the session"))?;
-        let stopped = rt.block_on(async {
-            match Client::connect_as(&socket, Path::new("/"), &version, false, true).await {
-                Ok(d) => match d.execute(Command::Interrupt { session_id: session, origin: None }, tokio::sync::mpsc::channel(1).0).await {
-                    // No turn running is stopped already; one about to
-                    // start is stopped once it has (`start::stop_if_ended`).
-                    Err(e) if e.code != "no_running_turn" => Err(engine_refusal(e)),
-                    _ => Ok(()),
-                },
-                Err(ConnectError::Failed(e)) => Err(engine_refusal(e)),
-                // No daemon here: nothing of the session runs.
-                Err(ConnectError::Absent) => Ok(()),
-            }
-        });
+        let stopped = interrupt(&self.m, &held.session);
         // Its worktree and branch are kept (D11); only the live hold goes.
         if stopped.is_ok() {
             self.live.lock().unwrap_or_else(|e| e.into_inner()).remove(&held.session);
@@ -939,6 +1031,13 @@ mod tests {
         assert_eq!((claude["sandbox"]["failIfUnavailable"].as_bool(), claude["sandbox"]["allowUnsandboxedCommands"].as_bool()), (Some(true), Some(false)));
         assert!(codex.contains(&format!("{hidden}\"=\"none\"")), "{codex}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// OC04, D19: a session at work elsewhere is refused without its id.
+    #[test]
+    fn oc04_a_busy_session_is_refused_without_its_id() {
+        let r = engine_refusal(crate::engine::EngineError::new("session_busy", format!("session {} is running in another gruntas. Wait for its turn to finish", fake::SESSION)));
+        assert_eq!((r.code.as_str(), r.line.as_str()), ("session_busy", "It is at work already, here or in another gruntas"));
     }
 
     /// D13: a chat-held start or turn is fenced; any other is not.
@@ -1139,7 +1238,7 @@ mod tests {
         assert_eq!(over(Harness::Codex, false, failed("backend_resume_failed", "Codex on codex:team could not resume its thread 0190")), TurnOver::Failed("Codex could not open its session again".into()));
         assert_eq!(over(Harness::Claude, false, failed("backend_failed", "Claude Code on claude:work did not connect gruntas's tools. The session continues on claude/opus-5-5")), TurnOver::Failed("Claude Code did not connect gruntas's tools".into()));
         // The daemon went, or answered nothing: not done either.
-        assert_eq!(over(Harness::Claude, false, Err(EngineError::new("host_stopping", "the gruntas server is exiting. Send it again, and the next server runs it"))), TurnOver::Failed("the gruntas server is exiting".into()));
+        assert_eq!(over(Harness::Claude, false, Err(EngineError::new("host_stopping", "the gruntas server is exiting. Send it again, and the next server runs it"))), TurnOver::DaemonWent);
         assert!(matches!(over(Harness::Claude, false, Ok(None)), TurnOver::Failed(_)));
     }
 
@@ -1155,14 +1254,52 @@ mod tests {
             ended(TurnStatus::Failed, Some(EngineError::new("backend_exited", "claude exited before the turn finished"))),
             Err(EngineError::new("host_gone", "the gruntas server closed the connection")),
         ] {
-            assert_eq!(went(done), TurnOver::Failed(DAEMON_WENT.into()));
+            assert_eq!(went(done), TurnOver::DaemonWent);
         }
         assert_eq!(went(ended(TurnStatus::Completed, None)), TurnOver::Done);
+        let cut = over(Harness::Claude, None, || None, Err(EngineError::new("host_gone", "the gruntas server closed the connection")));
+        assert_eq!(cut, TurnOver::DaemonWent, "gone before it said so");
         daemon_going("oc02-went");
         assert_eq!(take_asked("oc02-went"), Some(By::Daemon));
         interrupt_asked("oc02-went", None);
         daemon_going("oc02-went");
         assert_eq!(take_asked("oc02-went"), Some(By::Person), "their stop, though the daemon goes too");
+    }
+
+    /// OC04: a turn interrupted for being quiet hung, though the interrupt
+    /// is asked as a person's is; one that completed first is done, and one
+    /// the person stops too, before or after, is their stop. None is
+    /// interrupted twice.
+    #[test]
+    fn oc04_a_turn_interrupted_for_being_quiet_hung() {
+        assert!(hung("oc04-q"));
+        assert!(!hung("oc04-q"), "asked already");
+        interrupt_asked("oc04-q", None);
+        assert_eq!(who("oc04-q"), Some(By::Quiet));
+        let done = |status| over(Harness::Claude, Some(By::Quiet), || None, ended(status, None));
+        assert_eq!((done(TurnStatus::Interrupted), done(TurnStatus::Completed)), (TurnOver::Hung, TurnOver::Done));
+        interrupt_asked("oc04-q", None);
+        assert_eq!(take_asked("oc04-q"), Some(By::Person));
+        interrupt_asked("oc04-q", None);
+        assert!(!hung("oc04-q"), "they are stopping it");
+        assert_eq!(take_asked("oc04-q"), Some(By::Person));
+    }
+
+    /// OC04: a question open as the daemon goes is not taken back when the
+    /// interrupt ends its approval; one answered at a terminal is.
+    #[test]
+    fn oc04_a_question_open_as_the_daemon_goes_is_kept() {
+        let hold = Arc::new(fake::FakeHold::default());
+        let engine = Arc::new(super::super::start::fakes::FakeEngine::new(1));
+        let place = Arc::new(super::super::start::fakes::FakePlace::new(super::super::start::Placement::Here));
+        let path = super::super::start::StartPath::new(Arc::new(fake::FakePolicy::allow(gruntas_client::direction::hooks::Profile::Safe)), hold.clone(), Arc::new(fake::FakeHeld::default()), engine, place);
+        let resolved = LiveEvent::ApprovalResolved { session_id: "oc04-asks".into(), turn_id: "t".into(), request_id: "r".into(), decision: crate::protocol::ApprovalDecision::Deny };
+        daemon_going("oc04-asks");
+        approval(&resolved, &path.events("Ship it"));
+        assert!(hold.answered.lock().unwrap().is_empty());
+        take_asked("oc04-asks");
+        approval(&resolved, &path.events("Ship it"));
+        assert_eq!(hold.answered.lock().unwrap().len(), 1);
     }
 
     /// OC02: an account at its limit is that account's, with when it
@@ -1244,6 +1381,7 @@ mod tests {
             mode_for: Box::new(|_| Ok(PermissionMode::Default)),
             pi: Box::new(|| Err(crate::engine::EngineError::new("pi_missing", "no pi in this test"))),
             pin_for: Box::new(|_| Ok(Default::default())),
+            quiet: QUIET,
         }
     }
 

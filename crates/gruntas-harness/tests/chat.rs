@@ -2422,6 +2422,74 @@ mod u06 {
         }
     }
 
+    /// OC04: a session taken up again after a restart is one new message in
+    /// the chat, which says why and shows it at work: its Stop stops the
+    /// session, and its end leaves no button on it or on the line that began
+    /// it.
+    #[test]
+    fn oc04_a_session_taken_up_again_is_said_once_and_stays_at_work() {
+        use gruntas_client::direction::hooks::Outcomes;
+        let begun = |name: &str, answers: Vec<Decision>| {
+            let (bot, m, d) = (Bot::default(), Machine::new(true, [vec![fake::started()], answers].concat()), dir(&format!("oc04-{name}")));
+            bot.text(1, 10, "fix the login test in gruntas");
+            desk(&d).pass(&bot, &m, now());
+            let line = shown(one(&bot.drain())).0;
+            let mut o = ending(1, End::Resumed);
+            o.ended.reason = Some("gruntas restarted, so it goes on where it was".into());
+            reporter(&d, vec![chat_held()]).report(&o);
+            desk(&d).pass(&bot, &m, now());
+            let sent = bot.drain();
+            let (again, text, _) = shown(one(&sent));
+            assert_eq!((text.as_str(), labels(one(&sent))), ("↻ Restarted · Fix the login test · gruntas\ngruntas restarted, so it goes on where it was", vec!["Stop".to_string()]));
+            assert_ne!(again, line, "a message of its own, which rings; the first stays as it was");
+            (bot, m, d, line, again)
+        };
+        let (bot, m, d, line, again) = begun("done", vec![]);
+        reporter(&d, vec![chat_held()]).report(&ending(2, End::Done));
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edits) = split(&sent);
+        assert_eq!((new.len(), edits.iter().map(|e| (shown(e).0, labels(e))).collect::<Vec<_>>()), (1, vec![(line, vec![]), (again, vec![])]));
+
+        let (bot, m, d, _, again) = begun("stop", vec![fake::stopped()]);
+        bot.press(2, &again, "dir:stop");
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        assert_eq!((shown(one(&sent)).0, shown(one(&sent)).1), (again, "Stopped \"Fix the login test\". Its work is kept".to_string()));
+        assert_eq!((m.requests()[1].intent.clone(), m.requests()[1].reply_to.clone()), (Some(Intent::Stop), Some(ReplyTo::Session { session: SESSION.into() })));
+    }
+
+    /// OC04: work given up on is one new message, with why and Try again:
+    /// pressed, it tells the same session to go on, on a message of its own,
+    /// once.
+    #[test]
+    fn oc04_a_second_failure_is_one_message_with_a_way_to_try_again() {
+        use gruntas_client::direction::hooks::Outcomes;
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![fake::started(), fake::sent()]), dir("oc04-gave-up"));
+        bot.text(1, 10, "fix the login test in gruntas");
+        desk(&d).pass(&bot, &m, now());
+        let line = shown(one(&bot.drain())).0;
+        let mut o = ending(1, End::GaveUp);
+        o.ended.reason = Some("It went quiet for too long again".into());
+        for _ in 0..2 {
+            reporter(&d, vec![chat_held()]).report(&o);
+        }
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edit) = new_and_edit(&sent, &line);
+        let said = shown(new).0;
+        assert_eq!((shown(new).1, labels(new)), ("✗ Failed · Fix the login test · gruntas\nIt went quiet for too long again".to_string(), vec!["Try again".to_string()]));
+        assert_eq!(labels(edit), Vec::<String>::new());
+        bot.press(2, &said, "dir:again");
+        bot.press(3, &said, "dir:again");
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (new, edit) = new_and_edit(&sent, &said);
+        assert_eq!((shown(new).1.as_str(), labels(edit)), ("Sent to \"Fix the login test\"", vec![]));
+        let r = m.requests();
+        assert_eq!((r.len(), r[1].sentence.as_str(), r[1].reply_to.clone()), (2, "continue", Some(ReplyTo::Session { session: SESSION.into() })));
+    }
+
     /// Every line that still showed the session at work says its end: the
     /// start's Stop goes with the message's Not that one; and a start that
     /// waited for its turn is found though its session has its own id since.
@@ -3466,11 +3534,12 @@ mod oc03 {
 
     impl Real {
         /// The login session just messaged, so in focus; then a start typed,
-        /// and held at `gate` as it begins.
+        /// said to be new work since a chat's sentence naming another project
+        /// asks, and held at `gate` as it begins.
         fn starting(name: &str, gate: &Arc<Gate>) -> Real {
             let gate = gate.clone();
             let mut r = Real::new(name, |e| e.gate = Some(gate), None);
-            r.types("make the hero calmer in shop");
+            r.types("new work: make the hero calmer in shop");
             let g = r.engine.gate.clone().unwrap();
             until("the start begins", || g.reached.load(Ordering::SeqCst));
             r
@@ -3480,7 +3549,7 @@ mod oc03 {
         /// with `answer` once the gate opens.
         fn sent_away(name: &str, answer: Decision) -> Real {
             let mut r = Real::new(name, |_| {}, Some(answer));
-            r.types("make the hero calmer in shop");
+            r.types("new work: make the hero calmer in shop");
             until("the start is sent there", || r.place.gate.reached.load(Ordering::SeqCst));
             r
         }
@@ -3547,7 +3616,7 @@ mod oc03 {
         }
 
         fn hero(&self) -> HeldSession {
-            self.held.list().into_iter().find(|h| h.title == "Make the hero calmer").expect("the hero session")
+            self.held.list().into_iter().find(|h| h.title == "New work: make the hero calmer").expect("the hero session")
         }
 
         /// Nothing more was done to the login session than its first turn.
@@ -3569,7 +3638,7 @@ mod oc03 {
             let gate = Gate::new(at);
             let mut r = Real::starting(&format!("focus-stop-{at:?}"), &gate);
             r.types("stop it");
-            r.says("Stopped \"Make the hero calmer\"");
+            r.says("Stopped \"New work: make the hero calmer\"");
             r.login_untouched();
             gate.open();
             until("the start is over", || r.desk.take_placed());
@@ -3586,7 +3655,7 @@ mod oc03 {
             let gate = Gate::new(at);
             let mut r = Real::starting(&format!("focus-more-{at:?}"), &gate);
             r.types("also add a footer");
-            r.says("Sent to \"Make the hero calmer\"");
+            r.says("Sent to \"New work: make the hero calmer\"");
             r.login_untouched();
             gate.open();
             r.says("Started in shop");
@@ -3647,7 +3716,7 @@ mod oc03 {
         *r.m.sessions.lock().unwrap() = Some(r.held.list());
         r.types("how is it going?");
         let said = r.bot.said();
-        assert!(said.last().unwrap().ends_with("\n\nStill working on \"make the hero calmer in shop\""), "{said:?}");
+        assert!(said.last().unwrap().ends_with("\n\nStill working on \"new work: make the hero calmer in shop\""), "{said:?}");
         r.place.gate.go.store(true, Ordering::SeqCst);
         r.says("Started in");
     }
@@ -3687,7 +3756,7 @@ mod oc03 {
 
             let mut r = Real::new(&format!("away-with-{n}"), |_| {}, Some(answer));
             r.place.gate.go.store(true, Ordering::SeqCst);
-            r.bot.text(8, "make the hero calmer in shop");
+            r.bot.text(8, "new work: make the hero calmer in shop");
             r.bot.text(9, "stop it");
             let asked = |r: &Real| r.bot.said().iter().any(|t| t.starts_with("Which session?"));
             let started = Instant::now();
@@ -3711,7 +3780,7 @@ mod oc03 {
             r.desk.pass(&r.bot, &r.m, now());
         }
         let said = r.bot.said();
-        assert!(said.len() == 2 && said[1].starts_with("Still starting \"Make the hero calmer\" in shop"), "{said:?}");
+        assert!(said.len() == 2 && said[1].starts_with("Still starting \"New work: make the hero calmer\" in shop"), "{said:?}");
         gate.open();
         r.says("Started in shop");
     }

@@ -26,7 +26,7 @@
 
 use super::start::{Engine, Place, StartPath};
 use gruntas_client::direction::action::{self, Direct};
-use gruntas_client::direction::hooks::{End, HeldSession, HeldSessions, Outcomes, PrOpener, QuestionHold, SessionEnded, StartPolicy};
+use gruntas_client::direction::hooks::{End, HeldSession, HeldSessions, Outcomes, PrOpener, QuestionHold, SessionEnded, StartPolicy, Work};
 use gruntas_client::direction::routing::{Project, Routing};
 use gruntas_client::direction::{Action, Request, SessionState};
 use gruntas_client::host_command::{refusal, HostAnswer};
@@ -62,21 +62,25 @@ pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
 }
 
 /// This machine's held sessions, as its announcement names them to the
-/// person's other machines (D5): every one not ended, newest first, at
-/// most `presence::MAX_HELD`. None before the action is installed.
+/// person's other machines (D5): every one not ended, the ones going first,
+/// newest first, at most `presence::MAX_HELD`. None before the action is installed.
 pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
-    HERE.get().map(|h| held_to_announce(&h.list())).unwrap_or_default()
+    HERE.get().map(|h| held_to_announce(&h.list().into_iter().map(|s| going_on(&**h, s)).collect::<Vec<_>>())).unwrap_or_default()
 }
 
-/// `held` as an announcement names it.
+/// `held` as an announcement names it: the queued, running and waiting
+/// ones ahead of the idle and failed, each newest first, since the last are
+/// the ones left out where there is no room (here, and in
+/// `announce::fit`). A follow-up on another machine needs the work under way.
 pub fn held_to_announce(held: &[HeldSession]) -> Vec<gruntas_client::presence::AnnouncedHeld> {
     let mut all: Vec<&HeldSession> = held.iter().filter(|h| h.state != SessionState::Ended).collect();
-    all.sort_by_key(|h| std::cmp::Reverse(h.started_ms));
-    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms }).collect()
+    all.sort_by_key(|h| (matches!(h.state, SessionState::Idle | SessionState::Failed), std::cmp::Reverse(h.started_ms)));
+    all.into_iter().take(gruntas_client::presence::MAX_HELD).map(|h| gruntas_client::presence::AnnouncedHeld { session: h.session.clone(), title: h.title.clone(), project: h.project.clone(), state: h.state, started_ms: h.started_ms, entrance: Some(h.entrance), ended_ms: h.ended_ms, accepted_as: h.accepted_as.clone() }).collect()
 }
 
 /// The held sessions `a`'s machine announces, as routing and naming read
-/// them: by title, project, state and machine, nothing else known.
+/// them: by title, project, state and machine, with the entrance it came
+/// from and when its turn ended; nothing else known.
 pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSession> {
     use gruntas_client::direction::{Entrance, Harness};
     use gruntas_client::direction::hooks::{Profile, StartedBy};
@@ -89,13 +93,15 @@ pub fn held_announced(a: &gruntas_client::presence::Announcement) -> Vec<HeldSes
             machine: a.name.clone(),
             worktree: String::new(),
             branch: String::new(),
-            entrance: Entrance::Unknown,
+            entrance: h.entrance.unwrap_or(Entrance::Unknown),
             origin: None,
             harness: Harness::Unknown,
             profile: Profile::Unknown,
             rollover: false,
             started_by: StartedBy::Unknown,
             started_ms: h.started_ms,
+            ended_ms: h.ended_ms,
+            accepted_as: h.accepted_as.clone(),
             state: h.state,
             chat_turn: false,
         })
@@ -121,6 +127,51 @@ pub fn open_here(dir: &std::path::Path) -> Arc<dyn HeldSessions> {
     HERE.get_or_init(|| Arc::new(super::held_store::HeldStore::open(dir))).clone()
 }
 
+static SERVING: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// This process's daemon has its socket: what the one before it left is its
+/// to take up (`serves`).
+pub fn serving() {
+    *SERVING.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    SERVING.1.notify_all();
+}
+
+/// Waits until this process's daemon serves. One that found another already
+/// listening never does, and takes up none of the other's sessions.
+fn serves() {
+    let mut on = SERVING.0.lock().unwrap_or_else(|e| e.into_inner());
+    while !*on {
+        on = SERVING.1.wait(on).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+static PATH: OnceLock<StartPath> = OnceLock::new();
+
+/// Installs `path` as what runs turns in this machine's held sessions, for
+/// gruntas's own word to one (`told`): the first one installed stays.
+pub fn install_path(path: StartPath) -> bool {
+    PATH.set(path).is_ok()
+}
+
+/// How the session `session` started from a sentence stands, in the store of
+/// the daemon in `dir`: the open one in that daemon, else its record as it
+/// is written. None for any other session; why not when it does not read.
+pub(crate) fn state_in(dir: &std::path::Path, session: &str) -> Result<Option<SessionState>, String> {
+    let open = here().filter(|_| here_dir().as_deref() == Some(dir));
+    let held = match open {
+        Some(h) => h.get(session),
+        None => super::held_store::read(dir)?.into_iter().find(|h| h.session == session),
+    };
+    Ok(held.map(|h| h.state))
+}
+
+/// `text`, gruntas's own word to the idle `session`, given a turn by this
+/// daemon's start path (`StartPath::told`): whether it was. Never in another
+/// process, nor before the action is installed: it is tried again.
+pub(crate) fn told(session: &str, text: &str) -> bool {
+    PATH.get().is_some_and(|p| p.told(session, text))
+}
+
 /// Installs `here` as this machine's held sessions, which its
 /// announcement names: the first one installed stays.
 pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {
@@ -131,6 +182,15 @@ pub fn install_here(here: Arc<dyn HeldSessions>) -> bool {
 /// the first one installed stays.
 pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
     HELD.set(held).is_ok()
+}
+
+/// `held`, of `here`, as anyone but the start path reads it: one whose turn
+/// was cut short is taken up again within seconds (OC04), so it runs. Read
+/// idle, a chat's follow-up as the daemon starts would begin a second
+/// session beside it (D5, rule 3); the start path keeps one for it.
+fn going_on(here: &dyn HeldSessions, held: HeldSession) -> HeldSession {
+    let cut = held.state == SessionState::Idle && here.work(&held.session).cut.is_some();
+    HeldSession { state: if cut { SessionState::Running } else { held.state }, ..held }
 }
 
 /// The person's sessions on every machine, as routing and naming read them
@@ -144,10 +204,10 @@ pub struct Everywhere {
 
 impl HeldSessions for Everywhere {
     fn get(&self, session: &str) -> Option<HeldSession> {
-        self.here.get(session).or_else(|| (self.others)().into_iter().find(|h| h.session == session))
+        self.here.get(session).map(|h| going_on(&*self.here, h)).or_else(|| (self.others)().into_iter().find(|h| h.session == session))
     }
     fn list(&self) -> Vec<HeldSession> {
-        let mut all = self.here.list();
+        let mut all: Vec<HeldSession> = self.here.list().into_iter().map(|h| going_on(&*self.here, h)).collect();
         all.extend((self.others)());
         all
     }
@@ -169,6 +229,16 @@ pub fn ended_by(before: Option<SessionState>, after: SessionState) -> Option<End
         (Running | Waiting, Idle) => Some(End::Done),
         (_, Ended) => Some(End::Stopped),
         (Running | Waiting | Idle | Queued | Cloning, Failed) => Some(End::Failed),
+        _ => None,
+    }
+}
+
+/// `HeldSession::ended_ms` of a record that moved from `before` to `after`,
+/// where it said `at`: now, as its turn ends; none while it goes.
+fn ended_at(before: Option<SessionState>, after: SessionState, at: Option<i64>) -> Option<i64> {
+    match after {
+        SessionState::Idle | SessionState::Failed | SessionState::Ended if ended_by(before, after).is_some() => Some(jiff::Timestamp::now().as_millisecond()),
+        SessionState::Idle | SessionState::Failed | SessionState::Ended => at,
         _ => None,
     }
 }
@@ -206,18 +276,22 @@ fn reason_of(session: &str) -> Option<String> {
 pub type OnEnd = Arc<dyn Fn(SessionEnded, HeldSession) + Send + Sync>;
 
 /// The held-session store the start path writes through: each write that
-/// ends a session (`ended_by`) is told to `on_end`, after it is written.
+/// ends a session (`ended_by`) is told to `on_end`, after it is written
+/// with when (`HeldSession::ended_ms`).
 pub struct Ending {
     pub store: Arc<dyn HeldSessions>,
     pub on_end: OnEnd,
 }
 
 impl Ending {
-    /// `held` written; and when that ends the session, its end told: `how`
-    /// and why, when the start path said, else as the states say.
-    fn write(&self, held: HeldSession, how: Option<(End, Option<String>)>) {
-        let before = self.store.get(&held.session).map(|h| h.state);
+    /// `held` written, with when its last turn ended; and when that ends the
+    /// session, its end told: `how` and why, when the start path said, else
+    /// as the states say.
+    fn write(&self, mut held: HeldSession, how: Option<(End, Option<String>)>) {
+        let was = self.store.get(&held.session);
+        let before = was.as_ref().map(|h| h.state);
         let end = ended_by(before, held.state);
+        held.ended_ms = ended_at(before, held.state, was.and_then(|h| h.ended_ms));
         self.store.put(held.clone());
         let Some(end) = end else { return };
         let (end, reason) = how.unwrap_or_else(|| (end, (end == End::Failed).then(|| reason_of(&held.session)).flatten()));
@@ -244,15 +318,36 @@ impl HeldSessions for Ending {
     fn remove(&self, session: &str) {
         self.store.remove(session)
     }
+    fn work(&self, session: &str) -> Work {
+        self.store.work(session)
+    }
+    fn hold(&self, was: &str, held: HeldSession, work: Work) {
+        self.store.hold(was, held, work)
+    }
+    fn change(&self, session: &str, change: &mut dyn FnMut(&mut HeldSession, &mut Work)) {
+        self.store.change(session, &mut |h, w| {
+            let (before, at) = (h.state, h.ended_ms);
+            change(h, w);
+            h.ended_ms = ended_at(Some(before), h.state, at);
+        })
+    }
+    fn tell(&self, held: &HeldSession, end: End, reason: Option<String>) {
+        (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason, id: Some(gruntas_store::new_id()) }, held.clone());
+    }
 }
 
 /// The end hook the daemon runs: on a thread of its own (the start path
 /// writes under its lock, and a push takes seconds), whether the worktree
 /// changed anything is read, then the PR first, then outcomes
-/// (`action::end_session`).
+/// (`action::end_session`). That a session was taken up again is no end,
+/// and is said before this returns: before the end of the turn that did.
 pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(&HeldSession) -> bool) -> OnEnd {
     Arc::new(move |ended, held| {
         let (pr, outcomes) = (pr.clone(), outcomes.clone());
+        if ended.end == End::Resumed {
+            action::end_session(&ended, &held, &*pr, &*outcomes);
+            return;
+        }
         std::thread::spawn(move || {
             let ended = SessionEnded { changed: ended.end == End::Done && changed(&held), ..ended };
             action::end_session(&ended, &held, &*pr, &*outcomes);

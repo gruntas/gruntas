@@ -226,6 +226,8 @@ impl World {
                         rollover: true,
                         started_by: StartedBy::Terminal,
                         started_ms: 1_790_000_000_000 + i64::from(n) * 60_000,
+                        ended_ms: None,
+                        accepted_as: None,
                         state: SessionState::Running,
                         chat_turn: false,
                     }
@@ -1053,6 +1055,7 @@ impl Chat {
 fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
     let _alone = alone();
     desk_t3a_t3b();
+    desk_steer_undone();
     desk_t3c();
     desk_t4b();
     desk_t4a_t4c();
@@ -1076,6 +1079,31 @@ fn desk_t3a_t3b() {
     assert_eq!(line.text, "Sent to \"Bump serde\"", "{line:?}");
     assert!(w.acts().begun.len() == 1 && w.acts().stopped.is_empty(), "no new session, nothing stopped");
     assert_eq!(w.on("mini").path.unread(&started.session).len(), 1, "the follow-up waits for the T3a session's turn");
+    // One naming the project reaches it too, on the machine it was placed on.
+    let line = chat.text(12, "make the logs shorter in cloud");
+    assert_eq!(line.text, "Sent to \"Bump serde\"", "{line:?}");
+    assert_eq!(w.on("mini").path.unread(&started.session).len(), 2);
+    assert_eq!(w.acts().begun.len(), 1, "no second session");
+}
+
+/// A sentence naming a project goes to the one session a chat started there;
+/// [Not that one] takes it back, and [New work] starts it.
+fn desk_steer_undone() {
+    let w = World::new().current();
+    let chat = Chat::new("steer");
+    let hero = HeldSession { session: id(40), title: "Calm the hero".into(), entrance: Entrance::Chat, started_by: StartedBy::Chat, profile: Profile::Chat, ..w.titled("gruntas", "Flaky login test") };
+    w.on("studio").held.put(hero.clone());
+    let line = chat.text(12, "make the hero darker in gruntas");
+    assert_eq!(line.text, "Sent to \"Calm the hero\"", "{line:?}");
+    assert_eq!(w.on("studio").path.unread(&hero.session).len(), 1);
+    let line = chat.press(&line, "Not that one");
+    assert!(w.on("studio").path.unread(&hero.session).is_empty(), "the message withdrawn");
+    let mut line = chat.press(&line, "New work");
+    if line.buttons.iter().any(|(t, _)| t == "Start") {
+        line = chat.press(&line, "Start");
+    }
+    assert!(line.text.starts_with("Started in gruntas"), "{line:?}");
+    assert_eq!((w.acts().begun.len(), w.acts().stopped.len()), (1, 0), "started once, nothing stopped");
 }
 
 fn desk_t3c() {

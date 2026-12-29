@@ -238,11 +238,13 @@ impl Starter for FakeStarter {
 #[derive(Default)]
 pub struct FakeHeld {
     pub held: Mutex<Vec<HeldSession>>,
+    /// What is kept beside each record, by its session.
+    pub work: Mutex<std::collections::HashMap<String, Work>>,
 }
 
 impl FakeHeld {
     pub fn with(held: Vec<HeldSession>) -> FakeHeld {
-        FakeHeld { held: Mutex::new(held) }
+        FakeHeld { held: Mutex::new(held), ..FakeHeld::default() }
     }
 }
 
@@ -263,6 +265,24 @@ impl HeldSessions for FakeHeld {
 
     fn remove(&self, session: &str) {
         self.held.lock().unwrap().retain(|h| h.session != session);
+        self.work.lock().unwrap().remove(session);
+    }
+
+    fn work(&self, session: &str) -> Work {
+        self.work.lock().unwrap().get(session).cloned().unwrap_or_default()
+    }
+
+    fn hold(&self, was: &str, held: HeldSession, work: Work) {
+        self.remove(was);
+        self.work.lock().unwrap().insert(held.session.clone(), work);
+        self.put(held);
+    }
+
+    fn change(&self, session: &str, change: &mut dyn FnMut(&mut HeldSession, &mut Work)) {
+        let mut all = self.held.lock().unwrap();
+        if let Some(h) = all.iter_mut().find(|h| h.session == session) {
+            change(h, self.work.lock().unwrap().entry(session.to_string()).or_default());
+        }
     }
 }
 
@@ -301,6 +321,9 @@ impl StartPolicy for FakePolicy {
 pub struct FakeHold {
     pub held: Mutex<Vec<HeldQuestion>>,
     pub answered: Mutex<Vec<(String, String)>>,
+    /// The sessions that wait on the person, each with its question
+    /// (`open`).
+    pub open: Mutex<Vec<(String, String)>>,
 }
 
 impl QuestionHold for FakeHold {
@@ -309,6 +332,9 @@ impl QuestionHold for FakeHold {
     }
     fn answered(&self, session: &str, request: &str) {
         self.answered.lock().unwrap().push((session.to_string(), request.to_string()));
+    }
+    fn open(&self, session: &str) -> Option<String> {
+        self.open.lock().unwrap().iter().find(|(s, _)| s == session).map(|(_, q)| q.clone())
     }
 }
 
@@ -392,6 +418,8 @@ pub fn held_session() -> HeldSession {
         rollover: true,
         started_by: StartedBy::Chat,
         started_ms: 1_790_000_000_000,
+        ended_ms: None,
+        accepted_as: None,
         state: SessionState::Running,
         chat_turn: false,
     }

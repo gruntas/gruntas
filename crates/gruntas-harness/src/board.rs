@@ -218,6 +218,18 @@ pub fn working_sessions(dir: &Path, now: jiff::Timestamp) -> Vec<(String, Option
         .collect()
 }
 
+/// Whether any live session here is in a turn, as the daemon whose
+/// directory is `dir` last wrote them (OC09).
+#[cfg(unix)]
+pub fn any_running(dir: &Path, now: jiff::Timestamp) -> bool {
+    use gruntas_client::board::{group_of, Group};
+    let tasks = crate::daemon::tasks::Tasks::read(dir);
+    tasks.tasks().any(|t| {
+        let quiet = t.metadata.gruntas.last_activity.as_ref().and_then(|l| l.value.parse::<jiff::Timestamp>().ok()).map(|at| now.duration_since(at));
+        group_of(&Session::of_task(t, "", "", quiet, now), now) == Some(Group::Running)
+    })
+}
+
 /// How many of `working` hold no agent slot of their own (W1 D8): each
 /// counted once, by its session id. A session a slot names is the slot's;
 /// so is one whose harness process is below the holder of a slot that

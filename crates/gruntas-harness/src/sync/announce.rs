@@ -628,8 +628,9 @@ pub fn fit(a: &mut Announcement) {
             // Read only as a machine joins (A15).
             true
         } else if a.held.pop().is_some() {
-            // Naming across machines (Direction D5), the oldest first:
-            // where the machines route work goes on without it.
+            // Naming across machines (Direction D5), the oldest first, idle
+            // ones before those going (`direction::held_to_announce`): where
+            // the machines route work goes on without it.
             true
         } else if let Some(i) = a.instances.iter_mut().filter(|i| !i.windows.is_empty()).max_by_key(|i| i.windows.len()) {
             // Usage next, the oldest reading first: a hint for spending
@@ -838,6 +839,8 @@ struct Ticks {
     copies: TeamCopies,
     /// The backlog's release pass (FL20).
     release: super::release::Releaser,
+    /// The person's other machines, watched for one gone silent (OC09).
+    watch: super::takeover::Watch,
     /// No call until then: the workspace has no paid plan.
     paused: Option<Instant>,
     daemon: Option<Daemon>,
@@ -896,7 +899,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     if let Some(home) = c.gruntas_home.clone() {
         super::fetchable::spawn(home, stopping.clone());
     }
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), watch: super::takeover::Watch::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -1098,6 +1101,8 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     // at most, should that word be missed.
     t.asleep = t.asleep.filter(|since| since.elapsed().is_ok_and(|d| d < ASLEEP_FOR));
     record.asleep = t.asleep.is_some();
+    // One that sleeps runs nothing (OC09).
+    record.working = !record.asleep && works(c);
     record.features = t.features.lock().unwrap_or_else(|e| e.into_inner()).clone();
     {
         let lan = t.lan.lock().unwrap_or_else(|e| e.into_inner());
@@ -1128,7 +1133,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         *last = Some(a);
         return Next::After(Duration::ZERO);
     }
-    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| Refusal::new("announcement_unsealed", e)).and_then(|sealed| a.api.put_presence(&sealed, o.ttl).map_err(|e| Refusal::from(&e)));
+    let sent = presence::seal(&record, &a.keys, a.chain.generation(), &a.device).map_err(|e| Refusal::new("announcement_unsealed", e)).and_then(|sealed| a.api.put_presence_working(&sealed, o.ttl, record.working).map_err(|e| Refusal::from(&e)));
     if let Ok(put) = &sent
         && !put.commands.is_empty()
     {
@@ -1169,6 +1174,10 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         // Spare tokens into backlog work (FL20), as this record says the
         // machine is.
         t.release.tick(home, &a, &record);
+        // Another machine's, should it have died (OC09).
+        if let Some(dir) = c.socket.parent() {
+            t.watch.tick(home, dir, &a, &record);
+        }
     }
     // The other machines as a new session is told of them (FL07), read
     // with the device list: once every `FRESH_EVERY`.
@@ -1193,6 +1202,15 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         }
         Err(r) => refused(c, o, t, &r),
     }
+}
+
+/// Whether this machine runs work now (OC09): a task in a process of its
+/// own, a backlog task's included, or a session's turn. One that waits for
+/// the person is no work that would be lost.
+fn works(c: &Config) -> bool {
+    let tasks = || c.gruntas_home.as_deref().is_some_and(|home| crate::detached::all(home).iter().any(|(dir, r)| r.ended.is_none() && crate::detached::alive(dir)));
+    let turns = || c.socket.parent().is_some_and(|dir| crate::board::any_running(dir, jiff::Timestamp::now()));
+    tasks() || turns()
 }
 
 /// The build and agent slot pools of `registry`; where it names none (a

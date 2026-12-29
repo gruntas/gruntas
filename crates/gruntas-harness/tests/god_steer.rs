@@ -8,6 +8,9 @@
 
 #[path = "common/fake.rs"]
 mod fake;
+#[allow(dead_code)]
+#[path = "common/held.rs"]
+mod held;
 #[path = "common/scratch.rs"]
 mod scratch;
 
@@ -192,6 +195,61 @@ fn oc08_a_gruntas_run_session_is_woken_with_its_tasks_end() {
     assert_eq!(written.len(), 2, "one turn: {written:?}");
     assert!(written[1].contains("steer from an agent on desk") && written[1].contains("(tidy the docs), was lost.") && written[1].contains("killed twice"), "{}", written[1]);
     assert!(mode(0).is_some() && mode(1) == mode(0), "in the mode it ran in");
+    daemon.join().unwrap().unwrap();
+}
+
+/// OC04, OC08: a session started from a sentence that was killed is taken up
+/// again by the start path alone. The end of a task it delegated, there
+/// first, begins nothing; told once that turn is over, it is a turn the
+/// start path runs, and tells the end of. One the person stopped is not
+/// begun again by it.
+#[test]
+fn oc04_a_killed_session_is_not_begun_again_by_its_tasks_end_too() {
+    use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Profile};
+    use gruntas_client::direction::{End as Ended, Harness, SessionState};
+    use gruntas_harness::handles::{self, End, Handle, Kind, Post};
+    use gruntas_harness::sync::held_store::HeldStore;
+    let home = Home::new("killed", None);
+    let gruntas = home.root.join("home/.gruntas");
+    std::fs::create_dir_all(&gruntas).unwrap();
+    let daemon = home.serve();
+    let sessions = log::sessions_dir(&home.env()).unwrap();
+    let ended = |session: &str| {
+        let dir = handles::create(&gruntas, &Handle::new(&gruntas_store::new_id(), Kind::Task, "tidy the docs", Some(session.into())), None).unwrap();
+        handles::end(&dir, End::new("done", "tidied", serde_json::json!({ "machine": "desk" })));
+        dir
+    };
+    // The daemon's directory by another path: its records are read from the
+    // disk, as every other process reads them.
+    let run = home.root.join("again");
+    std::os::unix::fs::symlink(home.socket().parent().unwrap(), &run).unwrap();
+    let post = Post::new(gruntas.clone(), run.clone(), sessions.clone(), "test".into());
+    rt().block_on(async {
+        // Held open: the daemon serves until the end of this.
+        let c = home.client().await;
+        let session = c.execute(prompt("first"), mpsc::channel(256).0).await.unwrap().unwrap().session_id;
+        HeldStore::open(&run).put(HeldSession { state: SessionState::Running, profile: Profile::Safe, ..held::idle(&session, Harness::Claude, &home.root.join("repo")) });
+        let next = held::Held::new(Arc::new(HeldStore::open(&run)), home.socket(), sessions.clone());
+        next.install();
+        let dir = ended(&session);
+        let (home, post, next) = (&home, &post, &next);
+        std::thread::scope(|s| {
+            let tell = |dir: &Path| s.spawn({ let dir = dir.to_path_buf(); move || handles::tell(post, &dir) }).join().unwrap();
+            assert!(!tell(&dir), "it is to be taken up first");
+            assert_eq!(home.written().len(), 1);
+            next.take_up();
+            assert_eq!(next.told(2).iter().map(|t| t.0).collect::<Vec<_>>(), [Ended::Resumed, Ended::Done]);
+            assert!(home.written_n(2)[1].contains("continue"));
+            assert!(tell(&dir) && tell(&dir));
+            assert_eq!(next.told(3)[2].0, Ended::Done, "a turn of the start path's");
+            assert!(home.written_n(3)[2].contains("(tidy the docs), is done."));
+            next.store.put(HeldSession { state: SessionState::Ended, ..next.store.get(&session).unwrap() });
+            assert!(tell(&ended(&session)), "nobody to tell: it waits to be collected");
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(home.written().len(), 3);
+        });
+        drop(c);
+    });
     daemon.join().unwrap().unwrap();
 }
 

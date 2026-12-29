@@ -145,6 +145,13 @@ pub struct Announcement {
     /// older than it ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asleep: bool,
+    /// It runs a task, a backlog task or a turn now (OC09), so that one that
+    /// goes silent is known to have been at work. False from a host older
+    /// than it; a reader older than it ignores it. The registry reads the
+    /// same bit in the clear beside this record
+    /// (`gruntas_api::sync::Client::put_presence_working`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working: bool,
     /// What it can run, as short tags (FL12): its OS and processor
     /// (`linux`, `arm64`) and the tools it has (`xcode`, `cuda`, `gpu`,
     /// `docker`, `browser`, `android`), so a task names what it needs and
@@ -240,6 +247,17 @@ pub struct AnnouncedHeld {
     /// When it started, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub started_ms: i64,
+    /// The entrance it was started from: a chat's follow-up goes to a
+    /// session a chat started (D5, rule 3). None from a host older than it,
+    /// which routing asks about rather than guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrance: Option<crate::direction::Entrance>,
+    /// `HeldSession::ended_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+    /// `HeldSession::accepted_as`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_as: Option<String>,
 }
 
 fn unknown_state() -> crate::direction::SessionState {
@@ -545,6 +563,9 @@ impl Announcement {
             teammates: Some(offer),
             auto_upgrade: None,
             asleep: self.asleep,
+            // The owner's other machines act on it (OC09), never a
+            // teammate's.
+            working: false,
             features: self.features.clone(),
             attended: self.attended,
             bookable_memory: self.bookable_memory,
@@ -840,7 +861,7 @@ impl Announcement {
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
         let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
         let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
-        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(self.held.iter().flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()])).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
+        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(self.held.iter().flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()].into_iter().chain(h.accepted_as.as_deref()))).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 

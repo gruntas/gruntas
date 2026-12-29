@@ -868,6 +868,21 @@ fn fl23_wake_interfaces_are_optional_sealed_bounded_and_never_for_teammates() {
     assert!(!serde_json::to_string(&copy).unwrap().contains(mac));
 }
 
+/// The id a queued start was accepted under is refused with a control or
+/// format character in it, as the session's id beside it is.
+#[test]
+fn a_held_sessions_accepted_id_has_no_control_characters() {
+    let w = world();
+    let me = w.laptop.id();
+    let with = |accepted: &str| {
+        let held = presence::AnnouncedHeld { accepted_as: Some(accepted.into()), ..Default::default() };
+        Announcement { held: vec![held], ..record(&me) }
+    };
+    with("0190f3c2").check().unwrap();
+    assert!(with("0190\u{1b}[2J").check().is_err());
+    assert!(with("0190\u{202e}f3c2").check().is_err());
+}
+
 /// FL23: a hardware address is six hex pairs, unicast and not zero; a
 /// subnet is a network address with a LAN-sized prefix; the magic packet is
 /// six `ff` and sixteen copies of the address.

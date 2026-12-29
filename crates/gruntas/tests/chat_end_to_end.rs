@@ -136,13 +136,18 @@ impl World {
         self.until(&format!("{}'s rings look", NAMES[i]), i, || gruntas_harness::sync::rings::place(&dir).join(gruntas_harness::sync::rings::FILE).exists());
     }
 
-    /// Machine `i`'s daemon stopped and started again.
-    fn restart(&mut self, i: usize) {
+    /// Machine `i`'s daemon stopped.
+    fn halt(&mut self, i: usize) {
         let _ = self.command(i, &["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
         if let Some(mut c) = self.homes[i].serve.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    /// Machine `i`'s daemon stopped and started again.
+    fn restart(&mut self, i: usize) {
+        self.halt(i);
         let log = self.homes[i].run.join("serve.log");
         let before = std::fs::read_to_string(&log).unwrap_or_default();
         self.serve(i);
@@ -333,6 +338,33 @@ fn is_item(item: &Option<ChatItem>, decision: &str) -> bool {
     matches!(item, Some(ChatItem::Decision { decision: d }) if d == decision)
 }
 
+/// Steps 8b and 8c. `d2` is the decision whose tap was refused, `refusals`
+/// how many times that was said.
+fn outlives_a_reboot(w: &mut World, d2: &str, refusals: impl Fn(&World) -> usize) {
+    eprintln!("== 8b. an older gruntas's state is moved to the home as the daemon starts, the turn it was cut short in taken up, and what came of it said once");
+    // Its harness's session is not on this machine, so it cannot go on.
+    let held = gruntas_client::direction::HeldSession { session: "01a0ec7b-0000-7000-8000-0000000008d1".into(), worktree: w.repo.display().to_string(), profile: gruntas_client::direction::Profile::Safe, ..gruntas_client::direction::fake::held_session() };
+    let (run, lasting) = (w.dir(LAPTOP).join("held.json"), w.homes[LAPTOP].home.join(".gruntas/daemon"));
+    w.halt(LAPTOP);
+    std::fs::write(&run, json!([held]).to_string()).unwrap();
+    w.serve(LAPTOP);
+    let gave_up = |w: &World| w.sent(LAPTOP).iter().filter(|s| matches!(s, ChatSend::Message { text, .. } if text.starts_with("✗ Failed · Fix the login test · gruntas"))).count();
+    w.until("why it could not go on", LAPTOP, || gave_up(w) == 1);
+    let ChatSend::Message { buttons, .. } = w.message(LAPTOP, "a way to try again", |s| matches!(s, ChatSend::Message { text, .. } if text.starts_with("✗ Failed"))) else { unreachable!() };
+    assert_eq!(presses(&buttons), ["dir:again"]);
+    assert!(!run.exists() && lasting.join("held.json").exists());
+
+    eprintln!("== 8c. a reboot, which empties the runtime directory: nothing is said again, and no update taken twice");
+    w.halt(LAPTOP);
+    std::fs::remove_dir_all(run.parent().unwrap()).unwrap();
+    w.serve(LAPTOP);
+    w.person(LAPTOP, 4, json!({ "kind": "button", "to": 505, "reference": "option:b", "item": { "what": "decision", "decision": d2 } }));
+    w.until("every update acknowledged", LAPTOP, || w.chat()["held"].as_array().unwrap().is_empty());
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((refusals(w), gave_up(w)), (1, 1));
+    assert!(run.parent().unwrap().join("host.sock").exists() && !lasting.join("host.sock").exists());
+}
+
 #[test]
 fn tc08_the_chat_end_to_end_on_the_registry() {
     let mut w = World::new();
@@ -424,6 +456,8 @@ fn tc08_the_chat_end_to_end_on_the_registry() {
     w.until("every update acknowledged", LAPTOP, || w.chat()["held"].as_array().unwrap().is_empty());
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(refusals(&w), 1, "the tap was taken once");
+
+    outlives_a_reboot(&mut w, &d2, refusals);
 
     eprintln!("== 9. nothing written in the chat is in a log");
     for i in [DESK, LAPTOP] {
