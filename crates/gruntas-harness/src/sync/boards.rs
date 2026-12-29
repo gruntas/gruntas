@@ -4,11 +4,12 @@
 //! (`announce`): it reads the daemon's status and registrations as the
 //! daemon last wrote them (`tasks::Tasks::read`, `registry::Registry::read`,
 //! beside the socket), so the daemon's own thread does nothing more for it. Whenever the board's Tasks
-//! change, and at least with every presence refresh, the board is sealed
+//! change, and at least once every `UNCHANGED_EVERY`, the board is sealed
 //! (`status::seal_board`, which brings it within its budget by D8's rule)
 //! and put as this device's board record, at most once every `COALESCE`;
-//! the counts (`status::Counts`) go with each publish under this device's
-//! statistics id, never its device id (D9).
+//! the counts (`status::Counts`) go with a publish when they changed, and at
+//! least once every `COUNTS_EVERY`, under this device's statistics id, never
+//! its device id (D9).
 //!
 //! **Reading** (`read`) lists the person's devices through the presence
 //! list, fetches each one's board and opens it against the verified device
@@ -27,6 +28,14 @@ use std::time::{Duration, Instant};
 
 /// The least time between two publishes of the board (D8).
 pub const COALESCE: Duration = Duration::from_secs(5);
+/// How often a board is published whose Tasks are the same but for when each
+/// was last active: whole, up to 256 KiB each time, so not with every
+/// presence refresh. A dashboard says how long a session was silent in
+/// minutes, by the board's publish time.
+pub const UNCHANGED_EVERY: Duration = Duration::from_secs(60);
+/// How often counts that did not change are sent: the registry's dashboard
+/// counts those sent in the last 10 minutes.
+pub const COUNTS_EVERY: Duration = Duration::from_secs(4 * 60);
 /// How often the registrations are read for a change.
 pub const POLL: Duration = Duration::from_secs(1);
 /// The file under gruntas's home the statistics id is kept in.
@@ -39,6 +48,11 @@ pub struct Coalescer {
     sent: Option<Vec<Task>>,
     sent_at: Option<Instant>,
     owed: bool,
+    /// The user key generation the last board was sealed under: a reader
+    /// refuses one sealed under an older, so a new one publishes at once.
+    generation: Option<u32>,
+    /// The counts last sent, and when.
+    counts: Option<(Counts, Instant)>,
     /// The log of the sessions' changes (GA03, D4), kept as they are read.
     changes: super::god::changes::Watch,
 }
@@ -60,10 +74,28 @@ impl Coalescer {
     }
 
     /// Whether `tasks` is published `now`: they changed since the last
-    /// publish, or one is owed, and the last was at least `COALESCE` ago.
+    /// publish, at least `COALESCE` ago; or one is owed, or only when a
+    /// session was last active changed, at least `UNCHANGED_EVERY` ago.
     pub fn due(&self, tasks: &[Task], now: Instant) -> bool {
-        let wanted = self.owed || self.sent.as_deref() != Some(tasks);
-        wanted && self.sent_at.is_none_or(|at| now.saturating_duration_since(at) >= COALESCE)
+        let (Some(sent), Some(at)) = (self.sent.as_deref(), self.sent_at) else {
+            return self.sent_at.is_none_or(|at| now.saturating_duration_since(at) >= COALESCE);
+        };
+        let since = now.saturating_duration_since(at);
+        since >= COALESCE && (!same_but_activity(sent, tasks) || (since >= UNCHANGED_EVERY && (self.owed || sent != tasks)))
+    }
+
+    /// The board is sealed under `generation` from now: one published under
+    /// another is published again.
+    fn under(&mut self, generation: u32) {
+        if self.generation.replace(generation).is_some_and(|g| g != generation) {
+            self.sent = None;
+        }
+    }
+
+    /// Whether `counts` are sent `now`: they changed, or were last sent
+    /// `COUNTS_EVERY` ago.
+    fn counts_due(&self, counts: &Counts, now: Instant) -> bool {
+        self.counts.as_ref().is_none_or(|(sent, at)| sent != counts || now.saturating_duration_since(*at) >= COUNTS_EVERY)
     }
 
     /// `tasks` was published at `now`.
@@ -78,6 +110,7 @@ impl Coalescer {
     pub fn failed(&mut self, now: Instant) {
         self.sent_at = Some(now);
         self.owed = true;
+        self.sent = None;
     }
 }
 
@@ -161,6 +194,16 @@ pub fn tasks(dir: &Path) -> Vec<Task> {
     tasks
 }
 
+/// Whether `a` and `b` are the same Tasks but for when each was last active.
+fn same_but_activity(a: &[Task], b: &[Task]) -> bool {
+    let still = |t: &Task| {
+        let mut t = t.clone();
+        t.metadata.gruntas.last_activity = None;
+        t
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b || still(a) == still(b))
+}
+
 /// `b` as it is published: without the sessions every reader hides, those
 /// no longer serving whose last activity is more than `board::WEEK` ago
 /// (`board::group_of`). The daemon keeps them, and this machine's own
@@ -195,10 +238,18 @@ pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher
         store.log(c.changes.log());
         store.tick(&b, a, now);
     }
+    c.under(a.chain.generation());
     if !c.due(&b.tasks, now) {
         return Ok(());
     }
-    let sent = publish(&b, a, statistics_id);
+    let counts = Counts::of(&b);
+    let sent = put_board(&b, a).and_then(|()| {
+        if c.counts_due(&counts, now) {
+            put_counts(&counts, a, statistics_id)?;
+            c.counts = Some((counts, now));
+        }
+        Ok(())
+    });
     match &sent {
         Ok(()) => c.sent(b.tasks, now),
         Err(_) => c.failed(now),
@@ -208,9 +259,17 @@ pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher
 
 /// `b` sealed and put as this device's board, then its counts.
 pub fn publish(b: &Board, a: &Announcer, statistics_id: &str) -> Result<(), (String, String)> {
+    put_board(b, a)?;
+    put_counts(&Counts::of(b), a, statistics_id)
+}
+
+fn put_board(b: &Board, a: &Announcer) -> Result<(), (String, String)> {
     let sealed = status::seal_board(b, &a.keys, a.chain.generation(), &a.device).map_err(|e| ("status_board_unsealed".to_string(), e))?;
-    a.api.put_status_board(&sealed).map_err(|e| (e.code(), super::announce::words(&e)))?;
-    a.api.put_statistics(statistics_id, &Counts::of(b)).map_err(|e| (e.code(), super::announce::words(&e)))
+    a.api.put_status_board(&sealed).map(|_| ()).map_err(|e| (e.code(), super::announce::words(&e)))
+}
+
+fn put_counts(counts: &Counts, a: &Announcer, statistics_id: &str) -> Result<(), (String, String)> {
+    a.api.put_statistics(statistics_id, counts).map(|_| ()).map_err(|e| (e.code(), super::announce::words(&e)))
 }
 
 /// One device's board as a reader received it.
@@ -281,6 +340,20 @@ mod tests {
         Task { id: id.into(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: "2026-11-23T12:00:00Z".into() }, history: Vec::new(), metadata: TaskMetadata::default() }
     }
 
+    /// Counts go when they changed, and unchanged ones often enough for the
+    /// dashboard's 10-minute window, a missed one included.
+    #[test]
+    fn counts_are_sent_when_they_change_and_every_four_minutes() {
+        const { assert!(2 * (COUNTS_EVERY.as_secs() + UNCHANGED_EVERY.as_secs()) <= 10 * 60) };
+        let of = |tasks: Vec<Task>| Counts::of(&Board { device: "d".into(), published_at: String::new(), sessions: Vec::new(), tasks, load_history: Vec::new() });
+        let (none, one, t0) = (of(Vec::new()), of(vec![task("a")]), Instant::now());
+        let mut c = Coalescer::default();
+        assert!(c.counts_due(&none, t0));
+        c.counts = Some((none.clone(), t0));
+        assert!(!c.counts_due(&none, t0 + UNCHANGED_EVERY) && c.counts_due(&one, t0 + COALESCE));
+        assert!(c.counts_due(&none, t0 + COUNTS_EVERY));
+    }
+
     /// What every reader hides is not published: a session no longer
     /// serving, last active more than a week ago. One serving, or with no
     /// last activity known, is published however old.
@@ -310,7 +383,7 @@ mod tests {
 
     /// SL05 (D8): the first board goes at once; a burst of changes after
     /// it goes once `COALESCE` has passed, as one publish; a presence
-    /// refresh owes one even with no change, within the same bound.
+    /// refresh owes one even with no change, once `UNCHANGED_EVERY` passed.
     #[test]
     fn sl05_changes_coalesce_to_one_publish_every_five_seconds() {
         let mut c = Coalescer::default();
@@ -335,8 +408,17 @@ mod tests {
         assert_eq!(published, 1, "the burst went as one publish");
         let at = t0 + Duration::from_secs(6);
         c.refreshed();
-        assert!(!c.due(&tasks, at), "owed, but the last was within 5 s");
-        assert!(c.due(&tasks, at + COALESCE), "owed, and due once 5 s passed");
+        assert!(!c.due(&tasks, at + COALESCE), "owed, but unchanged");
+        assert!(c.due(&tasks, at + UNCHANGED_EVERY), "owed, and due once a minute passed");
+        // Only when a session was last active moved: as unchanged.
+        let mut active = tasks.clone();
+        active[0].metadata.gruntas.last_activity = Some(Field::harness("2026-11-23T12:00:09Z".into()));
+        assert!(!c.due(&active, at + COALESCE) && c.due(&active, at + UNCHANGED_EVERY));
+        // A new key: at once, past the coalescing.
+        c.under(1);
+        assert!(!c.due(&tasks, at + COALESCE), "the first generation is no change");
+        c.under(2);
+        assert!(c.due(&tasks, at + COALESCE), "sealed again under the new key");
         c.failed(at + COALESCE);
         assert!(!c.due(&tasks, at + COALESCE + POLL) && c.due(&tasks, at + COALESCE * 2), "a refused publish is owed, tried again 5 s on");
     }
