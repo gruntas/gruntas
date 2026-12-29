@@ -1116,8 +1116,9 @@ fn trust_command() -> Command {
             flag("list", BOOL, "List every trusted directory instead; takes no path"),
             flag("chat", BOOL, "Also take sessions started from a chat, for 30 days, running any command without asking inside a sandbox that reaches only this project and the public internet; run it again to renew. Kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"),
             flag("ship-check", STRING, "The command that makes this repository's missing checks pass, like 'make signoff', run on this machine before gruntas merges a pull request you approved. It runs the approved code as you, outside any sandbox. Kept on this machine and never in the repository; at a terminal only. off takes it back"),
+            flag("ship-step", STRING, "A step that comes after a merge, as name=command, like deploy='make deploy': the chat offers it once a pull request is merged, and runs it on this machine with your approval, each time. It runs the approved commit as you, outside any sandbox, for at most 2 hours. If it starts a GitHub workflow, have it print the run's link on a line of its own. Kept on this machine and never in the repository; at a terminal only. name=off takes it back, and --list shows them"),
         ],
-        ..cmd("trust", "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --ship-check <command> [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
+        ..cmd("trust", "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --ship-check <command> [<path>] | gruntas trust --ship-step <name>=<command> [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
     }
 }
 

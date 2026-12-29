@@ -1294,8 +1294,10 @@ fn reject_misplaced_sessions_flags(f: &Flags, p: &[String]) -> Result<(), Error>
             return Err(Problem::new("bad_flag", "--shareable is only a flag of gruntas connect").fix("To share an account already connected", "gruntas instance share <name> on").into());
         }
         let trusting = words.first() == Some(&"trust") && !f.print;
-        if f.given.contains("ship-check") && words.first() != Some(&"trust") {
-            return Err(fail("bad_flag", "--ship-check is only a flag of gruntas trust"));
+        for name in ["ship-check", "ship-step"] {
+            if f.given.contains(name) && words.first() != Some(&"trust") {
+                return Err(fail("bad_flag", format!("--{name} is only a flag of gruntas trust")));
+            }
         }
         for name in ["list", "revoke"] {
             if f.given.contains(name) && !trusting {

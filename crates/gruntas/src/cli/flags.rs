@@ -123,6 +123,10 @@ pub struct Flags {
     /// checks pass before gruntas merges a pull request (OC12); `off` for none.
     #[cfg(feature = "harness")]
     pub ship_check: String,
+    /// `trust --ship-step <name>=<command>`: a step the chat offers after a
+    /// merge (OC13); `<name>=off` takes it back.
+    #[cfg(feature = "harness")]
+    pub ship_step: String,
     /// `sync take --from-log`: continue a session whose host is asleep
     /// from its synced log (central state D18).
     #[cfg(feature = "harness")]
@@ -504,6 +508,8 @@ impl Flags {
             "brief" => text(&mut self.brief),
             #[cfg(feature = "harness")]
             "ship-check" => text(&mut self.ship_check),
+            #[cfg(feature = "harness")]
+            "ship-step" => text(&mut self.ship_step),
             #[cfg(feature = "harness")]
             "wrap" => text(&mut self.wrap),
             #[cfg(feature = "harness")]

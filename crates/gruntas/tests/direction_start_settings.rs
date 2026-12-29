@@ -306,6 +306,49 @@ fn oc12_the_check_command_is_set_at_a_terminal_which_says_what_it_runs_as() {
     assert!(out.status.success() && !std::fs::read_to_string(&kept).unwrap().contains("make signoff"), "{}", said(&out));
 }
 
+/// OC13: a person at a terminal names a repository's steps, lists them and
+/// takes them back; an agent, a script or a chat does none of it but read
+/// them. They are kept in gruntas's home, and the repository names none.
+#[test]
+fn oc13_the_steps_after_a_merge_are_set_listed_and_removed_at_a_terminal() {
+    let b = Sandbox::new("ship-step");
+    let kept = b.root.join("home/.gruntas/ship-checks.json");
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let steps = || {
+        let out = b.piped(&["trust", "--list", "--json"], false);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["ship_steps"].clone()
+    };
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-step", "deploy=make deploy"], false);
+    assert!(ok && flat(&screen).contains("This repository is not trusted here yet"), "{screen}");
+    for say in ["the chat offers deploy", "make deploy", "as you, outside any sandbox", "your keys, logins and files", "stopped after 2 hours", "gruntas trust --ship-step deploy=off"] {
+        assert!(flat(&screen).contains(say), "{say:?}: {screen}");
+    }
+    assert!(b.piped(&["trust"], false).status.success());
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-step", "release=A=b make release"], false);
+    assert!(ok && !flat(&screen).contains("not trusted"), "{screen}");
+    let both = json!([{ "directory": b.repo().display().to_string(), "steps": [{ "name": "deploy", "command": "make deploy" }, { "name": "release", "command": "A=b make release" }] }]);
+    assert_eq!(steps(), both);
+    let (_, listed) = b.at_terminal(&b.repo(), &["trust", "--list"], false);
+    assert!(listed.contains("after a merge, deploy runs make deploy") && listed.contains("after a merge, release runs A=b make release"), "{listed}");
+    // Neither set, changed nor taken back by anyone else.
+    for step in ["deploy=evil", "deploy=off", "more=evil"] {
+        for agent in [false, true] {
+            let out = b.piped(&["trust", "--ship-step", step], agent);
+            assert!(!out.status.success() && said(&out).contains("at a terminal only"), "agent={agent}: {}", said(&out));
+        }
+        let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-step", step], true);
+        assert!(!ok, "an agent at a pty: {screen}");
+    }
+    for args in [&["trust", "--ship-step", "ship=x"][..], &["trust", "--ship-step", "deploy"], &["trust", "--ship-step", "deploy="], &["trust", "--ship-step", "x=y", "--chat"], &["trust", "--ship-step", "x=y", "--ship-check", "z"], &["status", "--ship-step", "x=y"]] {
+        assert!(!b.at_terminal(&b.repo(), args, false).0, "{args:?}");
+    }
+    assert_eq!(steps(), both);
+    assert_eq!(std::fs::read_dir(b.repo()).unwrap().count(), 1, "nothing in the repository");
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-step", "deploy=off"], false);
+    assert!(ok && !std::fs::read_to_string(&kept).unwrap().contains("make deploy"), "{screen}");
+    assert_eq!(steps()[0]["steps"].as_array().unwrap().len(), 1);
+}
+
 /// D13, D18: the start policy's own refusals are one line and one fix, and
 /// pass the CLI language's lint for an error screen.
 #[test]

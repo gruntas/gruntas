@@ -13,6 +13,11 @@
 //! the person approved: kept in gruntas's home, set only by a person at a
 //! terminal, since it runs the approved code as them, outside any sandbox.
 //! `--ship-check off` takes it back, from anywhere.
+//!
+//! `gruntas trust --ship-step <name>=<command>` (OC13) names a step that comes
+//! after a merge, like deploy or release, which the chat offers and a person
+//! approves each time. Kept beside the check command, and set and taken back
+//! (`<name>=off`) only by a person at a terminal. `--list` says them.
 
 use super::Ctx;
 use crate::output::problem::Problem;
@@ -101,7 +106,51 @@ fn ship_check(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// `gruntas trust --ship-step <name>=<command>`, or `<name>=off`.
+fn ship_step(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if ctx.f.list || ctx.f.revoke || ctx.f.chat || ctx.f.given.contains("ship-check") || args.len() > 1 {
+        return Err(fail("bad_flag", "--ship-step takes one step and at most one directory: pass it alone"));
+    }
+    let given = ctx.f.ship_step.clone();
+    let how = "gruntas trust --ship-step deploy='<command>'";
+    let Some((name, command)) = given.split_once('=').map(|(n, c)| (n.trim(), c.trim())) else {
+        return Err(Problem::new("bad_flag", "A step is its name, =, and its command").fix("Like this", how).into());
+    };
+    let at = person(ctx).ok_or_else(|| Problem::new("needs_a_person", "A step after a merge is set and taken back at a terminal only").fix("In a terminal, in its clone, run", how))?;
+    let checks = ShipChecks::new(&super::providers::gruntas_dir()?);
+    let off = command == "off";
+    let root = repository(ctx, args.first().map(String::as_str), off)?;
+    let shown = root.display().to_string();
+    let had = if off { checks.unset_step(&root, name, at) } else { checks.set_step(&root, name, command, at).map(|()| true) }.map_err(|e| fail("trust_not_saved", e))?;
+    let said = match (off, had) {
+        (true, true) => format!("{shown} has no step {name} any more"),
+        (true, false) => format!("{shown} had no step {name}"),
+        (false, _) => format!("{shown} has the step {name}"),
+    };
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, json!({ "directory": shown, "ship_steps": checks.steps(&root) }), said);
+    }
+    let trusted = store(ctx)?.trusts(&root);
+    let out = &mut *ctx.io.stdout;
+    if off {
+        let _ = writeln!(out, "{said}");
+        return Ok(());
+    }
+    let _ = writeln!(out, "Once a pull request of {shown} is merged, the chat offers {name}. Each time you approve it, with Face ID or at a terminal, this machine runs:");
+    let _ = writeln!(out, "  {command}");
+    let _ = writeln!(out, "It runs the approved commit of the default branch as you, outside any sandbox: it reaches your keys, logins and files. It is stopped after 2 hours.");
+    let _ = writeln!(out, "If it starts a GitHub workflow, have it print the run's link on a line of its own, and the chat says when that run ends.");
+    let _ = writeln!(out, "To take it back, gruntas trust --ship-step {name}=off.");
+    if !trusted {
+        let _ = writeln!(out, "This repository is not trusted here yet, so the chat does not offer it. To trust it, run gruntas trust there.");
+    }
+    Ok(())
+}
+
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if ctx.f.given.contains("ship-step") {
+        return ship_step(ctx, args);
+    }
     if ctx.f.given.contains("ship-check") {
         return ship_check(ctx, args);
     }
@@ -136,7 +185,8 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
                     s => Some(json!({ "directory": d.display().to_string(), "expires": chats.ends_ms(d).and_then(stamp), "expired": s == OptIn::Expired })),
                 })
                 .collect();
-            return super::sessions::emit_data(ctx, json!({ "directories": shown, "chat": chat, "chat_authorizations": ends }), summary);
+            let steps: Vec<_> = dirs.iter().map(|d| (d, checks.steps(d))).filter(|(_, s)| !s.is_empty()).map(|(d, s)| json!({ "directory": d.display().to_string(), "steps": s })).collect();
+            return super::sessions::emit_data(ctx, json!({ "directories": shown, "chat": chat, "chat_authorizations": ends, "ship_steps": steps }), summary);
         }
         let out = &mut *ctx.io.stdout;
         if dirs.is_empty() {
@@ -151,6 +201,9 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             };
             let check = checks.command(d).map(|c| format!(" · before a merge, runs {c}")).unwrap_or_default();
             let _ = writeln!(out, "{}{chat}{check}", d.display());
+            for s in checks.steps(d) {
+                let _ = writeln!(out, "  after a merge, {} runs {}", s.name, s.command);
+            }
         }
         return Ok(());
     }
