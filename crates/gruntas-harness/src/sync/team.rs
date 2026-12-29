@@ -22,7 +22,7 @@ use super::people::{self, Me, State};
 use super::placement::{Candidate, Teammate};
 use gruntas_api::Client;
 use gruntas_client::device_chain::{Chain, Kind};
-use gruntas_client::e2e::{DeviceId, DeviceKey, DevicePublic, SigningKey};
+use gruntas_client::e2e::{self, DeviceId, DeviceKey, DevicePublic, SigningKey};
 use gruntas_client::people_list::{PeopleList, DEFAULT_CLUSTER};
 use gruntas_client::presence::{self, Announcement, ClusterRef};
 
@@ -71,14 +71,52 @@ pub struct Read {
     pub unopened: usize,
 }
 
+/// How long a workspace this person has no teammate in is taken to still
+/// have none: placement reads its teammates' machines every few seconds, and
+/// a person working alone has none to find. A teammate who joins is seen
+/// within it; once there is one, every read is live.
+const ALONE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The registry, the workspace and the person's root.
+type AloneKey = (String, String, String);
+type Alone = std::collections::HashMap<AloneKey, (std::time::Instant, Option<PeopleList>)>;
+static ALONE: std::sync::LazyLock<std::sync::Mutex<Alone>> = std::sync::LazyLock::new(Default::default);
+
+/// The list `key`'s person was last found alone on (none: no list joined),
+/// while that still counts. Never in a debug build's test, which has a
+/// teammate join at once, unless it sets `GRUNTAS_TEST_ALONE`.
+fn alone(key: &AloneKey) -> Option<Option<PeopleList>> {
+    if cfg!(debug_assertions) && std::env::var_os("GRUNTAS_TEST_ALONE").is_none() {
+        return None;
+    }
+    let held = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    held.get(key).filter(|(at, _)| at.elapsed() < ALONE_FOR).map(|(_, l)| l.clone())
+}
+
+fn keep_alone(key: AloneKey, list: Option<PeopleList>) {
+    ALONE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (std::time::Instant::now(), list));
+}
+
 /// `ws`'s teammates' machines, as `me` (holding `device_key`) reads them.
 /// `workspace_name` is what lines call the workspace.
 pub fn read(me: &Me, device_key: &DeviceKey, ws: &str, workspace_name: &str) -> Result<Read, String> {
+    let mine = me.chain.root();
+    let key = (me.api.base_url.clone(), ws.to_string(), e2e::hex(&mine));
+    if let Some(list) = alone(&key) {
+        return Ok(Read { list, machines: Vec::new(), unopened: 0 });
+    }
     let l = match people::read(me, ws).map_err(|e| e.message)? {
         State::Pinned(l) => l,
-        State::NoList | State::NotJoined => return Ok(Read { list: None, machines: Vec::new(), unopened: 0 }),
+        State::NoList | State::NotJoined => {
+            keep_alone(key, None);
+            return Ok(Read { list: None, machines: Vec::new(), unopened: 0 });
+        }
     };
-    let mine = me.chain.root();
+    // Nobody else on it: no copy would be opened, so none is asked for.
+    if l.people().iter().all(|p| p.root == mine) {
+        keep_alone(key, Some(l.clone()));
+        return Ok(Read { list: Some(l), machines: Vec::new(), unopened: 0 });
+    }
     let served = match me.api.teammate_presences(ws) {
         Ok(p) => p,
         Err(e) if e.status == 404 => Vec::new(),
@@ -213,5 +251,22 @@ pub fn limited(t: &mut super::placement::Team, machines: &mut [Candidate], said:
         if let Some(tm) = c.teammate.as_mut() {
             tm.counted = m.counts(&c.announcement.device);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A person found alone in a workspace is taken to be for `ALONE_FOR`,
+    /// in that workspace only.
+    #[test]
+    fn a_workspace_without_teammates_is_not_read_again_at_once() {
+        unsafe { std::env::set_var("GRUNTAS_TEST_ALONE", "1") };
+        let key = |ws: &str| ("http://127.0.0.1:9/v1".to_string(), ws.to_string(), "root".to_string());
+        assert!(alone(&key("acme")).is_none());
+        keep_alone(key("acme"), None);
+        assert_eq!(alone(&key("acme")), Some(None));
+        assert!(alone(&key("other")).is_none());
     }
 }
