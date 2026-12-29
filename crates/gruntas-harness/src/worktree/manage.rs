@@ -703,6 +703,11 @@ fn snapshot(l: &Listed, dir: &Path) -> Result<String, Error> {
         Err(e) => return Err(Error::Failed(format!("copy {}: {e}", own.display()))),
     }
     read(staged()?.args(["add", "--all", "--", ":/"]), "add")?;
+    // A repository a chat's command made and never staged is in this index
+    // only now, and `stash create` runs git in every one it shows.
+    if super::confined(&l.path) {
+        super::nested(&l.path, &read(staged()?.args(["ls-files", "--stage", "-z"]), "ls-files")?)?;
+    }
     let message = format!("gruntas: snapshot of {} before it was removed", l.hex);
     // The person's identity when git has one, gruntas's when it has none.
     let create = |identity: &[&str]| read(staged()?.args(identity).args(["stash", "create", &message]), "stash create");
@@ -1058,7 +1063,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn oc01_nothing_runs_what_a_command_left_in_a_worktree() {
-        use super::super::tests::plant;
+        use super::super::tests::{plant, plant_unstaged};
         if !has_git() {
             eprintln!("git is not installed: skipping");
             return;
@@ -1110,6 +1115,35 @@ mod tests {
         std::fs::write(w.path.join("a.txt"), "changed\n").unwrap();
         assert_eq!(row(&root, &w.path).dirty, Some(true));
         assert!(remove(&root, &w.hex, true).unwrap().snapshot.is_some());
+        assert!(!w.path.exists());
+
+        // One the command never staged, beside an edit: the worktree's own
+        // index does not show it, only the snapshot's.
+        std::fs::remove_file(&ran).unwrap();
+        let w = create(&main, &root, "s3").unwrap();
+        std::fs::create_dir_all(base.join(super::super::CONFINED).join(&w.hex)).unwrap();
+        plant_unstaged(&w.path, &ran);
+        std::fs::write(w.path.join("a.txt"), "changed\n").unwrap();
+        assert_eq!(row(&root, &w.path).dirty, Some(true));
+        assert!(matches!(remove(&root, &w.hex, false), Err(Refusal::Changed(_))));
+        match remove(&root, &w.hex, true) {
+            Err(Refusal::Failed(e)) => assert!(e.to_string().contains("repositories of its own (sub)"), "{e}"),
+            other => panic!("refused: {other:?}"),
+        }
+        assert!(!ran.exists(), "a filter ran as it was removed");
+        assert!(w.path.join("sub/f").exists(), "nothing was removed");
+        assert!(create(&w.path, &root, "s4").is_ok());
+        assert!(matches!(apply(&root, &w.hex, None), Ok((_, super::super::apply::Applied::Submodules(_)))));
+        assert!(!ran.exists(), "a filter ran as it was started from or applied");
+        // It would have run: what the snapshot does runs it.
+        git_ok(&w.path, &["add", "--all"]);
+        git_ok(&w.path, &["stash", "create"]);
+        assert!(ran.exists(), "nothing was planted");
+        // As the refusal says to.
+        std::fs::remove_dir_all(w.path.join("sub")).unwrap();
+        git_ok(&w.path, &["add", "-A"]);
+        git_ok(&w.path, &["commit", "-q", "-m", "without it"]);
+        assert!(remove(&root, &w.hex, true).is_ok());
         assert!(!w.path.exists());
         let _ = std::fs::remove_dir_all(&base);
     }

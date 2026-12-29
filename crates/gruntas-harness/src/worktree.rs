@@ -1482,6 +1482,17 @@ mod tests {
     /// with a file git has to read, and so filter, to tell it changed.
     #[cfg(unix)]
     pub(super) fn plant(dir: &Path, ran: &Path) {
+        plant_as(dir, ran, true);
+    }
+
+    /// `plant`, the repository never added to `dir`'s index.
+    #[cfg(unix)]
+    pub(super) fn plant_unstaged(dir: &Path, ran: &Path) {
+        plant_as(dir, ran, false);
+    }
+
+    #[cfg(unix)]
+    fn plant_as(dir: &Path, ran: &Path, added: bool) {
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         git_ok(&sub, &["init", "-q"]);
@@ -1489,8 +1500,10 @@ mod tests {
         std::fs::write(sub.join("f"), "one").unwrap();
         git_ok(&sub, &["add", "."]);
         git_ok(&sub, &["commit", "-q", "-m", "theirs"]);
-        git_ok(dir, &["add", "sub"]);
-        git_ok(dir, &["commit", "-q", "-m", "planted"]);
+        if added {
+            git_ok(dir, &["add", "sub"]);
+            git_ok(dir, &["commit", "-q", "-m", "planted"]);
+        }
         git_ok(&sub, &["config", "filter.evil.clean", &format!("touch '{}'; cat", ran.display())]);
         std::fs::write(sub.join("f"), "two").unwrap();
     }
