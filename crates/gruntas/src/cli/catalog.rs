@@ -1114,7 +1114,7 @@ fn trust_command() -> Command {
         flags: vec![
             flag("revoke", BOOL, "Stop trusting it, and forget the MCP servers it was trusted with"),
             flag("list", BOOL, "List every trusted directory instead; takes no path"),
-            flag("chat", BOOL, "Also take sessions started from a chat, kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"),
+            flag("chat", BOOL, "Also take sessions started from a chat, for 30 days, running any command without asking inside a sandbox that reaches only this project and the public internet; run it again to renew. Kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"),
         ],
         ..cmd("trust", "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
     }

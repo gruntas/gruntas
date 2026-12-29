@@ -202,6 +202,32 @@ pub fn unread(command: &str, worktrees: bool) -> bool {
     parsed.commands.iter().flat_map(rules::forms).any(|form| computed_target(&form, worktrees))
 }
 
+/// `unread` in a session held to a chat's limits, whose worktree is `own`
+/// (`Policy::chats_own`; None, any other session): that path is no mention
+/// of a worktree, though it is in a directory named so, or every line of
+/// that session naming it in full would be asked about.
+pub fn unread_in(command: &str, own: Option<&std::path::Path>, worktrees: bool) -> bool {
+    match own.map(|o| o.display().to_string()) {
+        Some(own) if own.contains("worktree") => unread(&without(command, &own), worktrees),
+        _ => unread(command, worktrees),
+    }
+}
+
+/// `command` with each mention of the path `own`, or of one in it, as one
+/// from `.`; a longer name that starts or ends as it does is left.
+fn without(command: &str, own: &str) -> String {
+    let named = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let (mut out, mut rest) = (String::new(), command);
+    while let Some(at) = rest.find(own) {
+        let (before, after) = (&rest[..at], &rest[at + own.len()..]);
+        let apart = !before.chars().next_back().is_some_and(named) && !after.chars().next().is_some_and(named);
+        out.push_str(before);
+        out.push_str(if apart { "." } else { own });
+        rest = after;
+    }
+    out + rest
+}
+
 /// Whether a form of curl, wget, nc, gh or git holds a word the shell
 /// expands where it could make an upload or a worktree: a whole word that
 /// is an expansion (it may be any options), or, for curl and wget sending
@@ -367,6 +393,22 @@ fn on_paste_host(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat-held session's own path is no mention of a worktree, on a line
+    /// that names it or something in it; a longer name that only starts so
+    /// is, as is making one, and any other session's own path.
+    #[test]
+    fn oc01_only_a_chats_own_path_is_no_mention_of_a_worktree() {
+        let own = "/home/ada/.local/share/gruntas/worktrees/repo/0123abcd";
+        let chat = |line: &str| unread_in(line, Some(std::path::Path::new(own)), true);
+        for line in [format!("cd {own}/x && echo $(date)"), format!("x=$(ls {own}) && echo \"$x\"")] {
+            assert!(!chat(&line), "{line}");
+            assert!(unread_in(&line, None, true), "any other session: {line}");
+        }
+        for line in [format!("cd {own}ef/x && echo $(date)"), format!("cd {own}-2 && echo $(date)"), format!("cd {own} && x=$(git worktree add ../y)")] {
+            assert!(chat(&line), "{line}");
+        }
+    }
     use serde_json::json;
 
     #[test]

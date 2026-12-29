@@ -3653,7 +3653,7 @@ stdout:
           "name": "chat",
           "type": "bool",
           "default": "false",
-          "usage": "Also take sessions started from a chat, kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"
+          "usage": "Also take sessions started from a chat, for 30 days, running any command without asking inside a sandbox that reaches only this project and the public internet; run it again to renew. Kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"
         }
       ],
       "hidden": false
@@ -7681,7 +7681,7 @@ tty:
           "name": "chat",
           "type": "bool",
           "default": "false",
-          "usage": "Also take sessions started from a chat, kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"
+          "usage": "Also take sessions started from a chat, for 30 days, running any command without asking inside a sandbox that reaches only this project and the public internet; run it again to renew. Kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"
         }
       ],
       "hidden": false

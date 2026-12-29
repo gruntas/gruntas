@@ -36,7 +36,9 @@ impl Sandbox {
 
     fn command_in(&self, dir: &Path, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_gruntas"));
-        c.args(args).env_clear().env("PATH", std::env::var("PATH").unwrap_or_default()).env("HOME", self.root.join("home")).env("GRUNTAS_NO_UPDATE_CHECK", "1").current_dir(dir);
+        // The test's own programs first, where it puts some in `bin`.
+        let path = format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        c.args(args).env_clear().env("PATH", path).env("HOME", self.root.join("home")).env("GRUNTAS_NO_UPDATE_CHECK", "1").current_dir(dir);
         c
     }
 
@@ -133,6 +135,97 @@ fn d3_go_is_refused_off_a_terminal_and_ask_is_set_from_anywhere() {
     assert_eq!(b.get_start(), ("ask".into(), "global".into()));
 }
 
+/// D13 as amended on 2026-12-27: `gruntas trust --list` says when each
+/// authorization ends; one an older gruntas kept, with no date, is over,
+/// and only a person at a terminal running the same command renews it.
+#[test]
+fn oc01_the_list_says_when_an_authorization_ends_and_an_undated_one_is_renewed_at_a_terminal() {
+    let b = Sandbox::new("renew");
+    let repo = b.repo().display().to_string();
+    assert!(b.at_terminal(&b.repo(), &["trust", "--chat"], false).0);
+    // The list says when it ends, in words and in JSON.
+    let listed = said(&b.piped(&["trust", "--list", "--format", "human"], false));
+    assert!(listed.contains("takes sessions from a chat until "), "{listed}");
+    let ends = |b: &Sandbox| -> Value { serde_json::from_slice::<Value>(&b.piped(&["trust", "--list", "--json"], false).stdout).unwrap()["data"]["chat_authorizations"].clone() };
+    assert_eq!((&ends(&b)[0]["directory"], &ends(&b)[0]["expired"], ends(&b)[0]["expires"].is_string()), (&json!(repo), &json!(false), true));
+    // As an older gruntas kept it, with no date: over, and renewed only by
+    // a person at a terminal running the same command.
+    let file = b.root.join("home/.gruntas/chat-opt-in.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["repositories"][0].as_object_mut().unwrap().remove("given_ms").expect("it is dated");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    assert!(b.chat_listed().is_empty(), "undated is over");
+    assert_eq!((&ends(&b)[0]["expired"], &ends(&b)[0]["expires"]), (&json!(true), &Value::Null));
+    let listed = said(&b.piped(&["trust", "--list", "--format", "human"], false));
+    assert!(listed.contains("have expired") && listed.contains("gruntas trust --chat"), "{listed}");
+    assert!(!b.piped(&["trust", "--chat"], false).status.success() && !b.at_terminal(&b.repo(), &["trust", "--chat"], true).0);
+    assert!(b.chat_listed().is_empty(), "neither a script nor an agent renews it");
+    assert!(b.at_terminal(&b.repo(), &["trust", "--chat"], false).0);
+    assert_eq!(b.chat_listed(), std::slice::from_ref(&repo), "renewed");
+}
+
+/// `gruntas trust --chat` promises no unasked command where every one will
+/// ask: it says so, why, and what to do. A machine with no sandbox starts
+/// none, and says that instead.
+#[test]
+fn oc01_trusting_a_chat_says_when_every_command_will_ask_and_why() {
+    if !gruntas_harness::start_settings::sandboxed() {
+        eprintln!("no sandbox here: skipped");
+        return;
+    }
+    let b = Sandbox::new("asks");
+    let flat = |screen: String| screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let path = std::env::var("PATH").unwrap_or_default();
+    if gruntas_harness::confine::asks_because(&b.repo(), &path).is_none() {
+        let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
+        assert!(ok && !flat(screen.clone()).contains("ask you about every command:"), "{screen}");
+    }
+    let config = b.repo().join(".git/config");
+    std::fs::write(&config, "[remote \"origin\"]\n\turl = https://ada@github.com/a/b.git\n").unwrap();
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
+    println!("{screen}");
+    let said = flat(screen);
+    assert!(ok && said.contains("As things are, they ask you about every command: ") && said.contains("Once that is put right"), "{said}");
+    if gruntas_harness::instances::find_binary("socat", &path).is_some() {
+        assert!(said.contains("git config carries a login") && said.contains("remote's address"), "{said}");
+    }
+    let asks = gruntas_harness::confine::asks_because(&b.repo(), "/nonexistent").unwrap();
+    assert!(!asks.claude_only && asks.why.contains("socat") && asks.why.contains("Install it"), "{asks:?}");
+}
+
+/// Where bubblewrap runs but not inside itself, only Claude Code's commands
+/// ask: it says so of Claude Code, and that pi's run. With a login in the
+/// clone's config too, which stops both, it says that of both.
+#[test]
+fn oc01_trusting_a_chat_names_claude_code_where_only_its_commands_will_ask() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let real = gruntas_harness::instances::find_binary("bwrap", &path);
+    let (Some(real), true, true) = (real, gruntas_harness::start_settings::sandboxed(), gruntas_harness::instances::find_binary("socat", &path).is_some()) else {
+        eprintln!("no sandbox here: skipped");
+        return;
+    };
+    let b = Sandbox::new("nests");
+    let bwrap = b.root.join("bin/bwrap");
+    std::fs::create_dir_all(b.root.join("bin")).unwrap();
+    std::fs::write(&bwrap, format!("#!/bin/sh\ncase \"$*\" in *\" {} \"*) echo 'no nesting here' >&2; exit 1;; esac\nexec {} \"$@\"\n", bwrap.display(), real.display())).unwrap();
+    std::fs::set_permissions(&bwrap, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let trust = |more: &[&str]| {
+        let (ok, screen) = b.at_terminal(&b.repo(), &[&["trust", "--chat"], more].concat(), false);
+        println!("{screen}");
+        assert!(ok, "{screen}");
+        screen.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let said = trust(&[]);
+    assert!(said.contains("On pi they run any command without asking, in a sandbox") && said.contains("On Claude Code, as things are, they ask you about every command: bubblewrap cannot make a sandbox inside a sandbox here: no nesting here"), "{said}");
+    assert!(!said.contains("As things are, they ask") && !said.contains("On Claude Code and pi"), "{said}");
+    let on = |said: String| said.split_whitespace().collect::<String>();
+    assert!(on(trust(&["--json"])).contains(r#""chat_asks_on":["claude"]"#));
+    std::fs::write(b.repo().join(".git/config"), "[remote \"origin\"]\n\turl = https://ada@github.com/a/b.git\n").unwrap();
+    let said = trust(&[]);
+    assert!(said.contains("As things are, they ask you about every command: the project's git config carries a login"), "{said}");
+    assert!(on(trust(&["--json"])).contains(r#""chat_asks_on":["claude","pi"]"#));
+}
+
 /// D13: `gruntas trust --chat` opts the repo in only at a person's
 /// terminal, keeps it in gruntas's home and never in the repo, and a clone
 /// does not carry it. `--chat --revoke` takes it back from anywhere,
@@ -152,6 +245,12 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
 
     let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
     assert!(ok && screen.contains("takes sessions from a chat now"), "{screen}");
+    // It says what it allows, for how long, and how to renew and end it.
+    let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in ["for 30 days, until ", "run any command without asking, in a sandbox", "not your keys, logins or other projects", "Merges, deploys and anything outside the sandbox still ask you", "not signed", "run gruntas trust --chat here again", "gruntas trust --chat --revoke"] {
+        assert!(flat.contains(said), "{said:?}: {screen}");
+    }
+    assert!(flat.contains("On Codex they") && flat.contains(".env"), "{screen}");
     println!("$ gruntas trust --chat   # at a terminal\n{screen}");
     assert_eq!(b.chat_listed(), std::slice::from_ref(&repo));
     // Kept in gruntas's home: nothing in the repo changed.

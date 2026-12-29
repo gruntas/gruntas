@@ -792,6 +792,9 @@ fn working_state(cwd: &Path, head: &str, scratch: &Path) -> Result<Option<String
         Ok(t) if !t.is_empty() => PathBuf::from(t),
         _ => return Ok(None),
     };
+    if confined(&top) {
+        none_nested(&top)?;
+    }
     let status = read(query(&top)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?;
     if status.is_empty() {
         return Ok(None);
@@ -866,7 +869,7 @@ impl Drop for Scratch {
 /// runtime.
 pub fn finish(wt: &Worktree) -> Result<Finished, Error> {
     let _held = lock(&wt.common)?;
-    let judged = changes(wt);
+    let judged = changes(wt, false);
     // One that was never locked is not a reason to stop.
     let _ = read(git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path), "worktree unlock");
     let (head, status) = judged?;
@@ -990,7 +993,7 @@ fn default_tip(dir: &Path) -> Option<String> {
 /// Unlocked on every way out. Blocking: off the async runtime.
 pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, Error> {
     let _held = lock(&wt.common)?;
-    let judged = changes(wt);
+    let judged = changes(wt, false);
     let _ = read(git(&wt.main)?.args(["worktree", "unlock"]).arg(&wt.path), "worktree unlock");
     let (head, status) = judged?;
     if head == wt.base && status.is_empty() {
@@ -1005,7 +1008,13 @@ pub fn finish_into(wt: &Worktree, to: &Path) -> Result<Option<apply::Applied>, E
 /// says (`status.showUntrackedFiles=no` would hide a new file, and the
 /// removal would take it). With submodules, each checked-out one's own
 /// status too, at any depth (`submodule_changes`).
-fn changes(wt: &Worktree) -> Result<(String, String), Error> {
+///
+/// While a session works in it (`live`), or where a chat's commands ran
+/// (`confined`), a repository nested in it may be one a sandboxed command
+/// made, whose config names a filter: git run in it would run that, as the
+/// person, outside the sandbox. None is looked into, and with one there
+/// this is an error: whether anything changed is not known.
+fn changes(wt: &Worktree, live: bool) -> Result<(String, String), Error> {
     let head = read(query(&wt.path)?.args(["rev-parse", "HEAD"]), "rev-parse HEAD")?;
     let mut status = match apart_of(&wt.path) {
         // A teammate's: its files read sealed, and a submodule's own
@@ -1018,12 +1027,56 @@ fn changes(wt: &Worktree) -> Result<(String, String), Error> {
             let status = read(sealed.query().map_err(|e| Error::Failed(format!("git: {e}")))?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"]), "status")?;
             return Ok((head, status));
         }
+        None if live || confined(&wt.path) => {
+            let status = read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"]), "status")?;
+            none_nested(&wt.path)?;
+            return Ok((head, status));
+        }
         None => read(query(&wt.path)?.args(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]), "status")?,
     };
     if has_submodules(&wt.path) {
         status.push_str(&submodule_changes(&wt.path, "", 0)?);
     }
     Ok((head, status))
+}
+
+/// The directory beside the worktrees' root that holds a home for the
+/// commands of each worktree a chat's session works in (`confine`).
+pub(crate) const CONFINED: &str = "sandbox";
+
+/// Whether a turn held to a chat's limits has run in the worktree at `path`,
+/// `<root>/<repo-id>/<hex>`: its commands' home (`CONFINED`) is made before
+/// the first of them runs, where none can reach it, and is there for as long
+/// as the worktree is, whether or not a daemon still holds it live.
+fn confined(path: &Path) -> bool {
+    let at = |p: &Path| {
+        let hex = p.file_name().filter(|n| n.to_str().is_some_and(|n| manage::hex_name(n, 8)))?;
+        Some(p.ancestors().nth(3)?.join(CONFINED).join(hex).symlink_metadata().is_ok())
+    };
+    [std::path::absolute(path).ok(), path.canonicalize().ok()].into_iter().flatten().any(|p| at(&p) == Some(true))
+}
+
+/// An error where the worktree at `path` has a repository nested in it that
+/// git, run in the worktree, may run itself in (`nested`).
+fn none_nested(path: &Path) -> Result<(), Error> {
+    nested(path, &read(query(path)?.args(["ls-files", "--stage", "-z"]), "ls-files")?)
+}
+
+/// `none_nested`, of the index `listing` (`ls-files --stage -z`) shows: a
+/// path recorded as a commit, with a `.git` there. One whose name is not
+/// UTF-8 can't be looked for, and counts.
+fn nested(path: &Path, listing: &str) -> Result<(), Error> {
+    let mut found: Vec<String> = gitlinks(listing).into_iter().filter(|p| p.contains(char::REPLACEMENT_CHARACTER) || path.join(p).join(".git").symlink_metadata().is_ok()).collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort();
+    // Committed too: a snapshot holds no change to one, not its deletion.
+    Err(Error::Failed(format!(
+        "it holds repositories of its own ({}). A chat's session ran commands there, and git run in what they made could run a program, so gruntas does not look into them. Copy out what you need from each, delete it, run git add -A and git commit in {}, then try again",
+        apply::named(&found),
+        path.display()
+    )))
 }
 
 /// Whether the worktree at `path` may have submodules checked out: what
@@ -1076,8 +1129,9 @@ fn remove(wt: &Worktree, force: bool) -> Result<(), Error> {
     // to every untracked file, as `changes` is.
     c.args(["-c", "status.showUntrackedFiles=normal", "worktree", "remove"]);
     // git's own clean check runs its status with the repository's config:
-    // never in a teammate's, which `changes` judged sealed.
-    if force || apart_of(&wt.common).is_some() {
+    // never in a teammate's, which `changes` judged sealed, nor where a
+    // chat's commands ran, as it looks into nested repositories.
+    if force || apart_of(&wt.common).is_some() || confined(&wt.path) {
         c.args(["--force", "--force"]);
     } else if has_submodules(&wt.path) {
         // git refuses to remove a worktree with submodules checked out
@@ -1421,6 +1475,37 @@ mod tests {
         let o = gruntas_api::git::command(dir).unwrap().args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// What a sandboxed command can leave in `dir`: a repository in `sub`,
+    /// added to `dir`'s index, whose config names a filter that writes `ran`,
+    /// with a file git has to read, and so filter, to tell it changed.
+    #[cfg(unix)]
+    pub(super) fn plant(dir: &Path, ran: &Path) {
+        plant_as(dir, ran, true);
+    }
+
+    /// `plant`, the repository never added to `dir`'s index.
+    #[cfg(unix)]
+    pub(super) fn plant_unstaged(dir: &Path, ran: &Path) {
+        plant_as(dir, ran, false);
+    }
+
+    #[cfg(unix)]
+    fn plant_as(dir: &Path, ran: &Path, added: bool) {
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        git_ok(&sub, &["init", "-q"]);
+        std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
+        std::fs::write(sub.join("f"), "one").unwrap();
+        git_ok(&sub, &["add", "."]);
+        git_ok(&sub, &["commit", "-q", "-m", "theirs"]);
+        if added {
+            git_ok(dir, &["add", "sub"]);
+            git_ok(dir, &["commit", "-q", "-m", "planted"]);
+        }
+        git_ok(&sub, &["config", "filter.evil.clean", &format!("touch '{}'; cat", ran.display())]);
+        std::fs::write(sub.join("f"), "two").unwrap();
     }
 
     pub(super) fn has_git() -> bool {

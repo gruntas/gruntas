@@ -93,6 +93,8 @@ pub mod children;
 pub mod claude;
 pub mod codex;
 pub mod compat;
+#[cfg(unix)]
+pub mod confine;
 pub mod connect;
 #[cfg(unix)]
 pub mod crossover;
@@ -159,6 +161,7 @@ pub mod start_settings;
 pub mod steer;
 #[cfg(unix)]
 pub mod sync;
+pub mod syscalls;
 pub mod sse;
 #[cfg(unix)]
 pub mod t3;

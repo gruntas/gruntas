@@ -443,7 +443,7 @@ fn wt4_only_a_worktree_gruntas_made_is_opened_to_a_commit() {
     let w = crate::sandbox::managed_worktree(&r.wt, &root).expect("gruntas's worktree");
     assert_eq!((w.common.clone(), w.admin.clone(), w.hex.as_str()), (common.clone(), common.join("worktrees/abcd1234"), "abcd1234"));
     let plan = r.plan(&r.wt);
-    assert_eq!(plan.git, [(common.clone(), false), (common.join("objects"), true), (common.join("refs/heads/gruntas"), true), (common.join("logs/refs/heads/gruntas"), true), (common.join("worktrees/abcd1234"), true)]);
+    assert_eq!(plan.git, [(common.clone(), false), (common.join("objects"), true), (common.join("objects/info"), false), (common.join("refs/heads/gruntas"), true), (common.join("logs/refs/heads/gruntas"), true), (common.join("worktrees/abcd1234"), true), (common.join("worktrees/abcd1234/config.worktree"), false)]);
     for p in ["config", "hooks", "info", "HEAD", "packed-refs", "worktrees/own", "worktrees/feedbeef", "refs/heads/gruntas/feedbeef", "worktrees/abcd1234/commondir"] {
         assert!(plan.read_only.contains(&common.join(p)), "{p}: {:?}", plan.read_only);
     }
@@ -523,8 +523,10 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
         return;
     }
     let r = Repo::new("wt4-fences");
-    let scope = r.scope(&r.wt);
     let c = r.main.join(".git");
+    // Missing, as a clone may have it: made before anything is bound.
+    std::fs::remove_dir_all(c.join("objects/info")).unwrap();
+    let scope = r.scope(&r.wt);
     // A `packed-refs` to append to: a tag, packed.
     git(&r.main, &["tag", "v0"]);
     git(&r.main, &["pack-refs"]);
@@ -546,6 +548,8 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
 
     let (out, err) = bash(&r.wt, &scope, &format!("echo '* filter=evil' > '{}'", c.join("info/attributes").display()));
     assert!(err && out.contains(rofs) && !c.join("info/attributes").exists(), "<common>/info/attributes: {out}");
+
+    no_objects_of_another_repository(&r, &scope);
 
     let head = read(&c.join("HEAD"));
     let (out, err) = bash(&r.wt, &scope, &format!("echo 'ref: refs/heads/gruntas/abcd1234' > '{}'", c.join("HEAD").display()));
@@ -592,12 +596,30 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
     let commondir = read(&c.join("worktrees/abcd1234/commondir"));
     let (out, err) = bash(&r.wt, &scope, &format!("echo '{}' > '{}'", r.base.join("evil").display(), c.join("worktrees/abcd1234/commondir").display()));
     assert!(err && out.contains(rofs) && read(&c.join("worktrees/abcd1234/commondir")) == commondir, "its own commondir: {out}");
+    // Nor its own config, which it did not have, by name or by a new file
+    // where the old one was.
+    let config = c.join("worktrees/abcd1234/config.worktree");
+    let (out, err) = bash(&r.wt, &scope, &format!("echo x > '{}'", config.display()));
+    assert!(err && out.contains(rofs) && read(&config) == Some(Vec::new()), "its own config.worktree: {out}");
+    let (out, err) = bash(&r.wt, &scope, &format!("rm -f '{0}'; mv '{0}' '{0}.old'; echo x > '{0}'", config.display()));
+    assert!(err && read(&config) == Some(Vec::new()), "its own config.worktree, replaced: {out}");
 
     no_link_outlives_a_call(&r, &scope);
     // And git still works there after all of it.
     let (out, err) = bash(&r.wt, &scope, "git commit -q --allow-empty -m c");
     assert!(!err && git(&r.main, &["log", "-1", "--format=%s", "gruntas/abcd1234"]) == "c", "{out}");
     let _ = std::fs::remove_dir_all(&r.base);
+}
+
+/// OC01: nor another repository's objects, by name or by a new directory
+/// where the old one was.
+fn no_objects_of_another_repository(r: &Repo, scope: &Scope) {
+    let c = r.main.join(".git");
+    let alternates = c.join("objects/info/alternates");
+    let (out, err) = bash(&r.wt, scope, &format!("echo /tmp > '{}'", alternates.display()));
+    assert!(err && out.contains("Read-only file system") && !alternates.exists(), "<common>/objects/info/alternates: {out}");
+    let (out, err) = bash(&r.wt, scope, &format!("cd '{}' && mv info old && mkdir info && echo /tmp > info/alternates", c.join("objects").display()));
+    assert!(err && !alternates.exists() && !c.join("objects/old").exists(), "<common>/objects/info, renamed: {out}");
 }
 
 /// WT4, the reflogs and links of a gruntas worktree's sandbox: the rest of

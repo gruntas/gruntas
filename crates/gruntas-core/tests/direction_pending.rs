@@ -65,8 +65,8 @@ fn real_action_acts(router: &dyn Router, request: Request) -> Decision {
 /// how many chat starts it counted today.
 /// On a machine with an OS sandbox.
 fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
-    use gruntas_core::direction::policy::{Counted, Policy};
-    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
+    use gruntas_core::direction::policy::{Counted, OptIn, Policy};
+    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
 }
 
 /// U06's Telegram adapter: the message it sends for a decision, and its

@@ -37,7 +37,7 @@
 use gruntas_client::direction::action::Direct;
 use gruntas_client::direction::fake::FakeHeld;
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Profile, Route, Routed, Router, StartedBy};
-use gruntas_client::direction::policy::{Counted, Policy};
+use gruntas_client::direction::policy::{Counted, OptIn, Policy};
 use gruntas_client::direction::routing::{Project, Routing};
 use gruntas_client::direction::{choice, Act, Action, Answer, AskKind, Asked, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use gruntas_client::host_command::{HostAnswer, HostCommand};
@@ -256,7 +256,7 @@ impl World {
                 w.machines.iter().filter(|m| m.name != name).flat_map(|m| held_announced(&w.candidate(m, false).announcement)).collect()
             };
             let h = held.clone();
-            let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
+            let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| OptIn::Yes), sandboxed: true, starts: Box::new(Counted::default()) });
             let projects = || ["shop", "shop-api", "gruntas", "cloud", "pairing"].iter().map(|p| Project::named(*p)).collect();
             let parts = Parts {
                 here: held.clone(),
@@ -650,6 +650,13 @@ fn t_undo_a_forced_wrong_route() {
 /// The world each entrance's step runs in now: a fresh one per step.
 static CURRENT: Mutex<Option<Arc<World>>> = Mutex::new(None);
 
+/// Held by each test that sets `CURRENT`, for as long as it runs, so that two
+/// at once don't swap each other's world. One that failed doesn't fail the rest.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn current() -> Arc<World> {
     CURRENT.lock().unwrap().clone().expect("a world for the step")
 }
@@ -773,6 +780,7 @@ impl World {
 
 #[test]
 fn t3_t4_undo_through_the_terminal_over_the_daemons_socket() {
+    let _alone = alone();
     let d = Daemon::up();
     terminal_t3a_t3b(d);
     terminal_t3c(d);
@@ -890,6 +898,7 @@ fn terminal_undo(d: &Daemon) {
 /// as this machine's own (`sync::direction::local`).
 #[test]
 fn a_local_request_claiming_remote_is_run_as_this_machines_own() {
+    let _alone = alone();
     let d = Daemon::up();
     let w = World::new().current();
     let socket = gruntas_harness::daemon::socket(&d.env()).unwrap();
@@ -1044,6 +1053,7 @@ impl Chat {
 
 #[test]
 fn t3_t4_undo_through_the_telegram_desk_and_the_fake_bot_api() {
+    let _alone = alone();
     desk_t3a_t3b();
     desk_steer_undone();
     desk_t3c();

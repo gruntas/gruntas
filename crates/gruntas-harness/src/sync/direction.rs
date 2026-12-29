@@ -356,14 +356,16 @@ pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(
 }
 
 /// Whether `held`'s worktree has changes: uncommitted, or commits on its
-/// branch no remote has.
+/// branch no remote has. As `files_changed`, it looks into no nested
+/// repository: a turn's clean-up knows one by its inode, so one a command
+/// changed in place is still there.
 pub fn worktree_changed(held: &HeldSession) -> bool {
     let dir = std::path::Path::new(&held.worktree);
     if held.worktree.is_empty() || !dir.is_dir() {
         return false;
     }
     let out = |args: &[&str]| gruntas_api::git::query(dir).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let dirty = out(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+    let dirty = out(&["status", "--porcelain", "--ignore-submodules=dirty"]).is_some_and(|s| !s.is_empty());
     let ahead = out(&["rev-list", "--count", "HEAD", "--not", "--remotes"]).is_some_and(|n| n != "0");
     dirty || ahead
 }
@@ -372,20 +374,25 @@ pub fn worktree_changed(held: &HeldSession) -> bool {
 /// uncommitted, or files committed since the commit its worktree was made
 /// at, pushed or not. None when that can't be told: no worktree here, one
 /// gruntas kept no such commit for, or git failed.
+///
+/// Asked while a turn runs, before what its commands left is removed
+/// (`sandbox::Unfenced`): git would run a filter named by the config of a
+/// repository a command made in the worktree, outside the sandbox, so it
+/// looks into none, and whether a submodule's own files changed is not told.
 pub fn files_changed(held: &HeldSession) -> Option<bool> {
     let dir = std::path::Path::new(&held.worktree);
     if held.worktree.is_empty() || !dir.is_dir() {
         return None;
     }
     let git = |args: &[&str]| gruntas_api::git::query(dir).ok()?.env("GIT_NO_LAZY_FETCH", "1").args(args).output().ok();
-    let status = git(&["status", "--porcelain", "--untracked-files=normal"]).filter(|o| o.status.success())?;
+    let status = git(&["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"]).filter(|o| o.status.success())?;
     if !status.stdout.is_empty() {
         return Some(true);
     }
     let made = crate::worktree::manage::read_record(dir.parent()?, dir.file_name()?.to_str()?)?;
     // 1 when the two differ, and anything past it an error.
     match git(&["diff-tree", "--quiet", &made.base, "HEAD"])?.status.code() {
-        Some(0) => Some(false),
+        Some(0) => (!dir.join(".gitmodules").exists()).then_some(false),
         Some(1) => Some(true),
         _ => None,
     }
