@@ -1,0 +1,795 @@
+//! A ship from the question to the merge (OC12): the daemon's worker over
+//! what was asked (`Want`) and what is under way (`Ship`). One `tick` every
+//! few seconds, on a thread of its own, since it waits on GitHub; the check
+//! command runs on another, so one ship's checks hold up no other's.
+//!
+//! `asked` opens the decision, `approved` makes sure of the checks,
+//! `merging` merges. Each reads the PR from GitHub again first, and each
+//! ends in one of three ways: the ship goes on, it is asked about afresh
+//! (`ask`), or it is over and the chat is told once (`refuse`, `merged`).
+
+use super::check::Job;
+use super::{adopt, is_ship, read, with, Checked, Pr, Said, Ship, Stage, State, Want, WantKind, KIND, LATELY, LINE, LIST_PREFIX, NO, YES};
+use crate::daemon::lists::{Claim, Store};
+use crate::pr::merge::{judge, Gh, PrRef, Reported, Rules, Standing, Unread, View};
+use crate::ship_checks::ShipChecks;
+use crate::sync::{follow, rings};
+use gruntas_client::chat::{Button, ChatItem, ChatSend, MAX_BUTTONS, MAX_SHORT};
+use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
+use gruntas_client::direction::ship::{Press, Stands};
+use gruntas_client::direction::words::MAX_TITLE;
+use gruntas_client::lists::{self, Choice, Decision, DecisionState, NewDecision, Resolution, MAX_CONTEXT, MAX_QUESTION};
+use gruntas_client::project::NOT_A_REPO;
+use gruntas_client::protocol::OriginKind;
+use gruntas_client::ring::{Class, Item};
+use jiff::{SignedDuration, Timestamp};
+use sha2::Digest;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
+
+/// How long things take, and how long they are waited for.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// Between two looks at a PR whose checks run.
+    pub look: SignedDuration,
+    /// How long the checks may run before the chat is told it waits.
+    pub quiet: SignedDuration,
+    /// How long what may pass by itself is waited for: GitHub not
+    /// answering, not having worked out whether the PR merges, or not
+    /// showing yet a check just posted.
+    pub settle: SignedDuration,
+    /// How long an approved ship waits for its checks at all.
+    pub most: SignedDuration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace { look: SignedDuration::from_secs(15), quiet: SignedDuration::from_secs(60), settle: SignedDuration::from_mins(3), most: SignedDuration::from_hours(12) }
+    }
+}
+
+/// How long a question is open: as long as its Face ID button opens
+/// anything (`ring::NONCE_KEPT`).
+const OPEN_FOR: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// Two presses of `[Ship]` this close are one.
+const TWICE: SignedDuration = SignedDuration::from_secs(60);
+/// The most PRs GitHub is asked about to find the one in question, the
+/// latest sessions' first.
+const MOST_ASKED: usize = 20;
+/// The most of a failure's output the session is sent.
+const DETAIL: usize = 2500;
+
+/// Runs a check: `Err` is why it did not pass.
+pub type Run = Arc<dyn Fn(&Job) -> Result<(), String> + Send + Sync>;
+/// The trusted clone of a project on this machine.
+pub type CloneOf = Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
+/// The worker, over the daemon's state in `dir`.
+pub struct Shipper {
+    pub dir: PathBuf,
+    /// This machine's held sessions: only their PRs are shipped.
+    pub held: Arc<dyn HeldSessions>,
+    pub gh: Gh,
+    pub checks: ShipChecks,
+    pub clone_of: CloneOf,
+    pub run: Run,
+    pub pace: Pace,
+    running: Mutex<HashMap<String, mpsc::Receiver<Result<(), String>>>>,
+}
+
+/// The one thing that fixes what stopped a ship.
+enum Fix {
+    /// `[Send to the session]`, which says this.
+    Session(String),
+    /// A command for a terminal, then `[Ship]` again.
+    Command(String),
+    /// `[Ship]` again.
+    Again,
+}
+
+/// Whether a ship goes on, or is over.
+enum Next {
+    On,
+    Over,
+}
+
+fn t(at: &str) -> Option<Timestamp> {
+    at.parse().ok()
+}
+
+fn since(at: Option<&String>, now: Timestamp) -> SignedDuration {
+    at.and_then(|a| t(a)).map_or(SignedDuration::ZERO, |a| now.duration_since(a))
+}
+
+fn cut(s: &str, most: usize) -> String {
+    let s = lists::clean(&s.replace("**", ""));
+    if s.chars().count() <= most { s } else { s.chars().take(most - 1).chain(std::iter::once('…')).collect() }
+}
+
+/// A message's id, made of what it is about: said again after a crash, it is
+/// the same message.
+fn id_of(about: &str) -> String {
+    let h = gruntas_client::e2e::hex(&sha2::Sha256::digest(about.as_bytes())[..16]);
+    crate::sync::chat::message_id(&h, 0)
+}
+
+fn short(oid: &str) -> &str {
+    oid.get(..12).unwrap_or(oid)
+}
+
+fn names(of: &[String]) -> String {
+    let most = 4;
+    let shown: Vec<String> = of.iter().take(most).map(|n| cut(n, 60)).collect();
+    if of.len() > most { format!("{} and {} more", shown.join(", "), of.len() - most) } else { shown.join(", ") }
+}
+
+/// The first line of what is said of `held`'s PR.
+fn head(stands: Stands, held: &HeldSession) -> String {
+    format!("{} · {} · {}", stands.words(), cut(&held.title, MAX_TITLE), cut(&held.project, MAX_SHORT))
+}
+
+/// Why GitHub could not be asked, and what fixes it.
+fn unread(e: &Unread, host: &str) -> (String, Fix) {
+    match e {
+        Unread::NoSignIn => ("GitHub isn't signed in on its machine. Sign in there, then press Ship:".into(), Fix::Command(format!("gh auth login --hostname {host}"))),
+        Unread::NotFound => ("GitHub doesn't show that PR to this machine's sign-in".into(), Fix::Again),
+        Unread::Later(why) => (format!("GitHub couldn't be asked: {}", cut(why, 160)), Fix::Again),
+    }
+}
+
+impl Shipper {
+    pub fn new(dir: PathBuf, held: Arc<dyn HeldSessions>, gh: Gh, checks: ShipChecks, clone_of: CloneOf, run: Run) -> Shipper {
+        Shipper { dir, held, gh, checks, clone_of, run, pace: Pace::default(), running: Mutex::default() }
+    }
+
+    /// One look at `now`: each thing asked answered, then each ship taken as
+    /// far as it goes. What fails to be kept or said is tried again by the
+    /// next.
+    pub fn tick(&self, now: Timestamp) -> std::io::Result<()> {
+        let state = read(&self.dir)?;
+        for w in state.wants {
+            match w.kind {
+                WantKind::Ship => self.wants_to_ship(&w, now)?,
+                WantKind::Where => self.wants_to_know(&w, now)?,
+            }
+            with(&self.dir, now, |s| s.wants.retain(|x| x.id != w.id))?;
+        }
+        for ship in read(&self.dir)?.ships {
+            let next = match ship.stage {
+                Stage::Asked => self.asked(&ship, now)?,
+                _ if ship.next.as_deref().and_then(t).is_some_and(|n| now < n) && !self.checked_now(&ship.id) => Next::On,
+                Stage::Approved => self.approved(&ship, now)?,
+                Stage::Merging => self.merging(&ship, now)?,
+            };
+            if matches!(next, Next::Over) {
+                with(&self.dir, now, |s| s.ships.retain(|x| x.id != ship.id))?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- what was asked ----
+
+    fn wants_to_ship(&self, w: &Want, now: Timestamp) -> std::io::Result<()> {
+        // Only those it names, when it names any.
+        let named = |n: Option<u64>, title: &str, project: &str| w.which().is(n, title, project);
+        let number = |url: &str| PrRef::parse(url).map(|p| p.number);
+        if let Some(session) = &w.session {
+            // A reply that names another PR than the one it is on is about
+            // that one.
+            let its = read(&self.dir)?.pr(session).and_then(|p| number(&p.url));
+            let held = self.held.get(session);
+            if !w.which().names() || held.is_none_or(|h| named(its, &h.title, &h.project)) {
+                return self.ship(w, session, now);
+            }
+        }
+        let (mut here, mut there) = self.in_question(w, now)?;
+        if here.iter().any(|(h, p)| named(number(&p.url), &h.title, &h.project)) || there.iter().any(|e| named(number(&e.url), &e.title, &e.project)) {
+            here.retain(|(h, p)| named(number(&p.url), &h.title, &h.project));
+            there.retain(|e| named(number(&e.url), &e.title, &e.project));
+        } else if w.which().names() && here.len() + there.len() == 1 {
+            // It named another than the one there is: asked, never guessed.
+            return self.which(w, &here, &there, "That isn't the PR that is ready. Ship this one?", now);
+        }
+        match (here.as_slice(), there.as_slice()) {
+            ([], []) => self.say(&w.id, "No PR is ready to ship", None, &[], None, now),
+            ([(h, _)], []) => self.ship(w, &h.session, now),
+            _ => self.which(w, &here, &there, if here.is_empty() { "Its session runs on another machine. Press Ship on its own message:" } else { "Which one?" }, now),
+        }
+    }
+
+    /// The PRs open now that "it" could be: of sessions held here, and of
+    /// those the person's other machines hold. One GitHub says is merged or
+    /// closed is not; one it can't say of is.
+    #[allow(clippy::type_complexity)]
+    fn in_question(&self, w: &Want, now: Timestamp) -> std::io::Result<(Vec<(HeldSession, Pr)>, Vec<super::Elsewhere>)> {
+        adopt(&self.dir, now)?;
+        let state = read(&self.dir)?;
+        let mut here = Vec::new();
+        let open = self.held.list().into_iter().rev().filter_map(|h| state.open(&h.session).cloned().map(|p| (h, p)));
+        for (h, p) in open.take(MOST_ASKED) {
+            let Some(pr) = PrRef::parse(&p.url) else { continue };
+            match self.gh.view(&pr) {
+                Ok(v) if v.state != "OPEN" => self.over(&h.session, &p.url, v.state == "MERGED", now)?,
+                _ => here.push((h, p)),
+            }
+        }
+        let open = |e: &&super::Elsewhere| PrRef::parse(&e.url).is_some_and(|pr| self.gh.view(&pr).map_or(true, |v| v.state == "OPEN"));
+        Ok((here, w.elsewhere.iter().filter(open).cloned().collect()))
+    }
+
+    /// `session`'s PR `url` found merged, or closed: no longer to ship.
+    fn over(&self, session: &str, url: &str, merged: bool, now: Timestamp) -> std::io::Result<()> {
+        with(&self.dir, now, |s| {
+            for p in s.prs.iter_mut().filter(|p| p.session == session && p.url == url) {
+                if merged {
+                    p.merged.get_or_insert_with(|| now.to_string());
+                } else {
+                    p.closed = true;
+                }
+            }
+        })
+    }
+
+    /// The question `text` over the PRs it could be: those here as buttons.
+    fn which(&self, w: &Want, here: &[(HeldSession, Pr)], there: &[super::Elsewhere], text: &str, now: Timestamp) -> std::io::Result<()> {
+        let label = |title: &str, project: &str, url: &str| format!("#{} {} · {}", PrRef::parse(url).map_or(0, |p| p.number), cut(title, MAX_TITLE), cut(project, 40));
+        let shown = &here[..here.len().min(MAX_BUTTONS)];
+        let buttons: Vec<(Press, String)> = shown.iter().enumerate().map(|(i, (h, p))| (Press::Pick(i as u8), label(&h.title, &h.project, &p.url))).collect();
+        let picks: Vec<String> = shown.iter().map(|(h, _)| h.session.clone()).collect();
+        let mut lines = vec![text.to_string()];
+        if here.len() > shown.len() {
+            lines.push(format!("And {} more: reply with its number", here.len() - shown.len()));
+        }
+        let away: Vec<String> = there.iter().take(MAX_BUTTONS).map(|e| format!("{} (on another machine: press Ship on its own message)", label(&e.title, &e.project, &e.url))).collect();
+        lines.extend(away);
+        self.say_with(&w.id, &lines.join("\n"), None, &buttons, picks, None, now)
+    }
+
+    fn wants_to_know(&self, w: &Want, now: Timestamp) -> std::io::Result<()> {
+        let (here, there) = match &w.session {
+            Some(session) => {
+                let pr = read(&self.dir)?.open(session).cloned();
+                (self.held.get(session).zip(pr).into_iter().collect(), Vec::new())
+            }
+            None => self.in_question(w, now)?,
+        };
+        match (here.as_slice(), there.as_slice()) {
+            ([(h, p)], []) => {
+                let (stands, text) = self.standing(h, p, now)?;
+                let buttons = if stands == Stands::Ready { vec![(Press::Ship, "Ship".to_string())] } else { Vec::new() };
+                self.say(&w.id, &text, Some(&h.session), &buttons, None, now)
+            }
+            ([], []) => self.say(&w.id, &self.lately(w.session.as_deref(), now)?, w.session.as_deref(), &[], None, now),
+            _ => self.which(w, &here, &there, "These are open, and none is merged. Ship one?", now),
+        }
+    }
+
+    /// What was merged lately, when nothing is left to ship.
+    fn lately(&self, session: Option<&str>, now: Timestamp) -> std::io::Result<String> {
+        let state = read(&self.dir)?;
+        let last = state.prs.iter().rev().filter(|p| session.is_none_or(|s| p.session == s)).find(|p| p.merged.as_ref().is_some_and(|m| since(Some(m), now) < LATELY));
+        Ok(match last {
+            Some(p) => match self.held.get(&p.session) {
+                Some(h) => format!("{}\nIt is merged. gruntas does not release or deploy it\n{}", head(Stands::Merged, &h), p.url),
+                None => format!("It is merged. gruntas does not release or deploy it\n{}", p.url),
+            },
+            None => "No PR is open".into(),
+        })
+    }
+
+    /// Where `h`'s open PR stands, in words.
+    fn standing(&self, h: &HeldSession, p: &Pr, now: Timestamp) -> std::io::Result<(Stands, String)> {
+        let state = read(&self.dir)?;
+        let stands = state.stands(&h.session).unwrap_or(Stands::Ready);
+        let Some(pr) = PrRef::parse(&p.url) else { return Ok((stands, head(stands, h))) };
+        let checks = self.gh.view(&pr).and_then(|v| if v.state == "OPEN" { Ok(Some((self.gh.rules(&pr, &v.base_ref_name)?, self.gh.checks(&pr, &v.head_ref_oid)?))) } else { self.over(&h.session, &p.url, v.state == "MERGED", now).map(|()| None).map_err(|e| Unread::Later(e.to_string())) });
+        let said = match checks {
+            Ok(None) => return Ok(match read(&self.dir)?.stands(&h.session) {
+                Some(Stands::Merged) => (Stands::Merged, format!("{}\n{}", head(Stands::Merged, h), p.url)),
+                _ => (Stands::Shipping, format!("PR #{} is closed on GitHub, and not merged\n{}", pr.number, p.url)),
+            }),
+            Ok(Some((rules, checks))) => match judge(&rules.required, &checks) {
+                Standing::Passing => "its checks pass".to_string(),
+                Standing::Running(n) => format!("these checks still run: {}", names(&n)),
+                Standing::Failed(f) => format!("these checks failed: {}", names(&f.into_iter().map(|f| f.name).collect::<Vec<_>>())),
+                Standing::Missing(n) if self.command(h).is_some() => format!("{} runs here once you approve", names(&n)),
+                Standing::Missing(n) => format!("it still needs {}", names(&n)),
+            },
+            Err(_) => "GitHub couldn't be asked about its checks just now".into(),
+        };
+        let what = if stands == Stands::Shipping { "is on its way" } else { "is open, and not merged" };
+        Ok((stands, format!("{}\nPR #{} {what}: {said}\n{}", head(stands, h), pr.number, p.url)))
+    }
+
+    // ---- asking to approve ----
+
+    /// `session`'s PR asked to be shipped, in `w`.
+    fn ship(&self, w: &Want, session: &str, now: Timestamp) -> std::io::Result<()> {
+        adopt(&self.dir, now)?;
+        let state = read(&self.dir)?;
+        let Some(held) = self.held.get(session) else { return self.say(&w.id, "That session is no longer kept here, so its PR is shipped on GitHub", None, &[], None, now) };
+        let Some(p) = state.pr(session).cloned() else { return self.say(&w.id, "It has no PR yet. gruntas opens one when its turn ends with changes", Some(session), &[], None, now) };
+        let under_way = state.ships.iter().find(|s| s.session == session);
+        if under_way.is_some_and(|s| s.stage != Stage::Asked) {
+            return self.say(&w.id, &format!("{}\nYou approved it already. You'll hear here once it is merged, or why not", head(Stands::Shipping, &held)), Some(session), &[], None, now);
+        }
+        let Some(pr) = PrRef::parse(&p.url) else { return Ok(()) };
+        let refuse = |why: &str, fix: Fix| self.refuse(&w.id, &held, why, fix, now);
+        let (view, rules) = match self.gh.view(&pr).and_then(|v| self.gh.rules(&pr, &v.base_ref_name).map(|r| (v, r))) {
+            Ok(read) => read,
+            Err(e) => {
+                let (why, fix) = unread(&e, &pr.host);
+                return refuse(&why, fix);
+            }
+        };
+        if view.state == "MERGED" {
+            return self.merged(&w.id, &held, &p.url, &pr, &view, now);
+        }
+        if let Some(why) = never(&held, &view, &rules) {
+            return refuse(&why, Fix::Again);
+        }
+        if let Some(s) = under_way {
+            if s.head == view.head_ref_oid && since(Some(&s.asked), now) < TWICE {
+                return Ok(());
+            }
+            self.close(s, Resolution::Withdrawn, now)?;
+            self.edit(s, "Asked again below", now)?;
+        }
+        self.ask(&held, &p, &pr, &view, &rules, (w.message, None), now)
+    }
+
+    /// The person asked to approve `view`'s head: a decision of this
+    /// daemon's, and one message with its Face ID button. In place of the
+    /// session's ship before it, in one write, so a crash leaves neither two
+    /// nor an approval of a commit that is no longer the head. `asked`: the
+    /// chat message it was asked for in, and why it is asked afresh.
+    #[allow(clippy::too_many_arguments)]
+    fn ask(&self, held: &HeldSession, p: &Pr, pr: &PrRef, view: &View, rules: &Rules, (message, moved): (i64, Option<&str>), now: Timestamp) -> std::io::Result<()> {
+        let mut facts: Vec<String> = moved.map(String::from).into_iter().collect();
+        facts.push(format!("{} file{} change, +{} −{}", view.changed_files, if view.changed_files == 1 { "" } else { "s" }, view.additions, view.deletions));
+        facts.push(format!("Head commit {}", short(&view.head_ref_oid)));
+        facts.push(match (rules.required.as_slice(), self.command(held)) {
+            ([], _) => format!("{} requires no check, so every check it has must pass", cut(&view.base_ref_name, 60)),
+            (need, Some(_)) => format!("Checks: {} must pass, run here if missing", names(need)),
+            (need, None) => format!("Checks: {} must pass", names(need)),
+        });
+        let room = MAX_CONTEXT.saturating_sub(facts.iter().map(|f| f.chars().count() + LINE.chars().count()).sum::<usize>());
+        facts.extend(added(p.first.as_deref(), view, &p.url, room));
+        let ship = Ship {
+            id: gruntas_store::new_id(),
+            session: held.session.clone(),
+            url: p.url.clone(),
+            base: view.base_ref_name.clone(),
+            head: view.head_ref_oid.clone(),
+            // As the store keeps them: an approval is of these very words.
+            question: cut(&question(pr, view), MAX_QUESTION),
+            context: cut(&facts.join(LINE), MAX_CONTEXT),
+            stage: Stage::Asked,
+            asked: now.to_string(),
+            message,
+            approved: None,
+            next: None,
+            told_waiting: false,
+            held_up: None,
+            checked: None,
+        };
+        // Kept before it is asked: an answer always finds what it approves.
+        with(&self.dir, now, |s| {
+            s.ships.retain(|x| x.session != ship.session);
+            s.ships.push(ship.clone());
+        })?;
+        self.open(&ship, now)
+    }
+
+    /// `ship`'s decision opened, and said. Again after a reboot took the
+    /// lists, under the same ids.
+    fn open(&self, ship: &Ship, now: Timestamp) -> std::io::Result<()> {
+        let list = format!("{LIST_PREFIX}{}", ship.session);
+        // The button's nonce first, under the event the change log would ring
+        // the decision by: it is said here, and rung by nobody else.
+        let item = Item::Decision { decision: ship.id.clone(), project: NOT_A_REPO.into(), list: list.clone() };
+        let nonce = rings::nonce_for(&self.dir, Class::Decision, item, &format!("decision:{}", ship.id), now)?;
+        let opened = Store::update(&self.dir, now, |s| {
+            if s.list(NOT_A_REPO, &list).is_none_or(|l| l.state.is_finished()) {
+                s.put(NOT_A_REPO, &list, Claim { title: "Ship".into(), reference: None, tasks: Vec::new(), holder: ship.session.clone(), started_by: None }, now)?;
+            }
+            let new = NewDecision { key: format!("{KIND}:{}", ship.id), kind: Some(KIND.into()), question: ship.question.clone(), context: Some(ship.context.clone()), options: vec![YES.into(), NO.into()], reversible: false, ..NewDecision::default() };
+            s.ask(NOT_A_REPO, &list, new, &ship.session, now, || ship.id.clone()).cloned()
+        })?;
+        let d = match opened {
+            Ok(d) => d,
+            // Never tried for ever: said, and asked again by the person.
+            Err(r) => {
+                with(&self.dir, now, |s| s.ships.retain(|x| x.id != ship.id))?;
+                return self.say(&ship.id, &format!("It couldn't be asked about: {}", cut(&r.to_string(), 200)), Some(&ship.session), &[(Press::Ship, "Ship".into())], None, now);
+            }
+        };
+        let card = super::card(&d);
+        let button = Button::FaceId { text: "Approve with Face ID".into(), nonce };
+        follow::say(&self.dir, ChatSend::Message { id: id_of(&format!("ask:{}", ship.id)), label: None, text: card.text, buttons: vec![button], item: Some(ChatItem::Decision { decision: ship.id.clone() }), ring: None }, now)
+    }
+
+    /// `ship`'s message edited to `text`, with no button.
+    fn edit(&self, ship: &Ship, text: &str, now: Timestamp) -> std::io::Result<()> {
+        follow::say(&self.dir, ChatSend::Edit { of: id_of(&format!("ask:{}", ship.id)), label: None, text: format!("{}\n{text}", ship.question), buttons: Vec::new() }, now)
+    }
+
+    /// `ship`'s decision closed, and its list with it.
+    fn close(&self, ship: &Ship, how: Resolution, now: Timestamp) -> std::io::Result<()> {
+        let list = format!("{LIST_PREFIX}{}", ship.session);
+        let closed = Store::update(&self.dir, now, |s| {
+            if s.decision(&ship.id).is_some_and(|d| matches!(d.state, DecisionState::Open | DecisionState::Answered)) {
+                s.resolve(&ship.id, how, None, now)?;
+            }
+            let rest = s.decisions().iter().any(|d| d.project == NOT_A_REPO && d.list == list && matches!(d.state, DecisionState::Open | DecisionState::Answered));
+            if !rest && s.list(NOT_A_REPO, &list).is_some_and(|l| !l.state.is_finished()) {
+                s.set_state(NOT_A_REPO, &list, lists::ListState::Completed, now)?;
+            }
+            Ok(())
+        })?;
+        closed.map_err(|r| std::io::Error::other(r.to_string()))
+    }
+
+    // ---- the ship ----
+
+    fn asked(&self, ship: &Ship, now: Timestamp) -> std::io::Result<Next> {
+        let store = Store::read(&self.dir, now)?;
+        let Some(d) = store.decision(&ship.id) else {
+            // A reboot took the lists with it.
+            return self.open(ship, now).map(|()| Next::On);
+        };
+        if d.state == DecisionState::Open && since(Some(&ship.asked), now) < OPEN_FOR {
+            return Ok(Next::On);
+        }
+        if approves(ship, d) {
+            let ship = Ship { stage: Stage::Approved, approved: Some(now.to_string()), ..ship.clone() };
+            with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| *x = ship.clone()))?;
+            self.close(&ship, Resolution::Applied, now)?;
+            self.edit(&ship, "Approved. Shipping", now)?;
+            return self.approved(&ship, now);
+        }
+        let (how, text) = if d.state == DecisionState::Answered { (Resolution::Applied, "Not shipped") } else { (Resolution::Withdrawn, "No longer open") };
+        self.close(ship, how, now)?;
+        self.edit(ship, text, now)?;
+        Ok(Next::Over)
+    }
+
+    /// `ship` as GitHub has its PR now, when it is still the one approved;
+    /// else what came of it.
+    #[allow(clippy::type_complexity)]
+    fn look(&self, ship: &Ship, now: Timestamp) -> std::io::Result<Result<(HeldSession, PrRef, View, Rules), Next>> {
+        let Some(held) = self.held.get(&ship.session) else {
+            self.say(&ship.id, "Not shipped: its session is no longer kept here. Its PR is still open on GitHub", None, &[], None, now)?;
+            return Ok(Err(Next::Over));
+        };
+        let Some(pr) = PrRef::parse(&ship.url) else { return Ok(Err(Next::Over)) };
+        let (view, rules) = match self.gh.view(&pr).and_then(|v| self.gh.rules(&pr, &v.base_ref_name).map(|r| (v, r))) {
+            Ok(read) => read,
+            Err(e) => {
+                let (why, fix) = unread(&e, &pr.host);
+                return self.hold_up(ship, &held, &why, fix, now).map(Err);
+            }
+        };
+        if view.state == "MERGED" {
+            return self.merged(&ship.id, &held, &ship.url, &pr, &view, now).map(|()| Err(Next::Over));
+        }
+        if let Some(why) = never(&held, &view, &rules) {
+            return self.refuse(&ship.id, &held, &why, Fix::Again, now).map(|()| Err(Next::Over));
+        }
+        if view.head_ref_oid != ship.head || view.base_ref_name != ship.base {
+            let what = if view.head_ref_oid == ship.head { format!("Its target changed from {} after you approved, so this is asked again", cut(&ship.base, 60)) } else { format!("The branch moved from {} after you approved, so this is asked again", short(&ship.head)) };
+            let p = read(&self.dir)?.pr(&ship.session).filter(|p| p.url == ship.url).cloned();
+            if let Some(p) = p {
+                self.ask(&held, &p, &pr, &view, &rules, (ship.message, Some(&what)), now)?;
+            }
+            return Ok(Err(Next::Over));
+        }
+        Ok(Ok((held, pr, view, rules)))
+    }
+
+    fn approved(&self, ship: &Ship, now: Timestamp) -> std::io::Result<Next> {
+        let (held, pr, view, rules) = match self.look(ship, now)? {
+            Ok(read) => read,
+            Err(next) => return Ok(next),
+        };
+        let checks = match self.gh.checks(&pr, &ship.head) {
+            Ok(c) => c,
+            Err(e) => {
+                let (why, fix) = unread(&e, &pr.host);
+                return self.hold_up(ship, &held, &why, fix, now);
+            }
+        };
+        match judge(&rules.required, &checks) {
+            Standing::Passing => self.mergeable(ship, &held, &pr, &view, now),
+            Standing::Running(n) => self.wait(ship, &held, &n, now),
+            Standing::Failed(f) => {
+                let which: Vec<String> = f.iter().map(|f| f.name.clone()).collect();
+                let fix = Fix::Session(failure(&pr, ship, &which, &links(&f)));
+                self.refuse(&ship.id, &held, &format!("{} failed", names(&which)), fix, now).map(|()| Next::Over)
+            }
+            Standing::Missing(n) => self.missing(ship, &held, &pr, &n, now),
+        }
+    }
+
+    /// The `missing` required checks: the person's check command run on the
+    /// approved commit, once, when they set one.
+    fn missing(&self, ship: &Ship, held: &HeldSession, pr: &PrRef, missing: &[String], now: Timestamp) -> std::io::Result<Next> {
+        let which = names(missing);
+        let Some((clone, command)) = self.command(held) else {
+            // Its checks may not have been reported yet: a while first.
+            if since(ship.approved.as_ref(), now) < self.pace.settle {
+                return self.wait(ship, held, missing, now);
+            }
+            let why = format!("{which} hasn't run. Set the command that runs it, at a terminal in its clone, then press Ship:");
+            return self.refuse(&ship.id, held, &why, Fix::Command("gruntas trust --ship-check '<command>'".into()), now).map(|()| Next::Over);
+        };
+        let checked = match &ship.checked {
+            Some(c) => c.clone(),
+            None => match self.check(ship, pr, clone, command) {
+                None => return self.wait(ship, held, missing, now),
+                Some(r) => {
+                    let c = Checked { at: now.to_string(), failed: r.err() };
+                    with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| x.checked = Some(c.clone())))?;
+                    self.running().remove(&ship.id);
+                    // What it posted is read at once.
+                    if c.failed.is_none() {
+                        return self.again(ship, SignedDuration::ZERO, now);
+                    }
+                    c
+                }
+            },
+        };
+        match &checked.failed {
+            Some(output) => {
+                let fix = Fix::Session(failure(pr, ship, missing, output));
+                self.refuse(&ship.id, held, &format!("{which} didn't pass when it ran here"), fix, now).map(|()| Next::Over)
+            }
+            // It passed, and GitHub does not show its status yet.
+            None if since(Some(&checked.at), now) < self.pace.settle => self.again(ship, self.pace.look, now),
+            None => self.refuse(&ship.id, held, &format!("the check command passed here, and {which} still isn't on GitHub. It has to post that status itself"), Fix::Again, now).map(|()| Next::Over),
+        }
+    }
+
+    /// The person's check command for `held`'s project here, with its clone.
+    fn command(&self, held: &HeldSession) -> Option<(PathBuf, String)> {
+        let clone = (self.clone_of)(&held.project)?;
+        self.checks.command(&clone).map(|c| (clone, c))
+    }
+
+    fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, mpsc::Receiver<Result<(), String>>>> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `ship`'s check runs here: looked at on every tick, so its end
+    /// is seen at once.
+    fn checked_now(&self, ship: &str) -> bool {
+        self.running().contains_key(ship)
+    }
+
+    /// `ship`'s check, started when it is not running: how it ended, once it
+    /// has. A daemon that starts again finds none running, and starts it.
+    fn check(&self, ship: &Ship, pr: &PrRef, clone: PathBuf, command: String) -> Option<Result<(), String>> {
+        let mut running = self.running();
+        if let Some(r) = running.get(&ship.id) {
+            return match r.try_recv() {
+                Ok(done) => Some(done),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("the check ended without a word".into())),
+            };
+        }
+        let job = Job { ship: ship.id.clone(), clone, repo: pr.repo(), oid: ship.head.clone(), base: ship.base.clone(), command };
+        let (done, ended) = mpsc::channel();
+        let run = self.run.clone();
+        let begun = std::thread::Builder::new().name("ship-check".into()).spawn(move || {
+            let _ = done.send(run(&job));
+        });
+        match begun {
+            Ok(_) => {
+                running.insert(ship.id.clone(), ended);
+                None
+            }
+            // No thread to be had now: the next look tries again.
+            Err(_) => None,
+        }
+    }
+
+    /// Its checks pass: merged, when GitHub says it can be.
+    fn mergeable(&self, ship: &Ship, held: &HeldSession, pr: &PrRef, view: &View, now: Timestamp) -> std::io::Result<Next> {
+        let onto = cut(&ship.base, 60);
+        match view.merge_state_status.as_str() {
+            "CLEAN" | "UNSTABLE" | "HAS_HOOKS" => {
+                // Written before GitHub is asked: from here on a daemon that
+                // starts again looks at the PR first.
+                with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.stage, x.held_up) = (Stage::Merging, None)))?;
+                self.merging(ship, now)
+            }
+            "DIRTY" => self.refuse(&ship.id, held, &format!("it conflicts with {onto}"), Fix::Session(format!("Pull request #{} conflicts with {onto}, so gruntas can't merge it. Merge {onto} into your branch, resolve the conflicts and commit.", pr.number)), now).map(|()| Next::Over),
+            "BEHIND" => self.refuse(&ship.id, held, &format!("{onto} moved on, and it only takes a branch that is up to date"), Fix::Session(format!("Pull request #{} is behind {onto}, which takes only an up-to-date branch. Merge {onto} into your branch and commit.", pr.number)), now).map(|()| Next::Over),
+            "BLOCKED" => match view.review_decision.as_deref() {
+                Some("REVIEW_REQUIRED") => self.refuse(&ship.id, held, &format!("{onto} needs a review of it on GitHub first"), Fix::Again, now).map(|()| Next::Over),
+                Some("CHANGES_REQUESTED") => self.refuse(&ship.id, held, "a review on GitHub asks for changes", Fix::Again, now).map(|()| Next::Over),
+                // GitHub may not have counted a check that just passed.
+                _ => self.hold_up(ship, held, &format!("a rule of {onto} on GitHub blocks it"), Fix::Again, now),
+            },
+            _ => self.hold_up(ship, held, "GitHub couldn't work out whether it merges", Fix::Again, now),
+        }
+    }
+
+    /// GitHub asked to merge the approved commit, once it is known not to
+    /// have: after a restart in the middle, the merge may have happened.
+    fn merging(&self, ship: &Ship, now: Timestamp) -> std::io::Result<Next> {
+        let (held, pr, _, rules) = match self.look(ship, now)? {
+            Ok(read) => read,
+            Err(next) => return Ok(next),
+        };
+        let Some(method) = rules.method else {
+            return self.refuse(&ship.id, &held, &format!("GitHub allows no way to merge into {}", cut(&ship.base, 60)), Fix::Again, now).map(|()| Next::Over);
+        };
+        let said = self.gh.merge(&pr, &ship.head, method);
+        // Whatever gh said, what GitHub has now is what happened.
+        match (self.gh.view(&pr), said) {
+            (Ok(v), said) if v.state == "MERGED" => {
+                eprintln!("gruntas: {} was merged at {}, as the person approved in decision {}{}", ship.url, ship.head, ship.id, if said.is_ok() { "" } else { " (GitHub's answer was lost)" });
+                self.merged(&ship.id, &held, &ship.url, &pr, &v, now).map(|()| Next::Over)
+            }
+            (Ok(v), Err(_)) if v.head_ref_oid != ship.head => self.again(ship, SignedDuration::ZERO, now),
+            (Ok(_), Err(Unread::Later(why))) => self.refuse(&ship.id, &held, &format!("GitHub didn't merge it: {}", cut(&why, 160)), Fix::Again, now).map(|()| Next::Over),
+            (_, Err(e)) => {
+                let (why, fix) = unread(&e, &pr.host);
+                self.hold_up(ship, &held, &why, fix, now)
+            }
+            // It took the merge, and does not show it yet.
+            _ => self.hold_up(ship, &held, "GitHub took the merge and doesn't show it. Look at the PR", Fix::Again, now),
+        }
+    }
+
+    // ---- what is said ----
+
+    /// `ship` looked at again after `after`.
+    fn again(&self, ship: &Ship, after: SignedDuration, now: Timestamp) -> std::io::Result<Next> {
+        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| x.next = Some((now + after).to_string())))?;
+        Ok(Next::On)
+    }
+
+    /// `ship` held up by `why`, which may pass by itself: looked at again
+    /// for `Pace::settle`, then said.
+    fn hold_up(&self, ship: &Ship, held: &HeldSession, why: &str, fix: Fix, now: Timestamp) -> std::io::Result<Next> {
+        let from = ship.held_up.clone().unwrap_or_else(|| now.to_string());
+        if since(Some(&from), now) >= self.pace.settle {
+            return self.refuse(&ship.id, held, why, fix, now).map(|()| Next::Over);
+        }
+        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| x.held_up = Some(from.clone())))?;
+        self.again(ship, self.pace.look, now)
+    }
+
+    /// `ship` waits for the checks `on`: said once, past `Pace::quiet`.
+    fn wait(&self, ship: &Ship, held: &HeldSession, on: &[String], now: Timestamp) -> std::io::Result<Next> {
+        let waited = since(ship.approved.as_ref(), now);
+        if waited >= self.pace.most {
+            return self.refuse(&ship.id, held, &format!("{} still hasn't finished", names(on)), Fix::Again, now).map(|()| Next::Over);
+        }
+        if waited >= self.pace.quiet && !ship.told_waiting {
+            let text = format!("{}\nWaiting for {}. You'll hear here once it is merged, or why not", head(Stands::Shipping, held), names(on));
+            self.say(&format!("waiting:{}", ship.id), &text, Some(&held.session), &[], None, now)?;
+        }
+        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.told_waiting, x.held_up) = (x.told_waiting || waited >= self.pace.quiet, None)))?;
+        self.again(ship, self.pace.look, now)
+    }
+
+    /// `held`'s PR said merged, with its link.
+    fn merged(&self, about: &str, held: &HeldSession, url: &str, pr: &PrRef, view: &View, now: Timestamp) -> std::io::Result<()> {
+        self.over(&held.session, url, true, now)?;
+        let text = format!("{}\nPR #{} is in {}\n{url}", head(Stands::Merged, held), pr.number, cut(&view.base_ref_name, 60));
+        self.say(about, &text, Some(&held.session), &[], None, now)
+    }
+
+    /// `held`'s PR said not shipped: why, and the one fix.
+    fn refuse(&self, about: &str, held: &HeldSession, why: &str, fix: Fix, now: Timestamp) -> std::io::Result<()> {
+        let text = format!("{}\nNot shipped: {why}", head(Stands::Ready, held));
+        let ship = [(Press::Ship, "Ship".to_string())];
+        match fix {
+            Fix::Session(words) => self.say(about, &text, Some(&held.session), &[(Press::Fix, "Send to the session".into())], Some(words), now),
+            Fix::Command(command) => self.say(about, &format!("{text}\n{command}"), Some(&held.session), &ship, None, now),
+            Fix::Again => self.say(about, &text, Some(&held.session), &ship, None, now),
+        }
+    }
+
+    fn say(&self, about: &str, text: &str, session: Option<&str>, buttons: &[(Press, String)], fix: Option<String>, now: Timestamp) -> std::io::Result<()> {
+        self.say_with(about, text, session, buttons, Vec::new(), fix, now)
+    }
+
+    /// `text` said once for `about`, kept first so a press or a reply on it
+    /// finds what it is about.
+    #[allow(clippy::too_many_arguments)]
+    fn say_with(&self, about: &str, text: &str, session: Option<&str>, buttons: &[(Press, String)], picks: Vec<String>, fix: Option<String>, now: Timestamp) -> std::io::Result<()> {
+        let id = id_of(&format!("said:{about}"));
+        let said = Said { id: id.clone(), at: now.to_string(), text: text.to_string(), session: session.map(String::from), picks, fix };
+        with(&self.dir, now, |s: &mut State| {
+            s.said.retain(|m| m.id != id);
+            s.said.push(said);
+        })?;
+        let buttons = buttons.iter().map(|(p, text)| Button::Press { text: cut(text, MAX_SHORT), reference: p.reference() }).collect();
+        follow::say(&self.dir, ChatSend::Message { id: id.clone(), label: None, text: text.to_string(), buttons, item: Some(ChatItem::Decision { decision: id }), ring: None }, now)
+    }
+}
+
+/// Whether `d`, as it stands, approves `ship`: the decision this daemon
+/// minted, asking what it asked, answered by a person with its first option.
+fn approves(ship: &Ship, d: &Decision) -> bool {
+    let same = is_ship(d) && !d.reversible && d.id == ship.id && d.question == ship.question && d.context.as_deref() == Some(ship.context.as_str());
+    let yes = d.options.first().filter(|o| o.label == YES).map(|o| Choice::Option(o.id.clone()));
+    let person = |a: &lists::Answer| a.by.kind == OriginKind::Person && a.by.role.is_none() && Some(&a.choice) == yes.as_ref();
+    same && d.state == DecisionState::Answered && d.answer.as_ref().is_some_and(person)
+}
+
+/// Why gruntas ships `view` whatever is approved: not at all.
+fn never(held: &HeldSession, view: &View, rules: &Rules) -> Option<String> {
+    if view.is_cross_repository || view.head_ref_name != held.branch {
+        return Some("its PR isn't the one gruntas opened for this session".into());
+    }
+    if view.state != "OPEN" {
+        return Some("its PR is closed on GitHub".into());
+    }
+    if view.is_draft {
+        return Some("it is a draft on GitHub. Mark it ready there first".into());
+    }
+    rules.queue.then(|| format!("{} merges through a queue, which gruntas doesn't add to. Merge it on GitHub", cut(&view.base_ref_name, 60)))
+}
+
+/// What the person is asked: the PR, its title, its repository and target.
+fn question(pr: &PrRef, view: &View) -> String {
+    let base = cut(&view.base_ref_name, 80);
+    let around = format!("Ship PR #{} \"\" into {base} of {}?", pr.number, pr.name).chars().count();
+    let title = cut(&view.title, MAX_QUESTION.saturating_sub(around).clamp(20, 120));
+    cut(&format!("Ship PR #{} \"{title}\" into {base} of {}?", pr.number, pr.name), MAX_QUESTION)
+}
+
+/// The commits `view` has since `first`, the head the chat was first shown,
+/// a line each within `room` characters; every one of them when that commit
+/// is not known, or is no longer in it. Those that do not fit are counted,
+/// with where to read them.
+fn added(first: Option<&str>, view: &View, url: &str, room: usize) -> Vec<String> {
+    if first == Some(view.head_ref_oid.as_str()) {
+        return Vec::new();
+    }
+    let at = first.and_then(|f| view.commits.iter().position(|c| c.oid == f));
+    let (title, new) = match (at, first) {
+        (Some(i), _) => ("Added since it was first shown:", &view.commits[i + 1..]),
+        (None, Some(_)) => ("Rewritten since it was first shown. Its commits:", &view.commits[..]),
+        (None, None) => ("Its commits:", &view.commits[..]),
+    };
+    let sep = LINE.chars().count();
+    // GitHub lists the first 100 only.
+    let unlisted = new.last().is_none_or(|c| c.oid != view.head_ref_oid);
+    let rest = |n: usize| format!("{} more, all at {url}/commits", if unlisted { "And".to_string() } else { format!("And {n}") });
+    let mut out = vec![title.to_string()];
+    let mut left = room.saturating_sub(title.chars().count() + sep + rest(1000).chars().count() + sep);
+    for c in new {
+        let line = format!("{} {}", c.oid.get(..7).unwrap_or(&c.oid), cut(&c.message_headline, 50).replace('•', "·"));
+        let size = line.chars().count() + sep;
+        if size > left {
+            break;
+        }
+        left -= size;
+        out.push(line);
+    }
+    let shown = out.len() - 1;
+    if shown < new.len() || unlisted {
+        out.push(rest(new.len() - shown));
+    }
+    out
+}
+
+fn links(failed: &[Reported]) -> String {
+    failed.iter().filter_map(|f| f.link.as_ref().map(|l| format!("{}: {}", cut(&f.name, 80), cut(l, 300)))).collect::<Vec<_>>().join("\n")
+}
+
+/// What the session is sent of a failure: which check, on what, and what it
+/// said, its secrets taken out.
+fn failure(pr: &PrRef, ship: &Ship, which: &[String], said: &str) -> String {
+    let said = crate::redact::redacted(said);
+    let kept: String = said.chars().skip(said.chars().count().saturating_sub(DETAIL)).collect();
+    format!("gruntas could not merge pull request #{}: {} failed on commit {}. Fix it and commit; gruntas pushes your branch when your turn ends. What it said:\n{}", pr.number, names(which), short(&ship.head), kept.trim())
+}

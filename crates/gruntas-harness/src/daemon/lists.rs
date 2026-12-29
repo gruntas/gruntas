@@ -43,10 +43,10 @@ pub const LOCK: &str = "lists.lock";
 
 /// A list the unfinished-lists cap does not count: a session's
 /// permissions list (the Telegram spec, D12) or its rename decisions or
-/// held questions (the Direction spec, D14), kept outside any project
-/// (machine names D10).
+/// held questions (the Direction spec, D14) or the ships it asks about
+/// (OC12), kept outside any project (machine names D10).
 fn uncapped(project: &str, key: &str) -> bool {
-    key.starts_with(permission::LIST_PREFIX) || (project == gruntas_client::project::NOT_A_REPO && (key.starts_with(crate::sync::renames::LIST_PREFIX) || key.starts_with(crate::sync::questions::LIST_PREFIX) || key == crate::sync::task_trust::LIST))
+    key.starts_with(permission::LIST_PREFIX) || (project == gruntas_client::project::NOT_A_REPO && (key.starts_with(crate::sync::renames::LIST_PREFIX) || key.starts_with(crate::sync::questions::LIST_PREFIX) || key.starts_with(crate::sync::ship::LIST_PREFIX) || key == crate::sync::task_trust::LIST))
 }
 
 /// Why an agent may not name a list `key`: its prefix is gruntas's own,
@@ -54,7 +54,7 @@ fn uncapped(project: &str, key: &str) -> bool {
 /// decisions it asks.
 fn reserved(key: &str) -> Option<String> {
     let own = |prefix: &str, what: &str| key.starts_with(prefix).then(|| format!("list keys starting {prefix:?} are gruntas's own, for {what}: name another"));
-    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks")).or_else(|| own(crate::sync::questions::LIST_PREFIX, "the questions its started sessions ask"))
+    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks")).or_else(|| own(crate::sync::questions::LIST_PREFIX, "the questions its started sessions ask")).or_else(|| own(crate::sync::ship::LIST_PREFIX, "the merges it asks the person to approve"))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +228,16 @@ impl Store {
         // runs what a repository configures.
         if d.kind.as_deref() == Some(crate::sync::task_trust::KIND) && !person {
             return Err(Refusal::NotPermitted { why: "only a person trusts a repository's files for delegated tasks".into() });
+        }
+        // A ship (OC12): a person's alone, and never in words, since a yes
+        // merges.
+        if crate::sync::ship::is_ship(d) {
+            if !person {
+                return Err(Refusal::NotPermitted { why: "only a person approves a merge".into() });
+            }
+            if matches!(choice, Choice::Text(_)) {
+                return Err(Refusal::Invalid("a merge is approved or refused by one of its options, never in words".into()));
+            }
         }
         // A permission prompt (the Telegram spec, D12): a person's, and one
         // of its two options.

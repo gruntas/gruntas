@@ -9,7 +9,8 @@
 //!   name on `origin`, never forced, and never the default branch (nor
 //!   anything while the default branch is unknown);
 //! - commit for the person: changes left uncommitted are said, not pushed;
-//! - merge: no `gh pr merge`, no `--auto`;
+//! - merge: that is [`merge`]'s, for the daemon's ship (`sync::ship`) once the
+//!   person approved the commit, and nothing here calls it;
 //! - open a second PR for a branch that has one open (a reply to Done
 //!   continued the session, D14): the new commits are pushed, and that PR
 //!   is the answer. Only a PR from this repository whose head is the commit
@@ -35,6 +36,8 @@ use gruntas_client::lists::clean;
 use gruntas_client::shell::quoted;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+pub mod merge;
 
 /// The codes of a `Pr::Failed` refusal: beside D18's catalog, as the PR is
 /// not a start.
@@ -85,6 +88,11 @@ impl GhPrOpener {
     /// finds none and runs no git in the session's. None when it did not
     /// run, or there is no such directory.
     fn gh(&self, args: &[&str]) -> Option<Output> {
+        self.asking(args)?.output().ok()
+    }
+
+    /// `gh` as [`GhPrOpener::gh`] runs it, not run yet.
+    fn asking(&self, args: &[&str]) -> Option<Command> {
         let dir = gruntas_api::git::outside().ok()?;
         let mut c = Command::new(&self.gh);
         c.args(args).current_dir(&dir);
@@ -104,9 +112,8 @@ impl GhPrOpener {
         c.env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
             .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .output()
-            .ok()
+            .stdin(Stdio::null());
+        Some(c)
     }
 
     /// Whether `gh` is signed in for `host`. No `gh` at all is no sign-in.
@@ -386,6 +393,13 @@ fn local_branch(dir: &Path, branch: &str) -> Option<String> {
     .filter(|oid| oid.len() >= 40 && oid.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// The commit `held`'s branch is at in its worktree: as its turn ended, the
+/// one pushed.
+pub(crate) fn branch_commit(held: &HeldSession) -> Option<String> {
+    let dir = Path::new(&held.worktree);
+    dir.is_dir().then(|| local_branch(dir, &held.branch)).flatten()
+}
+
 /// The commits `oid` has that `origin`'s default branch has not.
 fn ahead(dir: &Path, oid: &str, default: &str) -> Option<usize> {
     git_read(
@@ -441,7 +455,7 @@ fn push(dir: &Path, url: &str, oid: &str, branch: &str) -> bool {
 }
 
 /// git and its credential helpers asking nobody.
-fn quiet(c: &mut Command) {
+pub(crate) fn quiet(c: &mut Command) {
     c.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS", "")

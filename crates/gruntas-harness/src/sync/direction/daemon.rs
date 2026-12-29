@@ -7,6 +7,8 @@ use super::{build, end_hook, held_announced, install, install_held, open_here, w
 use crate::sync::auto::Config;
 use crate::sync::outcomes::{Ask, Forward, Holder, Reporter, Tell};
 use crate::sync::questions::{Answerer, Hold};
+use crate::ship_checks::ShipChecks;
+use crate::sync::ship::flow::Shipper;
 use crate::sync::placement::{Candidate, Fleet};
 use crate::sync::start::StartPath;
 use crate::sync::start_engine::{DaemonEngine, Machine, QUIET};
@@ -206,6 +208,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     let c6 = c.clone();
     let everywhere: Arc<dyn HeldSessions> = Arc::new(Everywhere { here: here.clone(), others: Box::new(move || others_held(&c6)) });
     install_held(everywhere);
+    let shipping = here.clone();
     let policy = Arc::new(crate::start_settings::policy(&home, here.clone(), clone_here));
     let dial_home = home.clone();
     let c7 = c.clone();
@@ -221,6 +224,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), outcomes, worktree_changed),
     });
     super::install_path(path.clone());
+    let shipper = shipper(&c, &dir, &home, shipping);
     let approve = Approve { socket: c.socket.clone(), version: c.version.clone(), path: path.clone() };
     std::thread::spawn(move || {
         super::serves();
@@ -232,6 +236,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         }
         path.take_up();
         std::thread::spawn(move || path.go_on());
+        std::thread::spawn(move || ships(&shipper));
         loop {
             std::thread::sleep(QUESTIONS_EVERY);
             if let Err(e) = ticking.tick(&approve, jiff::Timestamp::now()) {
@@ -240,6 +245,37 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         }
     });
     action
+}
+
+/// What ships this machine's PRs (OC12), with the person's own `gh` and, for
+/// a check that is missing, the command they set, in the machine's build
+/// slots.
+fn shipper(c: &Arc<Config>, dir: &std::path::Path, home: &std::path::Path, held: Arc<dyn HeldSessions>) -> Shipper {
+    let (c, at) = (c.clone(), home.to_path_buf());
+    let run = move |job: &crate::sync::ship::check::Job| {
+        let o = c.announce.as_ref().ok_or("this machine does not announce itself")?;
+        // Kept awake while it runs, as a task's command is (FL10).
+        let _awake = o.awake.then(|| crate::awake::Awake::system().hold());
+        let (registry, _) = (o.instances)();
+        job.run(&at, &registry.builds)
+    };
+    Shipper::new(dir.to_path_buf(), held, crate::pr::merge::Gh::default(), ShipChecks::new(home), Box::new(clone_here), Arc::new(run))
+}
+
+/// How often what was asked and what is under way is looked at: what waits
+/// on GitHub is looked at less (`flow::Pace`).
+const SHIPS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn ships(shipper: &Shipper) {
+    let mut said = None;
+    loop {
+        let failed = shipper.tick(jiff::Timestamp::now()).err().map(|e| e.to_string());
+        if let Some(e) = failed.as_ref().filter(|_| said != failed) {
+            eprintln!("gruntas: what is to be shipped was not looked at: {e}");
+        }
+        said = failed;
+        std::thread::sleep(SHIPS_EVERY);
+    }
 }
 
 #[cfg(test)]

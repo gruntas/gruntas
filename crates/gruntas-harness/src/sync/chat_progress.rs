@@ -24,6 +24,7 @@
 
 use gruntas_client::chat::VIA;
 use gruntas_client::direction::hooks::HeldSession;
+use gruntas_client::direction::ship::Stands;
 use gruntas_client::direction::{Origin, SessionState};
 use gruntas_client::lists;
 use gruntas_client::status::Task;
@@ -40,6 +41,8 @@ pub struct Work {
     pub changed: Option<bool>,
     /// Its PR's link, as it was reported.
     pub pr: Option<String>,
+    /// How that PR stands, when this machine ships it (`ship::stands`).
+    pub stands: Option<Stands>,
 }
 
 impl Work {
@@ -50,7 +53,7 @@ impl Work {
     pub fn seen(session: &str, changed: Option<bool>, tasks: &[Task]) -> Work {
         let its = tasks.iter().find(|t| t.id == session).map(|t| &t.metadata.gruntas);
         let dirty = its.and_then(|g| g.dirty.as_ref()).filter(|d| d.value).map(|_| true);
-        Work { changed: changed.or(dirty), pr: its.and_then(|g| g.pr.as_ref()).map(|p| p.value.clone()) }
+        Work { changed: changed.or(dirty), pr: its.and_then(|g| g.pr.as_ref()).map(|p| p.value.clone()), stands: None }
     }
 }
 
@@ -264,7 +267,7 @@ fn line(s: &str, most: usize) -> String {
     if s.chars().count() <= most { s } else { s.chars().take(most - 1).chain(std::iter::once('…')).collect() }
 }
 
-fn state(s: SessionState) -> &'static str {
+fn state_words(s: SessionState) -> &'static str {
     match s {
         SessionState::Running | SessionState::Unknown => "Running",
         SessionState::Waiting => "Needs you",
@@ -305,7 +308,12 @@ pub fn said(held: &[HeldSession], work: &[Work], placed: &[String], elsewhere: u
                 (None, Some(false)) => "no files changed",
                 (None, None) => "file changes not known here",
             };
-            let head = format!("{} · {}\n{} · {} · {files}", line(&h.title, gruntas_client::direction::words::MAX_TITLE), line(&h.project, gruntas_client::chat::MAX_SHORT), state(h.state), age(h.started_ms, now));
+            // At rest, what counts is where its PR is (OC12).
+            let state = match (h.state, w.stands) {
+                (SessionState::Idle, Some(stands)) => stands.words(),
+                (state, _) => state_words(state),
+            };
+            let head = format!("{} · {}\n{state} · {} · {files}", line(&h.title, gruntas_client::direction::words::MAX_TITLE), line(&h.project, gruntas_client::chat::MAX_SHORT), age(h.started_ms, now));
             pr.map_or(head.clone(), |url| format!("{head}\n{url}"))
         })
         .collect();
@@ -420,8 +428,8 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "id": id, "status": { "state": "TASK_STATE_WORKING", "timestamp": "2026-12-27T12:00:00Z" }, "metadata": { "https://gruntas.com/a2a/status/v1": g } })).unwrap()
         };
         let tasks = [task("a", true, None), task("b", false, Some("https://github.com/acme/app/pull/3"))];
-        assert_eq!(Work::seen("a", None, &tasks), Work { changed: Some(true), pr: None });
-        assert_eq!(Work::seen("b", None, &tasks), Work { changed: None, pr: Some("https://github.com/acme/app/pull/3".into()) });
+        assert_eq!(Work::seen("a", None, &tasks), Work { changed: Some(true), ..Work::default() });
+        assert_eq!(Work::seen("b", None, &tasks), Work { pr: Some("https://github.com/acme/app/pull/3".into()), ..Work::default() });
         assert_eq!(Work::seen("b", Some(false), &tasks).changed, Some(false), "its worktree here says");
         assert_eq!(Work::seen("c", None, &tasks), Work::default());
     }
@@ -432,7 +440,7 @@ mod tests {
     fn oc03_the_answer_says_each_sessions_facts_and_no_id_or_path() {
         let h = fake::held_session();
         let idle = HeldSession { title: "Calmer **hero**".into(), state: SessionState::Idle, ..h.clone() };
-        let work = [Work { changed: Some(false), pr: None }, Work { changed: None, pr: Some("https://github.com/gruntas/gruntas/pull/42".into()) }];
+        let work = [Work { changed: Some(false), ..Work::default() }, Work { pr: Some("https://github.com/gruntas/gruntas/pull/42".into()), ..Work::default() }];
         let text = said(&[h.clone(), idle], &work, &[], 1, now());
         assert_eq!(
             text,
@@ -440,7 +448,14 @@ mod tests {
         );
         assert!(!text.contains(&h.session) && !text.contains(&h.worktree) && !text.contains(&h.machine));
         assert!(said(std::slice::from_ref(&h), &[Work::default()], &[], 0, now()).ends_with("file changes not known here"), "never guessed");
-        assert!(!said(&[h], &[Work { changed: None, pr: Some("javascript:x/pull/1".into()) }], &[], 0, now()).contains("javascript"));
+        // OC12: at rest with a PR gruntas ships, where that is; at work, that.
+        for (stands, words) in [(Stands::Ready, "PR ready"), (Stands::Shipping, "Shipping"), (Stands::Merged, "Merged")] {
+            let w = [Work { stands: Some(stands), ..work[1].clone() }];
+            let idle = HeldSession { state: SessionState::Idle, ..h.clone() };
+            assert!(said(&[idle], &w, &[], 0, now()).contains(&format!("\n{words} · 12 min")));
+            assert!(said(std::slice::from_ref(&h), &w, &[], 0, now()).contains("\nRunning · 12 min"));
+        }
+        assert!(!said(&[h], &[Work { pr: Some("javascript:x/pull/1".into()), ..Work::default() }], &[], 0, now()).contains("javascript"));
         assert_eq!(said(&[], &[], &[], 0, now()), "Nothing you asked for here is in progress");
     }
 }

@@ -31,7 +31,7 @@ const PLACE: &str = "lasting-place";
 
 /// The files kept past a reboot. One set aside beside its file
 /// (`<file>.<why>`) is kept with it.
-pub const FILES: [&str; 13] = [
+pub const FILES: [&str; 14] = [
     // The sessions started from a sentence, and the settings each is held to.
     crate::sync::held_store::FILE,
     crate::sync::start_engine::PINS,
@@ -49,6 +49,8 @@ pub const FILES: [&str; 13] = [
     crate::sync::chat::TAKEN,
     crate::sync::chat_asks::FILE,
     crate::sync::follow::FILE,
+    // The PRs to ship, and the ships under way.
+    crate::sync::ship::FILE,
     crate::assistant::chat::HISTORY,
     crate::assistant::chat::COUNTER,
     // What the assistant did.

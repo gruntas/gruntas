@@ -247,6 +247,9 @@ pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[St
     if d.kind.as_deref() == Some(super::task_trust::KIND) && (origin.kind != OriginKind::Person || origin.role.is_some()) {
         return Err(refuse("only a person trusts a repository's files for delegated tasks".into()));
     }
+    if super::ship::is_ship(d) && (origin.kind != OriginKind::Person || origin.role.is_some()) {
+        return Err(refuse("only a person approves a merge".into()));
+    }
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.
         let Some(from) = origin.session_id.as_deref() else {

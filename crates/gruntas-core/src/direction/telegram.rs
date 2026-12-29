@@ -11,8 +11,8 @@
 //! - A message: `Sent to "<title>"` with `[Not that one]`. A session named
 //!   by words alone is a `session` question with one choice, its title: one
 //!   tap confirms it (D5, rule 2).
-//! - Done: `✓ Done · <title> · <project>`, the PR's link under it, with
-//!   `[Open PR #N] [Follow up]`. Failed and crashed: the same line, why
+//! - Done: `✓ PR ready · <title> · <project>`, the PR's link under it, with
+//!   `[Ship] [Follow up]`; `✓ Done` with no PR. Failed and crashed: the same line, why
 //!   under it, and no `[Follow up]`. A reply to a failed one continues it;
 //!   nothing reads a crashed one's messages, and its fix is attach.
 //! - Cut short and taken up again: `↻ Restarted · <title> · <project>`, why
@@ -61,6 +61,9 @@ pub enum Tap {
     TryAgain,
     /// `[Open PR #N]`: the PR's link.
     OpenPr,
+    /// `[Ship]`: ask to ship the PR (`super::ship`). It merges nothing: the
+    /// approval is Face ID's.
+    Ship,
     /// `[Follow up]`: continue the same session (D14).
     FollowUp,
 }
@@ -78,6 +81,7 @@ impl Tap {
             Tap::Pick(i) => format!("pick:{i}"),
             Tap::TryAgain => "again".into(),
             Tap::OpenPr => "pr".into(),
+            Tap::Ship => "ship".into(),
             Tap::FollowUp => "follow".into(),
         };
         let r = format!("{PREFIX}{word}");
@@ -95,6 +99,7 @@ impl Tap {
             "notthat" => Tap::NotThatOne,
             "again" => Tap::TryAgain,
             "pr" => Tap::OpenPr,
+            "ship" => Tap::Ship,
             "follow" => Tap::FollowUp,
             other => Tap::Pick(other.strip_prefix("pick:")?.parse().ok().filter(|i| usize::from(*i) < MAX_BUTTONS)?),
         })
@@ -283,7 +288,7 @@ fn pr_number(url: &str) -> Option<u64> {
 }
 
 /// A session's outcome (D14, D15), said where the work was asked: Done
-/// with its link and `[Open PR #N] [Follow up]`, or why there is no PR;
+/// with its link and `[Ship] [Follow up]`, or why there is no PR;
 /// stopped; failed or crashed, and why.
 /// `title` and `project` are the held session's (`HeldSession`).
 pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
@@ -294,11 +299,8 @@ pub fn outcome(o: &Outcome, title: &str, project: &str) -> Said {
         End::Done => {
             let head = format!("✓ Done · {title} · {project}");
             match &o.pr {
-                // Offered only for a link `[Open PR #N]` would say.
-                Pr::Opened { url } if pr_link(o).is_some() => {
-                    let open = pr_number(url).map_or_else(|| "Open PR".to_string(), |n| format!("Open PR #{n}"));
-                    Said::new(format!("{head}\n{url}"), vec![button(Tap::OpenPr, &open), follow])
-                }
+                // Offered only for a link that is a PR's.
+                Pr::Opened { url } if pr_link(o).is_some() => Said::new(format!("✓ PR ready · {title} · {project}\n{url}"), vec![button(Tap::Ship, "Ship"), follow]),
                 Pr::Opened { .. } => Said::new(head, vec![follow]),
                 Pr::NoChanges => Said::new(format!("{head}\nNothing changed, so no PR"), vec![follow]),
                 Pr::NoSignIn { command, .. } => Said::new(format!("{head}\nPushed. No GitHub sign-in there, so open the PR with:\n{}", line(command)), vec![follow]),
@@ -461,7 +463,7 @@ mod tests {
         assert_eq!(answer(&r#where, Tap::Pick(1)), Some(Answer { kind: AskKind::Project, choice: "cloud".into() }));
         assert_eq!(answer(&r#where, Tap::Pick(7)), None);
         assert_eq!(answer(&r#where, Tap::Start), None);
-        for t in [Tap::Start, Tap::Elsewhere, Tap::Stop, Tap::WrongPlace, Tap::NotThatOne, Tap::Pick(0), Tap::Pick(7), Tap::TryAgain, Tap::OpenPr, Tap::FollowUp] {
+        for t in [Tap::Start, Tap::Elsewhere, Tap::Stop, Tap::WrongPlace, Tap::NotThatOne, Tap::Pick(0), Tap::Pick(7), Tap::TryAgain, Tap::OpenPr, Tap::Ship, Tap::FollowUp] {
             assert!(crate::chat::reference_shaped(&t.reference()), "{t:?}");
             assert_eq!(Tap::parse(&t.reference()), Some(t));
             assert_eq!(crate::chat::Press::parse(&t.reference()), None, "never one of the chat's own presses");
@@ -509,14 +511,14 @@ mod tests {
         }
     }
 
-    /// D14, D15: Done with Open PR #N and Follow up; or why there is none.
+    /// D14, D15, OC12: Done with Ship and Follow up; or why there is none.
     #[test]
     fn d14_done_says_the_pr_and_follow_up() {
         let h = fake::held_session();
         let ended = SessionEnded { session: SESSION.into(), branch: h.branch.clone(), changed: true, end: End::Done, reason: None, id: None };
         let o = Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/42".into() } };
         let s = outcome(&o, &h.title, &h.project);
-        assert_eq!((s.text.as_str(), s.labels()), ("✓ Done · Fix the login test · gruntas\nhttps://github.com/gruntas/gruntas/pull/42", vec!["Open PR #42".to_string(), "Follow up".into()]));
+        assert_eq!((s.text.as_str(), s.labels()), ("✓ PR ready · Fix the login test · gruntas\nhttps://github.com/gruntas/gruntas/pull/42", vec!["Ship".to_string(), "Follow up".into()]));
         assert_eq!(pr_link(&o).as_deref(), Some("https://github.com/gruntas/gruntas/pull/42"));
         // Only a pull request's link, by its number, as given: never cut
         // or changed.

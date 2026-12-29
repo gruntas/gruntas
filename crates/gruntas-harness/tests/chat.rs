@@ -2399,7 +2399,7 @@ mod u06 {
     fn oc02_an_end_is_one_new_message_and_the_line_edited_without_buttons() {
         use gruntas_client::direction::hooks::Outcomes;
         for (end, text, buttons) in [
-            (End::Done, format!("✓ Done · Fix the login test · gruntas\n{PR}"), vec!["Open PR #7", "Follow up"]),
+            (End::Done, format!("✓ PR ready · Fix the login test · gruntas\n{PR}"), vec!["Ship", "Follow up"]),
             (End::Failed, "✗ Failed · Fix the login test · gruntas\nthe harness ran out of tokens".into(), vec![]),
             (End::Crashed, "✗ Crashed · Fix the login test · gruntas\nIts work is kept. Pick it up again:\ngruntas sessions attach 'Fix the login test'".into(), vec![]),
         ] {
@@ -2537,7 +2537,7 @@ mod u06 {
             assert_eq!(chat_route::asked_at(&d, &held, now()), Some(now()), "{name}");
             desk(&d).pass(&bot, &m, now());
             let sent = bot.drain();
-            assert!(sent.len() == 2 && shown(&sent[1]).1.starts_with("✓ Done") && labels(&sent[1]).is_empty(), "{name}: {sent:?}");
+            assert!(sent.len() == 2 && shown(&sent[1]).1.starts_with("✓ PR ready") && labels(&sent[1]).is_empty(), "{name}: {sent:?}");
         }
     }
 
@@ -2742,7 +2742,7 @@ mod u06 {
         assert!(first != second && second != third && first != third);
     }
 
-    /// D14, OC02: the new message shows Open PR and Follow up; Follow up,
+    /// D14, OC02: the new message shows Ship and Follow up; Follow up,
     /// and a reply to the message itself, continue the same session. A
     /// reply to one that failed names that session too, and what is said is
     /// the start path's answer.
@@ -2756,9 +2756,6 @@ mod u06 {
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
         let done = shown(new_and_edit(&sent, &line).0).0;
-        bot.press(2, &done, "dir:pr");
-        desk(&d).pass(&bot, &m, now());
-        assert_eq!(shown(one(&bot.drain())).1, PR);
         bot.press(3, &done, "dir:follow");
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
@@ -3915,7 +3912,7 @@ mod oc03 {
         let d = dir("facts");
         let (bot, mut m) = (Bot::default(), Machine::new(&d));
         m.refuses = true;
-        m.work = Work { changed: Some(true), pr: None };
+        m.work = Work { changed: Some(true), ..Work::default() };
         let started = |mins: i64| (now() - jiff::SignedDuration::from_mins(mins)).as_millisecond();
         let hero = HeldSession { title: "Calmer hero".into(), project: "website".into(), started_ms: started(12), ..fake::held_session() };
         let done = HeldSession { session: fake::OTHER.into(), title: "Minor polish".into(), project: "website".into(), state: SessionState::Idle, started_ms: started(125), ..fake::held_session() };
