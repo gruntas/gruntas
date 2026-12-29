@@ -288,10 +288,17 @@ pub(crate) mod tests {
         pub rows: Mutex<BTreeMap<String, gruntas_api::state::Stored>>,
         /// How many of the next writes are kept, and their answers lost.
         pub unheard: Mutex<u32>,
+        /// How many of the next writes do not reach it.
+        pub refused: Mutex<u32>,
     }
 
     impl Store for Fake {
         fn put(&self, put: &Put<'_>) -> Result<(), Changed> {
+            let mut refused = self.refused.lock().unwrap();
+            if *refused > 0 {
+                *refused -= 1;
+                return Err(Changed::Failed("not reached".into()));
+            }
             let mut rows = self.rows.lock().unwrap();
             let have = rows.get(put.id).map_or(0, |r| r.version);
             if have != put.replaces {

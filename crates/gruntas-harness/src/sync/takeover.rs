@@ -15,7 +15,9 @@
 //! (OC07). So a silent machine with work under way has a record opened
 //! beside the backlog (`backlog::Quiet`), and the process of each of its
 //! tasks, which reads the backlog as it runs, answers there that it lives:
-//! that task stays with it. It is asked again every `Timing::again`.
+//! that task stays with it. It is asked again every `Timing::again`, and
+//! its backlog read again as often: a session there can queue a task with no
+//! server (`gruntas_delegate`'s `detach`), whose process is asked first too.
 //!
 //! **Taken over once.** A task nothing answered for is claimed by one of the
 //! others, whose write replaces the version it read (`Backlog::take_over`),
@@ -47,7 +49,7 @@ use gruntas_client::presence::{self, Announcement};
 use gruntas_client::protocol::ModelRef;
 use gruntas_client::ring::{Class, Item};
 use gruntas_client::store::backlog::{BacklogTask, Priority, Silence, TaskState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -71,8 +73,8 @@ pub struct Timing {
     pub silent: Duration,
     /// How long a task's process has to answer.
     pub answer: Duration,
-    /// How long an answer stands, and how often one that waits for a machine
-    /// is looked at once the person was told.
+    /// How long an answer stands, and how often a silent machine is looked
+    /// at that has nothing to take over yet, or that the person was told of.
     pub again: Duration,
     /// How much longer the message waits for tasks nothing has taken.
     pub tell: Duration,
@@ -242,6 +244,11 @@ struct Since {
     opened: Option<(String, u64, Duration)>,
     /// Not looked at before then.
     next: Duration,
+    /// When each task it holds was first seen here: its process has
+    /// `Timing::answer` from then too.
+    seen: BTreeMap<String, Duration>,
+    /// Since when some are neither taken over nor lost.
+    open: Option<Duration>,
     /// This machine wrote that it tells the person, and did not hear whether
     /// that was taken.
     unsure: bool,
@@ -256,6 +263,9 @@ pub struct Watch {
     /// The last look that reached the registry.
     last: Option<(Duration, i64)>,
     silent: BTreeMap<String, Since>,
+    /// Tasks taken over here that did not start, which could not be written
+    /// either: tried again at the next look.
+    stranded: BTreeSet<String>,
     said: Option<String>,
 }
 
@@ -328,8 +338,9 @@ impl Watch {
     }
 
     /// Counts who is silent at `at`, and says whether the backlog is to be
-    /// read: this machine was away, one that was silent is back, or one has
-    /// been silent long enough. Nothing is read otherwise.
+    /// read: this machine was away, one that was silent is back, one has
+    /// been silent long enough, or a task is stranded here. Nothing is read
+    /// otherwise.
     fn wants(&mut self, peers: &[Peer], at: Duration, now_ms: i64) -> bool {
         let away = self.away(at, now_ms);
         if away {
@@ -337,13 +348,13 @@ impl Watch {
         }
         for p in peers.iter().filter(|p| p.standing.silent()) {
             let working = matches!(p.standing, Standing::Silent { working: true });
-            let new = Since { at, heard: p.heard.clone(), working, looked: false, opened: None, next: Duration::ZERO, unsure: false };
+            let new = Since { at, heard: p.heard.clone(), working, looked: false, opened: None, next: Duration::ZERO, seen: BTreeMap::new(), open: None, unsure: false };
             let s = self.silent.entry(p.device.clone()).or_insert_with(|| new.clone());
             if s.heard != p.heard {
                 *s = Since { looked: s.looked, ..new };
             }
         }
-        let wants = away || !self.back(peers).is_empty() || !self.due(at).is_empty();
+        let wants = away || !self.stranded.is_empty() || !self.back(peers).is_empty() || !self.due(at).is_empty();
         if !wants {
             // Those never looked at that are back leave nothing to close.
             self.forget(peers);
@@ -377,7 +388,7 @@ impl Watch {
         let me = l.backlog.me();
         let back = self.back(l.peers);
         self.forget(l.peers);
-        unstarted(l, &read);
+        unstarted(l, &read, &mut self.stranded);
         let mut words: Vec<Word> = away.then_some(me).iter().chain(&back).filter_map(|d| over(l, &read, d)).collect();
         for device in self.due(l.at) {
             words.extend(self.silence(l, &read, &device));
@@ -393,10 +404,12 @@ impl Watch {
         let s = self.silent.get_mut(device)?;
         s.looked = true;
         let left: Vec<&Entry> = held_by(read, device).collect();
+        s.seen = left.iter().map(|e| (e.task.task.clone(), s.seen.get(&e.task.task).copied().unwrap_or(l.at))).collect();
         let Some(q) = read.silence(device) else {
             if left.is_empty() && !s.working {
-                // Nothing of its is left behind, and it starts nothing.
-                s.next = Duration::MAX;
+                // Nothing of its is left behind now. A session there may
+                // queue a task yet: that needs no server.
+                s.next = l.at + t.again;
             } else {
                 let was = read.silences.iter().find(|q| q.silence.silent.eq_ignore_ascii_case(device));
                 let new = Silence { silent: device.into(), id: gruntas_store::new_id(), lives: Vec::new(), told: None, over: false };
@@ -413,30 +426,31 @@ impl Watch {
             let _ = l.backlog.say_silence(Some(q), &Silence { lives: Vec::new(), ..q.silence.clone() });
             return None;
         }
-        let silent = l.at.saturating_sub(s.at);
-        if silent < t.silent || stands < t.answer {
+        if l.at.saturating_sub(s.at) < t.silent || stands < t.answer {
             return None;
         }
         let left: Vec<&Entry> = left.into_iter().filter(|e| !q.silence.lives.contains(&e.task.task)).collect();
-        let open = take(l, q, &left);
+        // One queued since is not taken before its process could answer.
+        let (asked, new): (Vec<&Entry>, Vec<&Entry>) = left.iter().partition(|e| s.seen.get(&e.task.task).is_some_and(|at| l.at.saturating_sub(*at) >= t.answer));
+        let open = take(l, q, &asked, &mut self.stranded) + new.len();
+        s.open = (open > 0).then(|| s.open.unwrap_or(l.at));
+        let waited = s.open.map_or(Duration::ZERO, |at| l.at.saturating_sub(at));
         let by_me = q.silence.told.as_ref() == Some(&l.backlog.me());
         if std::mem::take(&mut s.unsure) && by_me {
             // It was this machine, then: nobody else says it.
             return told(l, read, q, s.working.then_some(true)).map(|text| Word { device: device.into(), silence: q.silence.id.clone(), text });
         }
-        s.next = match (q.silence.told.is_some(), open > 0 || !q.silence.lives.is_empty()) {
-            (true, false) => Duration::MAX,
-            (true, true) if open > 0 => l.at + t.again,
-            _ => l.at,
-        };
-        if q.silence.told.is_some() || open > 0 && silent < t.silent + t.tell {
+        // Once told, only a process that is asked is waited for closely.
+        let asking = !new.is_empty() || open == 0 && !q.silence.lives.is_empty();
+        s.next = if q.silence.told.is_some() && !asking { l.at + t.again } else { l.at };
+        if q.silence.told.is_some() || open > 0 && waited < t.tell {
             return None;
         }
         match tell(l, device, s.working) {
             Ok(word) => {
                 if word.is_none() && left.is_empty() && q.silence.lives.is_empty() {
                     // All of its were stopped, or taken out: nothing to say.
-                    s.next = Duration::MAX;
+                    s.next = l.at + t.again;
                 }
                 word
             }
@@ -456,8 +470,9 @@ fn held_by<'a>(read: &'a Read, device: &'a str) -> impl Iterator<Item = &'a Entr
 
 /// Of `left`, the tasks of the machine silent in `q` that nothing answered
 /// for, each that this machine can run claimed and started, and each that
-/// was taken over before said lost: how many are neither.
-fn take(l: &Look<'_>, q: &Quiet, left: &[&Entry]) -> usize {
+/// was taken over before said lost: how many are neither. One that does not
+/// start and cannot be let go is `stranded`.
+fn take(l: &Look<'_>, q: &Quiet, left: &[&Entry], stranded: &mut BTreeSet<String>) -> usize {
     let mut me = candidate(l.record);
     let spare = super::release::machine(l.record, l.usage, l.now_ms);
     let mut open = 0;
@@ -486,7 +501,9 @@ fn take(l: &Look<'_>, q: &Quiet, left: &[&Entry]) -> usize {
             Err(why) => {
                 eprintln!("gruntas: backlog task {} was taken over here but did not start: {why}", t.task);
                 // Let go, for this machine or another to take later.
-                let _ = l.backlog.change(&claimed, |now| *now = t.clone());
+                if let Err(Changed::Failed(_)) = l.backlog.change(&claimed, |now| *now = t.clone()) {
+                    stranded.insert(t.task.clone());
+                }
                 open += 1;
             }
         }
@@ -495,14 +512,19 @@ fn take(l: &Look<'_>, q: &Quiet, left: &[&Entry]) -> usize {
 }
 
 /// Each task this machine took over that has no run here: that it was taken
-/// was written, and the answer never heard. Started now.
-fn unstarted(l: &Look<'_>, read: &Read) {
+/// was written, and the answer never heard, or it is `stranded`. Started
+/// now.
+fn unstarted(l: &Look<'_>, read: &Read, stranded: &mut BTreeSet<String>) {
     let me = l.backlog.me();
-    for e in read.tasks.iter().filter(|e| e.task.moved.is_some() && e.task.held_by() == Some(&me) && !(l.ran)(&e.task.task)) {
+    let again = std::mem::take(stranded);
+    for e in read.tasks.iter().filter(|e| e.task.moved.is_some() && e.task.held_by() == Some(&me) && (again.contains(&e.task.task) || !(l.ran)(&e.task.task))) {
         let spare = super::release::machine(l.record, l.usage, l.now_ms);
         let account = if e.task.priority == Priority::Idle { spares(l, &spare, &e.task) } else { None };
         if let Err(why) = (l.start)(&e.task, account.as_deref()) {
-            let _ = l.backlog.change(e, |t| t.state = TaskState::failed(&me, l.now_ms, format!("it was taken over here but did not start: {why}")));
+            let wrote = l.backlog.change(e, |t| t.state = TaskState::failed(&me, l.now_ms, format!("it was taken over here but did not start: {why}")));
+            if let Err(Changed::Failed(_)) = wrote {
+                stranded.insert(e.task.task.clone());
+            }
         }
     }
 }
@@ -904,8 +926,144 @@ mod tests {
         let q = mini.say_silence(None, &Silence { silent: f.id("desk"), id: "s".into(), lives: vec![], told: None, over: false }).unwrap();
         let read = mini.read().unwrap();
         let l = Look { backlog: &mini, record: &f.record("mini"), usage: &Default::default(), peers: &[], named: &|d| d.to_string(), at: Duration::ZERO, now_ms: NOW, start: &|_, _| Err("no".into()), ran: &|_| false };
-        assert_eq!(take(&l, &q, &read.tasks.iter().collect::<Vec<_>>()), 1);
+        assert_eq!(take(&l, &q, &read.tasks.iter().collect::<Vec<_>>(), &mut BTreeSet::new()), 1);
         assert_eq!(f.now("t-1"), before);
+    }
+
+    /// OC09: one that neither starts nor can be let go, as the registry is
+    /// not reached, is not left running with nothing that runs it: it is
+    /// started at the next look, or said to have failed once that is written.
+    #[test]
+    fn oc09_a_task_that_neither_starts_nor_is_let_go_is_tried_again() {
+        for starts in [true, false] {
+            let f = Fleet::new();
+            f.runs_on_desk(&now_task("t-1", 1));
+            let mini = f.at("mini");
+            let (record, tries, mut w) = (f.record("mini"), RefCell::new(0), Watch::timed(Timing::default()));
+            let start = |_: &BacklogTask, _: Option<&str>| {
+                *tries.borrow_mut() += 1;
+                if starts && *tries.borrow() > 1 {
+                    return Ok(());
+                }
+                // Nor is the next write, that lets it go or says it failed.
+                *f.store.refused.lock().unwrap() = u32::from(*tries.borrow() < 3);
+                Err("no".into())
+            };
+            for m in 0..12u64 {
+                // The runner that did not start left its directory here.
+                let ran = |_: &str| *tries.borrow() > 0;
+                w.look(&Look { backlog: &mini, record: &record, usage: &Default::default(), peers: &[f.is("desk", DEAD)], named: &|d| d.to_string(), at: Duration::from_secs(m * 60), now_ms: NOW + m as i64 * 60_000, start: &start, ran: &ran }).unwrap();
+                if m == 5 {
+                    assert!(*tries.borrow() == 1 && f.now("t-1").held_by() == Some(&mini.me()), "claimed, and nothing runs it");
+                }
+            }
+            let state = f.now("t-1").state;
+            if starts {
+                assert!(*tries.borrow() == 2 && matches!(state, TaskState::Running { .. }), "{state:?}");
+            } else {
+                assert!(*tries.borrow() == 3 && matches!(&state, TaskState::Failed { reason, .. } if reason == "it was taken over here but did not start: no"), "{state:?}");
+            }
+        }
+    }
+
+    /// OC09: a session on a machine whose server is off queues a task (it
+    /// needs none) after the others looked and found nothing, and the machine
+    /// dies: it is taken over, and the person told, once, that it moved.
+    #[test]
+    fn oc09_a_task_queued_after_the_first_look_is_taken_over() {
+        for standing in [Standing::Gone, Standing::Silent { working: false }] {
+            let f = Fleet::new();
+            f.minutes(0..10, &standing);
+            f.runs_on_desk(&now_task("t-1", 1));
+            f.minutes(10..40, &standing);
+            assert_eq!(f.started(), [("mini", "t-1".to_string())], "{standing:?}");
+            let told = f.told();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].1.ends_with("\n1 backlog task moved to mini, and started again there."), "{told:?}");
+            // Told of it already: one more is taken over, and not said.
+            f.runs_on_desk(&now_task("t-2", 2));
+            f.minutes(40..70, &standing);
+            assert_eq!((f.started().len(), f.told().len()), (2, 1), "{:?}", f.told());
+        }
+
+        // The one before was stopped, with nothing said: the next is.
+        let f = Fleet::new();
+        f.runs_on_desk(&now_task("t-1", 1));
+        f.minutes(0..5, &Standing::Gone);
+        let desk = f.at("desk");
+        desk.change(&desk.find("t-1").unwrap(), |t| t.state = TaskState::failed("d", 2, "no")).unwrap();
+        f.minutes(5..20, &Standing::Gone);
+        assert_eq!((f.started(), f.told()), (vec![], vec![]));
+        f.runs_on_desk(&now_task("t-2", 3));
+        f.minutes(20..40, &Standing::Gone);
+        assert_eq!((f.started().len(), f.told().len()), (1, 1), "{:?}", f.told());
+    }
+
+    /// OC09: one queued there later that only another machine can take is not
+    /// said to be stuck before that one had its look.
+    #[test]
+    fn oc09_a_task_queued_later_waits_for_all_before_it_is_said() {
+        let f = Fleet::new();
+        let mut arch = f.record("arch");
+        arch.features.push("xcode".into());
+        for m in 0..40 {
+            if m == 10 {
+                f.runs_on_desk(&BacklogTask { needs: vec!["xcode".into()], ..now_task("t-1", 1) });
+            }
+            f.looks("mini", &f.record("mini"), &[f.is("desk", Standing::Gone), f.is("arch", Standing::Here(Box::new(arch.clone())))], m * 60);
+            f.looks("arch", &arch, &[f.is("desk", Standing::Gone), f.here("mini")], m * 60 + 7);
+        }
+        assert_eq!(f.started(), [("arch", "t-1".to_string())]);
+        assert_eq!(f.told().len(), 1, "{:?}", f.told());
+        assert!(f.told()[0].1.ends_with("\n1 backlog task moved to arch, and started again there."), "{:?}", f.told());
+    }
+
+    /// OC09, OC07: one queued on a machine that lives, its server off, after
+    /// the person was told of that machine is not taken from its process,
+    /// which has the time to answer that any other has.
+    #[test]
+    fn oc09_a_task_queued_after_the_person_was_told_is_asked_for_first() {
+        let f = Fleet::new();
+        f.runs_on_desk(&now_task("t-1", 1));
+        f.minutes(0..12, &Standing::Gone);
+        assert_eq!((f.started().len(), f.told().len()), (1, 1));
+        f.runs_on_desk(&now_task("t-2", 2));
+        for m in 12..60 {
+            f.minutes(m..m + 1, &Standing::Gone);
+            // Its process looks after the others did, each minute.
+            let desk = f.at("desk");
+            let read = desk.read().unwrap();
+            if let Some(q) = read.silence(&desk.me()).filter(|q| q.silence.lives.is_empty()) {
+                desk.say_silence(Some(q), &Silence { lives: vec!["t-2".into()], ..q.silence.clone() }).unwrap();
+            }
+        }
+        assert_eq!((f.started().len(), f.told().len()), (1, 1), "it lives: {:?}", f.started());
+        assert!(matches!(&f.now("t-2").state, TaskState::Running { by, .. } if *by == f.id("desk")));
+    }
+
+    /// OC09: what the registry lists of a machine is read for what it is: an
+    /// announcement that says it sleeps still says so once it has lapsed.
+    #[test]
+    fn oc09_a_lapsed_announcement_is_read_for_what_it_said() {
+        let f = Fleet::new();
+        let mini = f.person.device("mini").id();
+        let a = Announcer { api: std::sync::Arc::new(gruntas_api::Client::new("http://127.0.0.1:9/v1", "t")), keys: gruntas_client::user_key::UserKeys::new(f.person.keys.newest().clone(), []).unwrap(), chain: f.person.chain.clone(), device: mini };
+        let desk = f.person.device("desk").id();
+        let read = |online: bool, change: &dyn Fn(&mut Announcement)| {
+            let mut said = f.record("desk");
+            change(&mut said);
+            let sealed = presence::seal(&said, &f.person.keys, f.person.chain.generation(), &desk).unwrap();
+            let listed = gruntas_api::sync::Presence { device: desk.to_string(), sealed, updated_at: "then".into(), expires_at: String::new(), online };
+            let peers = peers(&a, &[listed]);
+            assert_eq!(peers.iter().map(|p| p.device.clone()).collect::<Vec<_>>(), [f.id("desk"), f.id("arch")], "never itself");
+            assert_eq!((peers[1].standing.clone(), peers[0].heard.as_str()), (Standing::Gone, "then"), "not listed");
+            peers[0].standing.clone()
+        };
+        assert_eq!(read(false, &|a| a.asleep = true), Standing::Asleep);
+        assert_eq!(read(false, &|a| (a.asleep, a.working) = (true, true)), Standing::Asleep);
+        assert_eq!(read(false, &|a| a.working = true), Standing::Silent { working: true });
+        assert_eq!(read(false, &|_| {}), Standing::Silent { working: false });
+        assert!(matches!(read(true, &|_| {}), Standing::Here(_)));
     }
 
     /// OC09: a machine that did not reach the registry, or slept, counts

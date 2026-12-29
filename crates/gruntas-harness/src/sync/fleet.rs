@@ -539,7 +539,9 @@ impl Fleet for Registry {
     }
 
     fn reached(&self) -> bool {
-        self.announcer.api.list_presences().is_ok()
+        // A refusal (a removed device, a plan) is an answer: only no answer,
+        // or a registry that is down, is being cut off.
+        !matches!(self.announcer.api.list_presences(), Err(e) if e.status == 0 || e.status >= 500)
     }
 
     fn asleep(&self, device: &str) -> bool {
@@ -630,4 +632,38 @@ pub(crate) fn register(a: &Announcer, signing: &SigningKey, title: &str) -> Resu
     let wrapped = e2e::hex(&sealed_key);
     a.api.put_sync_session(&id, &wrapped, Some((&e2e::hex(&signature), &a.device.to_string())), Some(&sealed_index), None).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
     Ok(Registered { id, keys, wrapped, index })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// A registry that answers every request with `status`: its URL.
+    fn answers(status: u16) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let _ = c.read(&mut [0; 4096]);
+                let _ = write!(c, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{{\"error\":\"no\"}}\n");
+            }
+        });
+        url
+    }
+
+    /// OC09: a registry that refuses this machine is reached: only one that
+    /// does not answer, or is down, holds back what is taken for lost.
+    #[test]
+    fn oc09_a_refusal_is_not_being_cut_off() {
+        let p = gruntas_client::assistant::fake::Person::new("u_1", &["desk"]);
+        let reached = |url: &str| {
+            let api = std::sync::Arc::new(gruntas_api::Client::new(url, "t"));
+            Registry::new(Announcer { api, keys: gruntas_client::user_key::UserKeys::new(p.keys.newest().clone(), []).unwrap(), chain: p.chain.clone(), device: p.device("desk").id() }).reached()
+        };
+        assert!(reached(&answers(401)) && reached(&answers(402)), "refused");
+        assert!(!reached(&answers(503)), "down");
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(!reached(&format!("http://{gone}/v1")), "no answer");
+    }
 }
