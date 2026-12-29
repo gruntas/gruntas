@@ -213,6 +213,9 @@ fn context_line(d: &Decision) -> Option<String> {
 /// A held tool call (`questions::call_no`) is a permission prompt's card:
 /// Deny by a tap, Allow with Face ID (R-DIR-14).
 pub fn decision(d: &Decision) -> Spoken {
+    if super::ship::is_ship(d) {
+        return super::ship::card(d);
+    }
     let call = super::questions::call_no(d).is_some();
     let buttons = match (d.reversible, call) {
         (true, _) => option_buttons(d),
@@ -768,7 +771,9 @@ impl Desk {
     fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, id: &str, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, until: Instant, now: Timestamp) -> bool {
         let known = match chat.admit(host.remote(), &host.name(), true) {
             Err(refusal) => Some((refusal.to_string(), on.then(|| Label { machine: host.name(), project: None, session: None, kind: "Gruntas".into() }))),
-            Ok(()) => self.progress(host, text, quoted, now).map(|t| (t, None)),
+            // "Ship it", and where a delivery stands, are no work for a
+            // session or the assistant (OC12).
+            Ok(()) => super::ship::chat::typed(&self.dir, host, id, chat.message, text, quoted, now).or_else(|| self.progress(host, text, quoted, now)).map(|t| (t, None)),
         };
         if let Some((words, label)) = known {
             // Said before it is taken: cut short between the two, it is said
@@ -876,6 +881,7 @@ impl Desk {
                 w.changed = Some(true);
             }
             w.pr = pr.or(w.pr.take());
+            w.stands = super::ship::stands(&self.dir, &h.session);
         }
         let said = chat_progress::said(&held, &work, &placed, elsewhere, now);
         let ctx = Context::open(&self.dir);

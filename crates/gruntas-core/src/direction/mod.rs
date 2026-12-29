@@ -78,6 +78,7 @@ pub mod hooks;
 pub mod pi_gate;
 pub mod policy;
 pub mod routing;
+pub mod ship;
 pub mod telegram;
 pub mod words;
 

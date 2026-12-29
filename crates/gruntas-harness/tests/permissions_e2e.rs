@@ -232,6 +232,25 @@ fn u11_a_chat_held_turn_of_a_terminal_started_session_gets_none_of_the_repos_all
     assert!(tool_result_sent(&lines).contains("nobody is here to give it"), "{}", tool_result_sent(&lines));
 }
 
+/// OC12: a session under a chat's limits is told by gruntas, in Claude Code's
+/// own instructions and not as the person's words, that it can't merge,
+/// release or deploy and who does; any other session is told nothing of it.
+#[test]
+fn oc12_a_chat_started_session_is_told_who_delivers() {
+    use gruntas_client::direction::ship::TOLD;
+    let told = |name: &str, profile| {
+        let h = Home::new(name, &fake::answer("Done."));
+        started_here(&h, profile);
+        let (_, r) = run(&h.host(trusting(&h)), prompt("fix the login test", PermissionMode::Default));
+        assert_eq!(r.result, "Done.");
+        let log = fake::log(&h.root, "claude");
+        let argv = log.lines().find(|l| l.starts_with("argv ") && l.contains("--append-system-prompt")).unwrap_or_default().to_string();
+        assert!(!log.lines().any(|l| l.starts_with("in ") && l.contains("cannot merge")), "never the person's words: {log}");
+        argv
+    };
+    assert!(told("oc12-told", gruntas_client::direction::hooks::Profile::Chat).contains(TOLD));
+}
+
 /// Review round 1 (correctness 1, security m6; D4, D10): a host with no
 /// held-session store open (no action installed: sync off, before the
 /// announcer's first tick, or a host outside the daemon) still finds a

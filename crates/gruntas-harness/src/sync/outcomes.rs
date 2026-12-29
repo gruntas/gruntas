@@ -116,7 +116,7 @@ impl Reporter {
     }
 
     /// This reporter, saying a chat-started session's outcome in the chat
-    /// (`chat_route::outcome`: Done with `[Open PR #N]`, or why not, and
+    /// (`chat_route::outcome`: Done with `[Ship]`, or why no PR, and
     /// `[Follow up]`): a new message, which rings, and its route line in
     /// `dir` edited. A stop is said only on a line there is (D19: a
     /// `stop --all` sends no message per session; the entrance that
@@ -142,6 +142,13 @@ impl Outcomes for Reporter {
             let now = jiff::Timestamp::now();
             if outcome.ended.end == End::Stopped && !super::chat_route::has_line(dir, &held.session, now) {
                 return;
+            }
+            // Its PR as the chat first shows it: what is added after is said
+            // when it is shipped (OC12).
+            if let Some(url) = gruntas_client::direction::telegram::pr_link(outcome)
+                && let Err(e) = super::ship::shown(dir, &held, &url, now)
+            {
+                eprintln!("gruntas: session {}'s PR was not kept to ship: {e}", held.session);
             }
             if let Err(e) = super::chat_route::outcome(dir, outcome, &held, now) {
                 eprintln!("gruntas: session {}'s outcome was not said in the chat: {e}", held.session);

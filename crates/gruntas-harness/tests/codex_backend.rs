@@ -404,6 +404,44 @@ fn fl14_a_delegated_turn_yields_to_a_person_at_the_keyboard() {
     assert_ne!(own, 19, "this machine's own prompt keeps its priority");
 }
 
+/// OC12: a chat-started session's thread is told by gruntas, in Codex's
+/// developer instructions, that it can't deliver, as it starts and as it is
+/// resumed; any other thread is not.
+#[test]
+fn oc12_a_chat_started_thread_is_told_who_delivers() {
+    use gruntas_client::direction::{fake, hooks::Profile, Harness, HeldSession};
+    let h = Home::new("told");
+    let home = h.signed_in("codex-team", "chatgpt team@example.com");
+    let repo = h.root.join("repo").canonicalize().unwrap();
+    let dir = h.root.join("daemon");
+    std::fs::create_dir_all(&dir).unwrap();
+    let host_on = |profile| {
+        let held = HeldSession { worktree: repo.display().to_string(), harness: Harness::Codex, profile, ..fake::held_session() };
+        std::fs::write(dir.join(gruntas_harness::sync::held_store::FILE), serde_json::to_vec(&vec![held]).unwrap()).unwrap();
+        let mut cfg = h.config(vec![("codex:team", h.instance(&home, None, &[]))], trust::allow_all());
+        cfg.permissions.held = Some(gruntas_harness::sync::start_engine::HeldAt { dir: dir.clone(), worktrees: None });
+        Host::new(cfg)
+    };
+    let told = |method: &str| lines_of(&h.fake_log(), "in ").into_iter().rfind(|l| l.contains(method)).unwrap().contains(r#""developerInstructions":"gruntas started this session from the person's chat."#);
+    rt().block_on(async {
+        let host = host_on(Profile::Safe);
+        let (_, r) = run(&host, prompt(None, "hi", "codex:team/gpt-5.5", PermissionMode::Default)).await;
+        r.unwrap().unwrap();
+        assert!(!told("thread/start"));
+        host.shutdown().await;
+        let host = host_on(Profile::Chat);
+        let (_, r) = run(&host, prompt(None, "hi", "codex:team/gpt-5.5", PermissionMode::Default)).await;
+        let r = r.unwrap().unwrap();
+        assert!(told("thread/start"));
+        host.shutdown().await;
+        let host = host_on(Profile::Chat);
+        let (_, r) = run(&host, prompt(Some(&r.session_id), "and now?", "codex:team/gpt-5.5", PermissionMode::Default)).await;
+        r.unwrap().unwrap();
+        assert!(told("thread/resume"));
+        host.shutdown().await;
+    });
+}
+
 /// Launcher D3: a session kept out of the gruntas home runs Codex in
 /// gruntas's permissions profile, defined on the command line and named on
 /// the thread in place of a sandbox, and its sandbox check accepts it; a

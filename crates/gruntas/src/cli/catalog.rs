@@ -1115,8 +1115,9 @@ fn trust_command() -> Command {
             flag("revoke", BOOL, "Stop trusting it, and forget the MCP servers it was trusted with"),
             flag("list", BOOL, "List every trusted directory instead; takes no path"),
             flag("chat", BOOL, "Also take sessions started from a chat, for 30 days, running any command without asking inside a sandbox that reaches only this project and the public internet; run it again to renew. Kept on this machine and never in the repository; at a terminal only. With --revoke, stop taking them"),
+            flag("ship-check", STRING, "The command that makes this repository's missing checks pass, like 'make signoff', run on this machine before gruntas merges a pull request you approved. It runs the approved code as you, outside any sandbox. Kept on this machine and never in the repository; at a terminal only. off takes it back"),
         ],
-        ..cmd("trust", "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
+        ..cmd("trust", "gruntas trust [<path>] | gruntas trust --chat [<path>] | gruntas trust --ship-check <command> [<path>] | gruntas trust --revoke [<path>] | gruntas trust --list", "Trust a repository to run its hooks and MCP servers")
     }
 }
 

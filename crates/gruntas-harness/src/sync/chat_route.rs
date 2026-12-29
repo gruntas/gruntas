@@ -406,6 +406,9 @@ pub fn waiting(dir: &Path, assistant: Option<&str>, now: Timestamp) -> std::io::
 /// Whether `update` is about one of this machine's route lines: a press of
 /// one of their buttons, or a reply to one.
 pub fn ours(dir: &Path, update: &ChatUpdate, now: Timestamp) -> bool {
+    if super::ship::chat::ours(dir, update, now) {
+        return true;
+    }
     match &update.input {
         ChatInput::Button { reference, .. } => Tap::parse(reference).is_some(),
         ChatInput::Reply { item: Some(ChatItem::Decision { decision }), .. } => line(dir, decision, now).is_some(),
@@ -433,6 +436,9 @@ pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, routes: bool, 
         if !reduces {
             return plain(dir, NOT_ROUTING, now).is_ok();
         }
+    }
+    if let Some(done) = super::ship::chat::press(dir, update, direct, now) {
+        return done.is_ok();
     }
     let since = ends(dir, now);
     let done = match &update.input {
@@ -471,6 +477,11 @@ fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, since: &[Str
         return match tap {
             Tap::OpenPr => match telegram::pr_link(o) {
                 Some(url) => plain(dir, &url, now),
+                None => Ok(()),
+            },
+            // Asks to ship it (OC12): the approval is Face ID's.
+            Tap::Ship => match &line.session {
+                Some(session) => super::ship::chat::pressed(dir, session, line.message, now),
                 None => Ok(()),
             },
             // Its session told to go on, once: this message gives up its
@@ -539,6 +550,10 @@ fn replied(dir: &Path, mut line: Line, (message, text): (i64, &str), direct: Dir
         line.shows(asked!(dir, direct, now, line.request()));
         return say(dir, &mut line, false, since, now);
     }
+    // "Ship it", or "why isn't it merged?": never the session's (OC12).
+    if let Some(done) = line.session.as_deref().and_then(|s| super::ship::chat::replied(dir, s, message, text, now)) {
+        return done;
+    }
     let mut next = Line::new(message, text, now);
     next.reply_to = line.session.clone();
     let d = asked!(dir, direct, now, next.request());
@@ -547,6 +562,17 @@ fn replied(dir: &Path, mut line: Line, (message, text): (i64, &str), direct: Dir
     }
     next.shows(d);
     say(dir, &mut next, true, since, now)
+}
+
+/// `text`, from the person's message `message`, sent to `session` as a reply
+/// to a line about it is, on a line of its own (a ship's `[Send to the
+/// session]`, and a reply to what a ship said).
+pub fn to_session(dir: &Path, session: &str, message: i64, text: &str, direct: Direct<'_>, now: Timestamp) -> std::io::Result<()> {
+    let since = ends(dir, now);
+    let mut line = Line::new(message, text, now);
+    line.reply_to = Some(session.to_string());
+    line.shows(asked!(dir, direct, now, line.request()));
+    say(dir, &mut line, true, &since, now)
 }
 
 /// A session's outcome (D14), said where it was asked, for a session asked
@@ -727,6 +753,19 @@ pub fn ended_with(dir: &Path, session: &str, now: Timestamp) -> (bool, Option<St
     let lines = Lines::load(dir, now).lines;
     let outcomes = || lines.iter().filter(|l| l.session.as_deref() == Some(session)).filter_map(|l| l.outcome.as_ref());
     (outcomes().any(|o| o.ended.changed), outcomes().filter_map(telegram::pr_link).next_back())
+}
+
+/// Each session whose outcomes here said an opened PR, with the latest's
+/// link.
+pub fn opened(dir: &Path, now: Timestamp) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = Vec::new();
+    for l in Lines::load(dir, now).lines {
+        if let (Some(session), Some(url)) = (l.session, l.outcome.as_ref().and_then(telegram::pr_link)) {
+            all.retain(|(s, _)| *s != session);
+            all.push((session, url));
+        }
+    }
+    all
 }
 
 fn uuid() -> String {

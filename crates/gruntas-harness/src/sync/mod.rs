@@ -69,6 +69,7 @@ pub mod start_engine;
 pub mod start_place;
 pub mod suggestions;
 pub mod sharing;
+pub mod ship;
 pub mod status_store;
 pub mod store;
 pub mod tailscale;

@@ -303,6 +303,14 @@ impl Policy {
         fits(&crate::launch::merge(serde_json::Value::Object(repo), ours.clone())).or_else(|| fits(&ours))
     }
 
+    /// What gruntas tells a session under a chat's limits about delivery
+    /// (OC12, `direction::ship::TOLD`): that it can't merge, release or
+    /// deploy, and who does. In the harness's own instructions, never as the
+    /// person's words. None for any other session.
+    pub fn told(&self) -> Option<&'static str> {
+        self.started.as_ref().filter(|s| s.profile == Profile::Chat).map(|_| gruntas_client::direction::ship::TOLD)
+    }
+
     /// The project's instructions for a started Claude Code session, for
     /// `--append-system-prompt`: each `CLAUDE.md`, `.claude/CLAUDE.md` and
     /// `CLAUDE.local.md` from the repository's root down to the working

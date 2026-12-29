@@ -157,6 +157,7 @@ pub mod schema;
 pub mod sizes;
 pub mod slots;
 pub mod spend;
+pub mod ship_checks;
 pub mod start_settings;
 pub mod steer;
 #[cfg(unix)]

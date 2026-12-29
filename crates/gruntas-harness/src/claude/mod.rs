@@ -369,6 +369,14 @@ pub fn args(l: &Launch, extra: &[String]) -> Vec<String> {
     a
 }
 
+/// What a started session's Claude Code is told beside the person's words:
+/// how its commands run, when gruntas's shell runs them (`alone`), what a
+/// chat's session can't deliver (`Policy::told`), then the project's own.
+fn instructions(policy: &crate::permissions::Policy, alone: bool) -> Option<String> {
+    let parts: Vec<String> = alone.then(|| EACH_ALONE.to_string()).into_iter().chain(policy.told().map(String::from)).chain(policy.claude_instructions()).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 /// gruntas's deny rules, as Claude Code is started with them: none under
 /// unhinged, which no rule of gruntas's holds. The deny rules of Claude Code's
 /// own settings files Claude Code applies itself, before it asks gruntas.
@@ -806,10 +814,7 @@ impl Engine for ClaudeEngine {
             let mut fell_back = None;
             if slot.is_none() {
                 // Read now, as the process starts: not part of what it fits.
-                want.instructions = ctx.gate.policy().claude_instructions();
-                if shell(ctx.fence.as_ref()).is_some() {
-                    want.instructions = Some(want.instructions.take().map_or(EACH_ALONE.to_string(), |i| format!("{EACH_ALONE}\n\n{i}")));
-                }
+                want.instructions = instructions(ctx.gate.policy(), shell(ctx.fence.as_ref()).is_some());
                 let resume = want.resume.clone();
                 *slot = Some(match Proc::spawn(self.backend(), &ctx.cwd, want.clone(), &ask, self.status.clone()).await {
                     Ok(p) => {

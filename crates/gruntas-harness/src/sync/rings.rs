@@ -654,9 +654,10 @@ fn lists_clean(s: &str) -> String {
 
 /// A rename's list finishing or its holder gone (machine names D10): not
 /// rung, since the list is the decision alone, the change rings itself,
-/// and the session that asked has usually gone.
+/// and the session that asked has usually gone. Nor a ship's (OC12), which
+/// says itself what came of it.
 fn rename_list_end(l: &gruntas_client::host_command::ListChange) -> bool {
-    l.project == gruntas_client::project::NOT_A_REPO && l.key.starts_with(super::renames::LIST_PREFIX) && matches!(l.event, ListEvent::ListFinished | ListEvent::HolderGone)
+    l.project == gruntas_client::project::NOT_A_REPO && (l.key.starts_with(super::renames::LIST_PREFIX) || l.key.starts_with(super::ship::LIST_PREFIX)) && matches!(l.event, ListEvent::ListFinished | ListEvent::HolderGone)
 }
 #[allow(clippy::too_many_arguments)]
 fn look(dir: &Path, n: &mut Nonces, o: &mut Outbox, store: Option<&Store>, tasks: &[Task], record: Option<&AssistantRecord>, me: &DeviceId, prompts_allow: bool, now: Timestamp) {
