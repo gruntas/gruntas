@@ -1063,7 +1063,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn oc01_nothing_runs_what_a_command_left_in_a_worktree() {
-        use super::super::tests::{plant, plant_unstaged};
+        use super::super::tests::plant;
         if !has_git() {
             eprintln!("git is not installed: skipping");
             return;
@@ -1116,10 +1116,21 @@ mod tests {
         assert_eq!(row(&root, &w.path).dirty, Some(true));
         assert!(remove(&root, &w.hex, true).unwrap().snapshot.is_some());
         assert!(!w.path.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
-        // One the command never staged, beside an edit: the worktree's own
-        // index does not show it, only the snapshot's.
-        std::fs::remove_file(&ran).unwrap();
+    /// OC01: nor a repository the command never staged, beside an edit: the
+    /// worktree's own index does not show it, only the snapshot's.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_nothing_runs_what_a_command_never_staged_in_a_worktree() {
+        use super::super::tests::plant_unstaged;
+        if !has_git() {
+            eprintln!("git is not installed: skipping");
+            return;
+        }
+        let (base, main, root) = repo("oc01-unstaged");
+        let ran = base.join("ran");
         let w = create(&main, &root, "s3").unwrap();
         std::fs::create_dir_all(base.join(super::super::CONFINED).join(&w.hex)).unwrap();
         plant_unstaged(&w.path, &ran);
