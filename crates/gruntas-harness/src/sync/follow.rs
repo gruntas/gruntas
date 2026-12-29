@@ -52,7 +52,8 @@ pub const PENDING_KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
 pub const KEPT: SignedDuration = SignedDuration::from_hours(24);
 /// The most decisions remembered as followed.
 const MOST_ASKED: usize = 200;
-/// The most messages waiting to be sent; past it the oldest go.
+/// The most messages waiting to be sent; past it the oldest go, but a pin,
+/// whose message would stay taken for pinned (`chat_route::pin`).
 const MOST_WAITING: usize = 200;
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -206,13 +207,22 @@ pub fn say_all(dir: &Path, sends: Vec<ChatSend>, now: Timestamp) -> std::io::Res
     with(dir, |s| sends.into_iter().for_each(|send| queue(s, send, now)))
 }
 
+/// The `Pin` of the message `of`, if it still waits to be sent, dropped.
+pub(super) fn unsay_pin(dir: &Path, of: &str) -> std::io::Result<()> {
+    with(dir, |s| s.waiting.retain(|w| !matches!(&w.send, ChatSend::Pin { of: o } if o == of)))
+}
+
 fn queue(s: &mut State, send: ChatSend, now: Timestamp) {
     s.waiting.push(Waiting {
         send,
         queued: now.to_string(),
     });
-    let over = s.waiting.len().saturating_sub(MOST_WAITING);
-    s.waiting.drain(..over);
+    let mut over = s.waiting.len().saturating_sub(MOST_WAITING);
+    s.waiting.retain(|w| {
+        let goes = over > 0 && !matches!(w.send, ChatSend::Pin { .. });
+        over -= usize::from(goes);
+        !goes
+    });
 }
 
 /// The project a session's Task names.
@@ -357,7 +367,8 @@ fn follows(p: &Pending, d: &Decision) -> bool {
 /// for `flush`): the decisions it opened after the message, each as one
 /// "Asks" with its buttons, else its Task's state set after it. `machine` is
 /// this machine's name. Sessions the board does not show wait; a message
-/// older than `PENDING_KEPT` is forgotten.
+/// older than `PENDING_KEPT` is forgotten. What waited past `KEPT` is left
+/// to `flush`, which notes a pin that goes unsent.
 pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>, now: Timestamp) -> std::io::Result<()> {
     let held = |s: &str| store.is_some_and(|st| st.decisions().iter().any(|d| d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()));
     let failed = with(dir, |s| {
@@ -391,7 +402,6 @@ pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>,
                 queue(s, send, now);
             }
         }
-        s.waiting.retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
         failed
     })?;
     if let Some(e) = failed {
@@ -473,9 +483,19 @@ fn outcome(machine: &str, tasks: &[Task], p: &Pending, held: bool) -> Option<Cha
     ))
 }
 
+/// `send` was dropped at `now`: when it is a pin, its message is not pinned.
+fn unpinned(dir: &Path, send: &ChatSend, now: Timestamp) {
+    if let ChatSend::Pin { of } = send
+        && let Err(e) = super::chat_route::not_pinned(dir, of, now)
+    {
+        eprintln!("gruntas: the count of sessions is not pinned in the chat, and this machine could not note it: {e}");
+    }
+}
+
 /// What waits, sent as `to` takes it, in order: one `Later` stops the rest
-/// for this time; one refused as malformed goes (said in host.log). The
-/// failure, if any.
+/// for this time; one refused as malformed goes (said in host.log). A pin
+/// that goes unsent leaves its message unpinned (`chat_route::not_pinned`).
+/// The failure, if any.
 pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String> {
     let _flushing = FLUSHING.lock().unwrap_or_else(|p| p.into_inner());
     let due: Vec<Waiting> = {
@@ -487,12 +507,14 @@ pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String>
     for w in &due {
         if !at(&w.queued).is_some_and(|t| now < t + KEPT) {
             gone += 1;
+            unpinned(dir, &w.send, now);
             continue;
         }
         match to.send(&w.send) {
             Ok(()) => gone += 1,
             Err(Unsent::Final(e)) => {
                 gone += 1;
+                unpinned(dir, &w.send, now);
                 eprintln!(
                     "gruntas: the registry refused one of this machine's chat messages, which is dropped: {e}"
                 );
