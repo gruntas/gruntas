@@ -232,10 +232,6 @@ pub struct Work {
     /// once there is room, after a restart too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Plan>,
-    /// The id its start was accepted under, which what was said of it then
-    /// still names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub begun_as: Option<String>,
     /// Its turn was cut short by this, and is to be taken up again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<Cut>,
@@ -266,9 +262,9 @@ impl Work {
         self.resumed.is_some_and(|c| c != Cut::Restart)
     }
 
-    /// Nothing left to take up: only the id it was accepted under stays.
+    /// Nothing left to take up.
     pub fn clear(&mut self) {
-        *self = Work { begun_as: self.begun_as.take(), ..Work::default() };
+        *self = Work::default();
     }
 }
 

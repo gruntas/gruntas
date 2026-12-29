@@ -65,7 +65,7 @@ pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
 /// person's other machines (D5): every one not ended, the ones going first,
 /// newest first, at most `presence::MAX_HELD`. None before the action is installed.
 pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
-    HERE.get().map(|h| held_to_announce(&h.list())).unwrap_or_default()
+    HERE.get().map(|h| held_to_announce(&h.list().into_iter().map(|s| going_on(&**h, s)).collect::<Vec<_>>())).unwrap_or_default()
 }
 
 /// `held` as an announcement names it: the queued, running and waiting
@@ -184,6 +184,15 @@ pub fn install_held(held: Arc<dyn HeldSessions>) -> bool {
     HELD.set(held).is_ok()
 }
 
+/// `held`, of `here`, as anyone but the start path reads it: one whose turn
+/// was cut short is taken up again within seconds (OC04), so it runs. Read
+/// idle, a chat's follow-up as the daemon starts would begin a second
+/// session beside it (D5, rule 3); the start path keeps one for it.
+fn going_on(here: &dyn HeldSessions, held: HeldSession) -> HeldSession {
+    let cut = held.state == SessionState::Idle && here.work(&held.session).cut.is_some();
+    HeldSession { state: if cut { SessionState::Running } else { held.state }, ..held }
+}
+
 /// The person's sessions on every machine, as routing and naming read them
 /// (U01's `HeldSessions` scope): this machine's own store, and every other
 /// machine's from `others`. Read-only: `put` and `remove` are the store's,
@@ -195,10 +204,10 @@ pub struct Everywhere {
 
 impl HeldSessions for Everywhere {
     fn get(&self, session: &str) -> Option<HeldSession> {
-        self.here.get(session).or_else(|| (self.others)().into_iter().find(|h| h.session == session))
+        self.here.get(session).map(|h| going_on(&*self.here, h)).or_else(|| (self.others)().into_iter().find(|h| h.session == session))
     }
     fn list(&self) -> Vec<HeldSession> {
-        let mut all = self.here.list();
+        let mut all: Vec<HeldSession> = self.here.list().into_iter().map(|h| going_on(&*self.here, h)).collect();
         all.extend((self.others)());
         all
     }

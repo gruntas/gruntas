@@ -710,7 +710,7 @@ impl Inner {
             state: if stopped { SessionState::Ended } else { SessionState::Running },
             chat_turn: false,
         };
-        let work = Work { begun_as: Some(plan.held_as.clone()), cut: None, resumed: self.held.work(&plan.held_as).resumed, ..Work::default() };
+        let work = Work { resumed: self.held.work(&plan.held_as).resumed, ..Work::default() };
         // Held under its harness's id from now on; anything said to it while
         // it waited stays unread until this first turn ends.
         // Never without a record, nor the focus without one: the new takes
@@ -950,7 +950,7 @@ impl Inner {
         };
         held.chat_turn = limits || any_chat(q);
         (held.state, held.ended_ms) = (SessionState::Running, None);
-        self.held.hold(&held.session, held.clone(), Work { begun_as: work.begun_as.clone(), next: kept.clone(), ..Work::default() });
+        self.held.hold(&held.session, held.clone(), Work { next: kept.clone(), ..Work::default() });
         if limits {
             st.chat_running.insert(held.session.clone());
         } else {
@@ -1279,7 +1279,7 @@ impl Inner {
         all.sort_by_key(|h| h.started_ms);
         for h in all {
             let work = self.held.work(&h.session);
-            if let Some(was) = work.begun_as.clone().filter(|was| *was != h.session) {
+            if let Some(was) = h.accepted_as.clone() {
                 self.lock().alias.insert(was, h.session.clone());
             }
             match h.state {
@@ -2688,6 +2688,46 @@ mod tests {
         let dir = crashed_in("again", running());
         let d = daemon(&dir, 1, |e, _| e.fail_deliver = true.into()).up();
         assert_eq!((d.told(), d.state()), (vec![(End::GaveUp, "The turn did not start".to_string())], SessionState::Idle));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04, D5: when a turn ended is written however it was cut short or
+    /// given up on, and gone once the session goes again: a chat's focus
+    /// lasts 15 minutes past it.
+    #[test]
+    fn oc04_a_turn_cut_short_or_given_up_on_says_when_it_ended() {
+        let dir = crashed_in("ended", running());
+        let d = daemon(&dir, 1, NOTHING);
+        let ended = |d: &Daemon| d.store.get(SESSION).unwrap().ended_ms;
+        assert!(ended(&d).is_some(), "with the daemon");
+        let d = d.up();
+        assert_eq!((d.state(), ended(&d)), (SessionState::Running, None), "going on");
+        d.path.turn_over(SESSION, TurnOver::Failed("no".into()));
+        let at = ended(&d);
+        assert!(d.told().last().unwrap().0 == End::GaveUp && at.is_some(), "{:?}", d.told());
+        d.engine.fail_deliver.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(d.say(GO_ON), Decision::Refused(_)));
+        assert_eq!(ended(&d), at, "that one never ran");
+        d.engine.fail_deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        d.say(GO_ON);
+        assert_eq!((d.state(), ended(&d)), (SessionState::Running, None));
+        d.path.turn_over(SESSION, TurnOver::DaemonWent);
+        assert!(d.state() == SessionState::Idle && ended(&d).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// OC04: after a restart a session still answers to the id its start was
+    /// accepted under, which what the chat said of it then names; one begun
+    /// by a gruntas that kept no work beside its record too.
+    #[test]
+    fn oc04_a_session_answers_to_the_id_it_was_accepted_under_after_a_restart() {
+        let accepted = "0190f3c2-0000-7000-8000-00000000acce";
+        let dir = crashed_in("accepted", HeldSession { state: SessionState::Idle, accepted_as: Some(accepted.into()), ..running() });
+        let d = daemon(&dir, 1, NOTHING).up();
+        let to_it = Route::Continue { session: accepted.into(), act: Act::Message };
+        let said = d.path.start(&Request::new("and the docs", Entrance::Terminal), &to_it);
+        assert!(matches!(&said, Decision::Sent(s) if s.session == SESSION), "{said:?}");
+        assert_eq!(d.ran(), ["and the docs"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

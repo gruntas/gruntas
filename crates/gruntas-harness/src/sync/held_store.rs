@@ -310,10 +310,10 @@ mod tests {
         let dir = scratch("place");
         let s = HeldStore::open(&dir);
         s.hold("", HeldSession { session: "accepted".into(), ..fake::held_session() }, Work { start: Some(plan("accepted")), ..Work::default() });
-        s.hold("accepted", fake::held_session(), Work { begun_as: Some("accepted".into()), ..Work::default() });
+        s.hold("accepted", HeldSession { accepted_as: Some("accepted".into()), ..fake::held_session() }, Work::default());
         let on_disk = read(&dir).unwrap();
         assert_eq!(on_disk.iter().map(|h| h.session.as_str()).collect::<Vec<_>>(), [fake::SESSION]);
-        assert_eq!(s.work(fake::SESSION).begun_as.as_deref(), Some("accepted"));
+        assert_eq!((on_disk[0].accepted_as.as_deref(), s.work(fake::SESSION)), (Some("accepted"), Work::default()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

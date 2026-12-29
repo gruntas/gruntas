@@ -181,6 +181,22 @@ fn local_direct(here: FakeHeld, room: usize, request: Request) -> (Decision, usi
     (d, sent.load(Ordering::SeqCst))
 }
 
+/// OC04, D5 rule 3: a chat's follow-up that comes as the daemon starts goes
+/// to the session a restart cut short there, not taken up again yet: it
+/// waits for that turn, and no second session is started.
+#[test]
+fn oc04_a_follow_up_during_a_restart_reaches_the_session_cut_short() {
+    use gruntas_client::direction::hooks::{Cut, Work};
+    let hero = HeldSession { state: SessionState::Idle, entrance: Entrance::Chat, ..held(SESSION, "Calm the hero", "cloud", StartedBy::Chat, Profile::Chat) };
+    let follow = || with("make the hero darker in cloud", Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message: 7 }));
+    let cut = FakeHeld::with(vec![hero.clone()]);
+    cut.work.lock().unwrap().insert(SESSION.into(), Work { cut: Some(Cut::Restart), ..Work::default() });
+    let (d, _) = local_direct(cut, 1, follow());
+    assert!(matches!(&d, Decision::Sent(s) if s.session == SESSION), "{d:?}");
+    let (d, _) = local_direct(FakeHeld::with(vec![hero]), 1, follow());
+    assert!(matches!(d, Decision::Started(_)), "idle with nothing to go on with, as before: {d:?}");
+}
+
 #[test]
 fn u11_the_daemon_holding_a_chat_started_session_refuses_its_start_before_any_direct_leaves() {
     // Layer 1 (D13): the request from inside the chat-started session
