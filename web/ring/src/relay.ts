@@ -5,8 +5,9 @@
 //                   one fixed-template message with one Open button (what a
 //                   CLI before the chat sends, D22).
 //   POST /send      the registry's chat send, under the shared secret: a
-//                   message with its label and buttons, an edit of one, the
-//                   typing action, or the acknowledgement of a button press.
+//                   message with its label and buttons, an edit of one, a
+//                   pin of one, the typing action, or the acknowledgement of
+//                   a button press.
 //   POST /telegram  the Bot API's webhook, under Telegram's secret-token
 //                   header: each update from a private chat (a message, a
 //                   reply, a button press) is forwarded to the registry's
@@ -212,6 +213,7 @@ export type Button = { kind: "press"; text: string; reference: string } | { kind
 export type Send =
   | { kind: "message"; chat: number; label?: Label; text: string; buttons: Button[]; fingerprint?: string; ring?: RingClass; silent: boolean }
   | { kind: "edit"; chat: number; message: number; label?: Label; text: string }
+  | { kind: "pin"; chat: number; message: number; replaces?: number }
   | { kind: "typing"; chat: number }
   | { kind: "ack"; callback: string; text?: string };
 
@@ -273,6 +275,12 @@ export function parseSend(body: string): Send | null {
   }
   if (!isChat(o.chat)) return null;
   if (o.kind === "typing") return only(o, "kind", "chat") ? { kind: "typing", chat: o.chat } : null;
+  if (o.kind === "pin") {
+    if (!only(o, "kind", "chat", "message", "replaces") || !isMessageId(o.message)) return null;
+    if (!("replaces" in o)) return { kind: "pin", chat: o.chat, message: o.message };
+    // One replacing itself would end up unpinned.
+    return isMessageId(o.replaces) && o.replaces !== o.message ? { kind: "pin", chat: o.chat, message: o.message, replaces: o.replaces } : null;
+  }
   if (typeof o.text !== "string" || o.text.trim() === "") return null;
   let label: Label | undefined;
   if ("label" in o) {
@@ -466,12 +474,35 @@ async function plainIfRefused(env: Env, method: string, text: { text: string; en
   return sent;
 }
 
+/** Whether Telegram's refusal of a pin is the chat's own, the same however often it is asked. */
+const refusedByChat = (c: Called) => c.status === 400 || c.status === 403;
+
+/**
+ * A message pinned without a notification, then the one it replaces unpinned,
+ * so the chat has one pinned count. A chat that refuses the pin is an answer
+ * (`pinned: false`), not an error to try again, and what was pinned stays.
+ * Safe to send again: a message pinned already is pinned, and one Telegram
+ * refuses to unpin (gone, or unpinned by the person) is taken to be no longer
+ * in the way: asking again would change nothing.
+ */
+async function pin(env: Env, r: Extract<Send, { kind: "pin" }>): Promise<Response> {
+  const on = await call(env, "pinChatMessage", { chat_id: r.chat, message_id: r.message, disable_notification: true });
+  const already = on.status === 400 && /not[ _]modified/i.test(on.description ?? "");
+  if (on.status !== 200 && !already) return refusedByChat(on) ? Response.json({ pinned: false }) : botError(on.status, on.retry);
+  if (r.replaces !== undefined) {
+    const off = await call(env, "unpinChatMessage", { chat_id: r.chat, message_id: r.replaces });
+    if (off.status !== 200 && !refusedByChat(off)) return botError(off.status, off.retry);
+  }
+  return Response.json({ pinned: true });
+}
+
 async function chatSend(req: Request, env: Env): Promise<Response> {
   const refused = await registry(req, env);
   if (refused) return refused;
   const body = await read(req, SEND_MAX_BYTES);
   const r = body === null ? null : parseSend(body);
   if (!r) return status(400);
+  if (r.kind === "pin") return pin(env, r);
   let sent: Called;
   switch (r.kind) {
     case "message": {
@@ -532,8 +563,8 @@ const obj = (v: unknown): Obj | null => (typeof v === "object" && v !== null && 
 
 /**
  * What to forward for an update, or null to drop it: anything but a message
- * or a button press in a private chat, an edited message, a press whose data
- * is not a reference. What was typed is read only to be forwarded.
+ * or a button press in a private chat, an edited message, the note that a
+ * message was pinned, a press whose data is not a reference. What was typed is read only to be forwarded.
  */
 export function forwardOf(body: string): Forward | null {
   let u: Obj | null;
@@ -558,6 +589,8 @@ export function forwardOf(body: string): Forward | null {
   const from = obj(msg?.from);
   if (!msg || chat?.type !== "private" || !isChat(chat.id) || !isChat(from?.id) || !isMessageId(msg.message_id)) return null;
   const at = { update, chat: chat.id, from: from.id, message: msg.message_id };
+  // Telegram's own note that a message was pinned is nothing the person said.
+  if ("pinned_message" in msg) return null;
   if (typeof msg.text !== "string") return { kind: "not_text", ...at };
   if (/^\/start(@\w+)?(\s|$)/.test(msg.text)) return { kind: "start", ...at };
   const to = obj(msg.reply_to_message);
