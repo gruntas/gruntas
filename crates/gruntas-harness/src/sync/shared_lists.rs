@@ -561,6 +561,9 @@ impl Shared {
     fn live(&self, m: &mut Mirror, now: jiff::Timestamp) -> (HashSet<String>, HashSet<String>, bool) {
         let heads: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::Head).map(|(id, _)| id.clone()).collect();
         let (mut out, mut elsewhere, mut any) = (HashSet::new(), HashSet::new(), false);
+        // What each machine's heartbeat says of its head; none when they
+        // can't be read, and a head is then fresh as it was just written.
+        let beats = self.k.api.list_presences().map(|p| super::status_store::beats(&p, &self.k.keys, &self.k.chain)).unwrap_or_default();
         let within = |at: jiff::Timestamp, most: i64| now.duration_since(at).as_secs() < most;
         for id in heads {
             let (Some(rid), Some(e)) = (RecordId::parse(&id), m.live.get(&id)) else { continue };
@@ -574,7 +577,8 @@ impl Shared {
             any = true;
             let Ok(published) = h.published_at.parse::<jiff::Timestamp>() else { continue };
             let lapse = LAPSE.as_secs() as i64;
-            if within(received.min(updated), lapse) && within(published, lapse + store::fold::CLOCK_SKEW_SECONDS) {
+            let vouched = beats.get(&opened.signer.to_string().to_ascii_lowercase()).is_some_and(|b| super::status_store::vouches(b, opened.version, now));
+            if vouched || (within(received.min(updated), lapse) && within(published, lapse + store::fold::CLOCK_SKEW_SECONDS)) {
                 let named = h.records.into_iter().filter(|r| r.kind == Kind::Session).map(|r| r.id);
                 if opened.signer == self.k.device {
                     out.extend(named);

@@ -15,6 +15,8 @@
 //! head's body, which lists them: listing them lets a reader name the
 //! record withheld, not only that one was.
 
+use crate::device_chain::Chain;
+use crate::e2e::{self, DeviceId, SigningKey};
 use super::{IdKey, Kind, Opened, Reader, RecordId, Refusal, Sealed, Stored, Write, Writer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,51 @@ pub struct Head {
     pub published_at: String,
     /// Every session and change-log record the device writes, sorted by id.
     pub records: Vec<HeadEntry>,
+}
+
+/// What a machine's heartbeat says of its head (`Announcement::head_beat`):
+/// the version its head record is at, as of `at_ms` by the machine's clock,
+/// signed by the machine. A head nothing changed in need not be written
+/// again to be fresh: the heartbeat vouches for the one served. A registry
+/// that serves an older head than the beat names is caught, as is an old
+/// beat replayed, by its signed time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Beat {
+    pub version: u64,
+    pub at_ms: i64,
+    /// Ed25519 over the label, the device's id, `version` and `at_ms`, hex.
+    pub signature: String,
+}
+
+/// A beat's signature is never another record's.
+const LABEL_BEAT: &[u8] = b"gruntas/head-beat/v1";
+
+fn beat_message(device: &DeviceId, version: u64, at_ms: i64) -> Vec<u8> {
+    [LABEL_BEAT, &device.0, &version.to_be_bytes(), &at_ms.to_be_bytes()].concat()
+}
+
+impl Beat {
+    /// `device`'s word at `at_ms` that its head is at `version`.
+    pub fn sign(device: &DeviceId, version: u64, at_ms: i64, key: &SigningKey) -> Beat {
+        Beat { version, at_ms, signature: e2e::hex(&key.sign(&beat_message(device, version, at_ms))) }
+    }
+
+    /// Whether `device`, on the reader's verified list, signed it.
+    pub fn verified(&self, device: &DeviceId, chain: &Chain) -> bool {
+        let signature = e2e::unhex(&self.signature).and_then(|s| <[u8; 64]>::try_from(s).ok());
+        let signer = chain.devices().iter().find(|d| d.id() == *device).map(|d| d.signing);
+        signature.zip(signer).is_some_and(|(s, key)| key.verify(&beat_message(device, self.version, self.at_ms), &s).is_ok())
+    }
+
+    /// Whether it makes a head served at `version` fresh at `now_ms`, by the
+    /// reader's clock: that head is the one it names or a later one, and it
+    /// was said within `lapse_ms`, give or take the two clocks' `skew_ms`.
+    /// That the registry had it just now is the caller's to know.
+    pub fn vouches(&self, version: u64, now_ms: i64, lapse_ms: i64, skew_ms: i64) -> bool {
+        let age = now_ms.saturating_sub(self.at_ms);
+        version >= self.version && age <= lapse_ms.saturating_add(skew_ms) && age >= -skew_ms
+    }
 }
 
 /// What a reader found holding what it was served of a device to that

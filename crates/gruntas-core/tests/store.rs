@@ -734,3 +734,26 @@ fn ob13b_a_machine_announcement_opens_only_as_its_device_s() {
     // Bytes the registry made up.
     assert!(open_machine_added(&Stored { sealed: vec![0; 1024], ..stored }, &ids, &r, &bravo).is_err());
 }
+
+/// A heartbeat's word on a head stands only as its own device signed it:
+/// not another device's, not at another version, time or device.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_head_beat_stands_only_as_its_device_signed_it() {
+    use gruntas_core::assistant::fake::Person;
+    use gruntas_core::store::head::Beat;
+    let p = Person::new("user-1", &["alpha", "bravo"]);
+    let (alpha, bravo) = (p.device("alpha"), p.device("bravo"));
+    let beat = Beat::sign(&alpha.id(), 7, 1_000_000, &alpha.signing);
+    assert!(beat.verified(&alpha.id(), &p.chain));
+    assert!(!beat.verified(&bravo.id(), &p.chain), "about another device");
+    assert!(!Beat::sign(&alpha.id(), 7, 1_000_000, &bravo.signing).verified(&alpha.id(), &p.chain), "signed by another");
+    assert!(!Beat { version: 8, ..beat.clone() }.verified(&alpha.id(), &p.chain));
+    assert!(!Beat { at_ms: 1_000_001, ..beat.clone() }.verified(&alpha.id(), &p.chain));
+    assert!(!Beat { signature: "zz".into(), ..beat.clone() }.verified(&alpha.id(), &p.chain));
+
+    let vouches = |version, now| beat.vouches(version, now, 30_000, 300_000);
+    assert!(vouches(7, 1_010_000) && vouches(8, 1_010_000));
+    assert!(!vouches(6, 1_010_000), "the registry served an older head");
+    assert!(!vouches(7, 1_000_000 + 330_001) && !vouches(7, 1_000_000 - 300_001));
+}

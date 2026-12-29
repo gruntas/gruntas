@@ -119,6 +119,12 @@ pub struct Announcement {
     /// a host older than it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    /// Its signed word that its head in the central store is at the version
+    /// it names, as of now (`store::head::Beat`). None from a host older
+    /// than it, whose head is fresh only as it was just written; one this
+    /// device cannot read reads as none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub head_beat: Option<crate::store::head::Beat>,
     /// The assistant record's format it reads (`assistant::attributed::
     /// FORMAT`, the Telegram spec's D14). 0 from a host older than the
     /// attributed record, which refuses the assistant's actions:
@@ -560,6 +566,8 @@ impl Announcement {
             not_accepting_reason: self.not_accepting_reason,
             assistant_record: 0,
             capabilities: Vec::new(),
+            // About the person's own store.
+            head_beat: None,
             teammates: Some(offer),
             auto_upgrade: None,
             asleep: self.asleep,

@@ -34,10 +34,12 @@ use gruntas_core::user_key::UserKeys;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How long a machine's head counts as fresh after the registry took it:
-/// the presence lapse (the harness's `announce::TTL`, 30 s), as boards are
-/// read (D8).
-pub const LAPSE_MS: i64 = 30_000;
+/// How long a machine's head counts as fresh after the registry took it. A
+/// browser reads no heartbeat, which vouches for a head between its writes
+/// (`gruntas_core::store::head::Beat`), and a machine writes a head nothing
+/// changed in every 5 minutes: so that, and a minute for one that is late.
+/// Under `CONTINUE_AFTER_MS`, so what the inbox offers is not brought on.
+pub const LAPSE_MS: i64 = 6 * 60_000;
 
 /// How long a holder's machine is offline before the inbox offers to
 /// continue its session on another machine (D18).
