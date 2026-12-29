@@ -122,6 +122,11 @@ pub(super) fn apply(wt: &Worktree, to: &Path, by: Approval) -> Result<Applied, E
     if wt.path.canonicalize().is_ok_and(|p| p == top) {
         return Err(Error::Failed(format!("{} is the worktree itself: name the checkout its changes go to", to.display())));
     }
+    // Where a chat's commands ran, no git looks into a repository they may
+    // have made: the snapshot's `add` would.
+    if super::confined(&wt.path) {
+        super::none_nested(&wt.path)?;
+    }
     // Edits inside a submodule are in no commit of the worktree's.
     if has_submodules(&wt.path) {
         let mut inside: Vec<String> = submodule_changes(&wt.path, "", 0)?.lines().filter_map(|l| l.split_once(": ")).map(|(sub, _)| sub.trim_end_matches('/').to_string()).collect();

@@ -401,8 +401,11 @@ fn ahead(dir: &Path, oid: &str, default: &str) -> Option<usize> {
     .ok()
 }
 
+/// Whether anything there is uncommitted. No nested repository is looked
+/// into: git would run a filter named by the config of one that a session's
+/// command made.
 fn dirty(dir: &Path) -> bool {
-    git_read(dir, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty())
+    git_read(dir, &["status", "--porcelain", "--ignore-submodules=dirty"]).is_some_and(|s| !s.is_empty())
 }
 
 /// Commit `oid`, `branch`'s, pushed to the branch of its name at `url`,

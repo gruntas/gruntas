@@ -427,3 +427,40 @@ fn a_teammates_task_leading_its_git_file_elsewhere_runs_nothing_in_worktrees_or_
         assert!(!wt.exists());
     }
 }
+
+/// What a chat's command can leave in the worktree `dir`: a repository whose
+/// config names a filter that writes `ran`, which git's status would run.
+fn plant(dir: &Path, ran: &Path) {
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
+    std::fs::write(sub.join("f"), "one").unwrap();
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-q", "-m", "theirs"]);
+    git(dir, &["add", "sub"]);
+    git(dir, &["commit", "-q", "-m", "planted"]);
+    git(&sub, &["config", "filter.evil.clean", &format!("touch '{}'; cat", ran.display())]);
+    // As long as it was, so git has to read it to tell.
+    std::fs::write(sub.join("f"), "two").unwrap();
+}
+
+/// OC01: `gruntas worktrees`, run while a chat's command does, runs nothing
+/// that command left in its worktree, and says it can't tell what changed.
+#[test]
+fn oc01_listing_runs_nothing_a_chats_command_left() {
+    if !has_git() {
+        return;
+    }
+    let b = Sandbox::new("planted");
+    let ran = b.root.join("ran");
+    let (w, _held) = gruntas_harness::worktree::create_held(&b.repo(), &b.worktrees(), "s-chat").unwrap();
+    plant(&w.path, &ran);
+    let listed = b.json(&["worktrees", "--json"]);
+    assert!(!ran.exists(), "the planted repository's filter ran");
+    let r = row(&listed, &w.hex);
+    assert_eq!((&r["live"], &r["dirty"]), (&Value::Bool(true), &Value::Null), "{r}");
+    // It would have: git's own status runs it.
+    git(&w.path, &["status", "--porcelain"]);
+    assert!(ran.exists(), "nothing was planted");
+}

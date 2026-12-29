@@ -25,7 +25,7 @@
 //! directories and hooks, never the repository's. `SafeAllow` adds the repository's own allow
 //! rules (its allow profile, which apply only once it is trusted), in both
 //! dial modes, as long as its settings files are what they were when the
-//! session started (`Pin`). `Chat` (D13) is the layer alone: no allow rule of any
+//! session started (`Pin`). `Chat` (D13) is the layer alone, or any confined command (below): no allow rule of any
 //! source, no grant (remembered or for the session, and none offered to
 //! remember), no directory the settings add, and no settings hook.
 //!
@@ -45,6 +45,18 @@
 //! edit, so the safe profile runs whatever the session writes into its
 //! tests, scripts and build files. Chat starts run in an OS sandbox for
 //! that reason.
+//!
+//! **Which commands a chat's profile runs** (`Commands`; D13 as amended on
+//! 2026-12-27) depends on what they run in, which the host decides each
+//! turn (`confine`): any, for a session started from a chat in a project
+//! whose authorization stands, on a harness that confines them; the safe
+//! profile's list, confined too, once it ran out; none, where they cannot
+//! be confined. Under `Commands::Any` a command is still asked about when it
+//! is a push that is not the session's branch to `origin`, a forge's CLI
+//! (`gh`, `glab`: what merges), or a line a deny or ask rule may hold
+//! though it is not spelled as the rule is. Those questions read the line
+//! alone and stop no script that does the same: that a push or a merge
+//! fails there is the sandbox's doing, which holds no login.
 
 use super::rules::{self, Access, Call, Kind, Simple};
 use super::Policy;
@@ -64,6 +76,23 @@ pub struct Started {
     /// their allow rules, directories, hooks, setup command or rollover is
     /// believed, and Claude Code is handed none of them.
     pub moved: bool,
+    /// The commands it runs unasked.
+    pub commands: Commands,
+    /// Why it runs none (`Commands::Ask`), for the question to say.
+    pub why: Option<String>,
+}
+
+/// The commands a started session's profile runs without asking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Commands {
+    /// None: they cannot be confined, or are not known to be.
+    Ask,
+    /// The safe profile's: git, tests and builds.
+    #[default]
+    Listed,
+    /// Any, but what this module's notes say: only where each runs in the
+    /// sandbox `confine` lays out.
+    Any,
 }
 
 /// What a started session's repository settings were when it started: each
@@ -154,8 +183,34 @@ impl Policy {
             _ if moved => self.loaded.drop_repo(),
             _ => {}
         }
-        self.started = Some(Started { profile, branch: branch.filter(|b| !b.is_empty()).map(String::from), moved });
+        self.started = Some(Started { profile, branch: branch.filter(|b| !b.is_empty()).map(String::from), moved, commands: Commands::default(), why: None });
         self
+    }
+
+    /// This started session's policy, its profile running `commands`
+    /// unasked. `Commands::Any` is a chat's profile's alone: any other keeps
+    /// its list.
+    pub fn running(mut self, commands: Commands) -> Policy {
+        if let Some(s) = &mut self.started {
+            s.commands = if commands == Commands::Any && !s.chat() { Commands::Listed } else { commands };
+        }
+        self
+    }
+
+    /// This started session's policy, a question about a command saying
+    /// `why` every one is asked about.
+    pub fn asking(mut self, why: Option<String>) -> Policy {
+        if let Some(s) = &mut self.started {
+            s.why = why;
+        }
+        self
+    }
+
+    /// The worktree of a session held to a chat's limits, whose own path on
+    /// a command line is not a mention of a worktree
+    /// (`tooling_guard::unread_in`).
+    pub(crate) fn chats_own(&self) -> Option<&std::path::Path> {
+        self.started.as_ref().filter(|s| s.chat()).map(|_| self.cwd.as_path())
     }
 
     /// The mode a turn runs in under this policy: `asked`, but under a
@@ -299,9 +354,58 @@ pub(super) fn allows(p: &Policy, call: &Call, outside: bool) -> bool {
         Access::Read(ps) => !ps.is_empty() && !outside,
         // Under the worktree itself, not a directory the settings add.
         Access::Edit(ps) => !ps.is_empty() && !outside && ps.iter().all(|e| e.starts_with(&p.cwd) && !e.components().any(|c| c == std::path::Component::ParentDir)),
-        Access::Bash(cmd) => rules::writing_units(cmd, &p.cwd).is_some_and(|units| bash_allows(p, &units, started.branch.as_deref())),
+        Access::Bash(cmd) => {
+            let listed = || rules::writing_units(cmd, &p.cwd).is_some_and(|units| bash_allows(p, &units, started.branch.as_deref()));
+            match started.commands {
+                Commands::Ask => false,
+                Commands::Listed => listed(),
+                Commands::Any => listed() || confined_allows(p, cmd),
+            }
+        }
         _ => false,
     }
+}
+
+/// Whether a confined command line `cmd` runs unasked under `Commands::Any`,
+/// the deny and ask rules that match it having been asked already
+/// (`Gate::judged`), as is a line gruntas cannot read where any Bash rule
+/// exists. What the sandbox does not hold is asked about here:
+///
+/// - a push, and a forge's CLI, wherever the line names one. This is a
+///   courtesy, not a boundary: a script the line runs can hold either, and
+///   is not asked about. The boundary is the sandbox, which has no login for
+///   them (`confine::prepare` refuses a clone that carries one); the person
+///   is asked rather than shown the failure. On a line gruntas cannot read,
+///   by its words alone;
+/// - a line a Bash rule may mean spelled another way (`rule_reordered`);
+/// - a line that names, or may reach, a file a Read or Edit rule holds
+///   (`names_held`). As under the safe profile, what a program does past
+///   the words it is given is not seen.
+fn confined_allows(p: &Policy, cmd: &str) -> bool {
+    // The last two are words too: only as the program a form runs.
+    const FORGES: [&str; 4] = ["gh", "glab", "hub", "tea"];
+    if cmd.trim().is_empty() || names_held(p, cmd) {
+        return false;
+    }
+    let parsed = rules::split(cmd);
+    if parsed.opaque {
+        let words: Vec<&str> = cmd.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).collect();
+        return !words.iter().any(|w| FORGES[..2].contains(w)) && !(words.contains(&"git") && words.iter().any(|w| matches!(*w, "push" | "send-pack")));
+    }
+    parsed.commands.iter().all(|c| {
+        !rule_reordered(p, c)
+            && rules::forms(c).iter().all(|f| {
+                // The program itself, or one a wrapper this build does not
+                // know runs from its words.
+                let git = f.iter().position(|w| rules::basename(w) == "git");
+                let pushes = git.is_some_and(|g| match rules::git_subcommand(&f[g + 1..]) {
+                    // An alias on the line may be a push.
+                    Some((sub, _)) => matches!(sub, "push" | "send-pack") || f.iter().any(|w| w.to_ascii_lowercase().contains("alias.")),
+                    None => f[g + 1..].iter().any(|w| matches!(w.as_str(), "push" | "send-pack")),
+                });
+                !pushes && !f.first().is_some_and(|w| FORGES.contains(&rules::basename(w))) && !f.iter().any(|w| FORGES[..2].contains(&rules::basename(w)))
+            })
+    })
 }
 
 /// Whether the safe profile runs every one of `units`, a line's commands.

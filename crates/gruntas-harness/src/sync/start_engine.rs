@@ -30,7 +30,8 @@
 //! - **The sandbox** (D13): a chat-held start or turn is fenced
 //!   (`Command::Prompt::fenced`), as a `gruntas run --unattended` session
 //!   is: the Claude Code and Codex engines run it in their OS sandbox, the
-//!   gruntas home hidden. A machine whose sandbox cannot run (`sandbox`,
+//!   gruntas home hidden, and with it everything of the person's but the
+//!   session's project (`confine`, which the host lays out each turn). A machine whose sandbox cannot run (`sandbox`,
 //!   `sandbox::enforcer`) runs none: the start path refuses `no_sandbox`.
 //! - **Room**: the agent slots this machine announces, whoever's sessions
 //!   take them, read as the Placer reads them (`placement::room_in`).

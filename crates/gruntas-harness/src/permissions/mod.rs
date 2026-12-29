@@ -565,7 +565,7 @@ impl Gate {
             return Verdict::Ask { reason: "gruntas cannot read exactly which programs it runs (a comment, a substitution, a name the shell computes or a line it builds), so a deny or ask rule could not hold it".into(), remember: Vec::new() };
         }
         if let Access::Bash(cmd) = &call.access {
-            if crate::tooling_guard::unread(cmd, true) {
+            if crate::tooling_guard::unread_in(cmd, p.chats_own(), true) {
                 return Verdict::Ask { reason: crate::tooling_guard::UNREAD.into(), remember: Vec::new() };
             }
             // A word the shell expands may make a deny or ask rule match
@@ -584,7 +584,9 @@ impl Gate {
             return Verdict::Allow(Opens::default());
         }
         let out = |ps: &[PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+        let held = p.started.as_ref().filter(|s| s.commands == profile::Commands::Ask).and_then(|s| s.why.as_deref());
         let reason = match &call.access {
+            Access::Bash(_) if held.is_some() => format!("every command of this session asks first: {}", held.unwrap_or_default()),
             Access::Read(_) if outside.is_empty() => return Verdict::Allow(Opens::default()),
             Access::Read(_) => format!("it reads outside the working directory {} ({})", p.cwd.display(), out(&outside)),
             Access::Edit(_) if !outside.is_empty() => format!("it changes files outside the working directory {} ({})", p.cwd.display(), out(&outside)),

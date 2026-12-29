@@ -740,7 +740,7 @@ pub fn guarded(h: PluginHarness, event: &HookEvent) -> Option<String> {
         let why = crate::base_guard::refusal(command, at).or_else(|| crate::paste_guard::plugin_guard(command, at)).or_else(|| crate::tooling_guard::unread_upload(command).map(String::from));
         return why.map(|why| crate::paste_guard::deny(&why).to_string());
     }
-    crate::paste_guard::bash_answer(command, Path::new(cwd), false, h == PluginHarness::Claude).map(|v| v.to_string())
+    crate::paste_guard::bash_answer(command, Path::new(cwd), None, false, h == PluginHarness::Claude).map(|v| v.to_string())
 }
 
 /// The events that place Claude Code's worktrees: run to the end, not

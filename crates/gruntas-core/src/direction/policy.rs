@@ -12,14 +12,18 @@
 //!
 //! 1. this machine has an OS sandbox (Linux today: `sandboxed`), first,
 //!    so a Mac is never sent to an opt-in that could not help;
-//! 2. the project is opted in on this machine (`gruntas trust --chat`,
-//!    kept on the machine, never in the repo: `opted_in`);
+//! 2. the project is authorized on this machine (`gruntas trust --chat`,
+//!    kept on the machine, never in the repo: `opted_in`), within the last
+//!    `failure::OPT_IN_DAYS` days: past them the start is refused with the
+//!    command that renews it (`OptIn::Expired`);
 //! 3. the person has started fewer than `failure::CHAT_STARTS_A_DAY` from a
 //!    chat today, counted here, on the machine that runs the work
 //!    (`ChatStarts`).
 //!
-//! It runs under `Profile::Chat`: the safe profile's rules only, never the
-//! repo's allow profile. What else that profile means is held elsewhere:
+//! It runs under `Profile::Chat`: never the repo's allow profile. In a
+//! sandbox that hides all but its project it runs any command, on a harness
+//! that can be held to one, for as long as the authorization stands; else
+//! the safe profile's rules only (the harness's `confine`). What else that profile means is held elsewhere:
 //! the permission check (U04) applies it, the PR (U10) ends it and nothing
 //! merges, and a permission prompt's Allow from a chat already takes Face
 //! ID (the chat-first Telegram spec's D4, `sync::acts`), while a rule never
@@ -105,6 +109,17 @@ pub trait ChatStarts: Send + Sync {
     fn take(&self, cap: usize) -> Result<(), Refusal>;
 }
 
+/// Whether a project takes sessions from a chat on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptIn {
+    /// Never authorized here, or taken back.
+    No,
+    /// Authorized more than `failure::OPT_IN_DAYS` days ago, or by a record
+    /// that does not say when.
+    Expired,
+    Yes,
+}
+
 /// This machine's held session by its id.
 pub type Lookup<'a> = Box<dyn Fn(&str) -> Option<HeldSession> + Send + Sync + 'a>;
 
@@ -113,9 +128,9 @@ pub struct Policy<'a> {
     /// This machine's held session by its id (its own store, never another
     /// machine's).
     pub held: Lookup<'a>,
-    /// Whether the project, by its name, is opted in to chat starts on this
-    /// machine.
-    pub opted_in: Box<dyn Fn(&str) -> bool + Send + Sync + 'a>,
+    /// Whether the project, by its name, is authorized for chat starts on
+    /// this machine now.
+    pub opted_in: Box<dyn Fn(&str) -> OptIn + Send + Sync + 'a>,
     /// Whether this machine has an OS sandbox that works.
     pub sandboxed: bool,
     pub starts: Box<dyn ChatStarts + 'a>,
@@ -173,8 +188,10 @@ impl StartPolicy for Policy<'_> {
                 if !self.sandboxed {
                     return PolicyAnswer::Refuse(no_sandbox());
                 }
-                if !(self.opted_in)(&ask.project) {
-                    return PolicyAnswer::Refuse(failure::not_opted_in(&ask.project));
+                match (self.opted_in)(&ask.project) {
+                    OptIn::Yes => {}
+                    OptIn::No => return PolicyAnswer::Refuse(failure::not_opted_in(&ask.project)),
+                    OptIn::Expired => return PolicyAnswer::Refuse(failure::opt_in_expired(&ask.project)),
                 }
                 match self.starts.take(failure::CHAT_STARTS_A_DAY) {
                     Ok(()) => PolicyAnswer::Allow(Profile::Chat),
@@ -210,7 +227,7 @@ mod tests {
     use crate::direction::Harness;
 
     fn policy<'a>(opted_in: bool, sandboxed: bool, today: usize, held: &'a FakeHeld) -> Policy<'a> {
-        Policy { held: Box::new(|s| held.get(s)), opted_in: Box::new(move |_| opted_in), sandboxed, starts: Box::new(Counted(std::sync::Mutex::new(today))) }
+        Policy { held: Box::new(|s| held.get(s)), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed, starts: Box::new(Counted(std::sync::Mutex::new(today))) }
     }
 
     struct Shared<'a>(&'a Counted);
@@ -280,6 +297,23 @@ mod tests {
         assert_eq!(p.may(&ask(Turn::Turn, Entrance::Mcp, StartedBy::Terminal, Some(Origin::Session { session: SESSION.into() }), Some(OTHER))), PolicyAnswer::Allow(Profile::Chat));
         // A turn of a chat-started session is always under a chat's limits.
         assert_eq!(p.may(&ask(Turn::Turn, Entrance::Terminal, StartedBy::Chat, None, Some(SESSION))), PolicyAnswer::Allow(Profile::Chat));
+    }
+
+    /// D13: an authorization that ran out refuses a chat start with one line
+    /// and the one command that renews it, uncounted; a terminal's start and
+    /// a turn of a session already running need none.
+    #[test]
+    fn d13_an_expired_authorization_refuses_a_chat_start_with_the_command_that_renews_it() {
+        let store = FakeHeld::with(vec![fake::held_session()]);
+        let count = Counted::default();
+        let p = Policy { opted_in: Box::new(|_| OptIn::Expired), starts: Box::new(Shared(&count)), ..policy(true, true, 0, &store) };
+        let PolicyAnswer::Refuse(r) = p.may(&ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None)) else { panic!("an expired authorization starts") };
+        assert_eq!(r, failure::opt_in_expired("gruntas"));
+        assert_eq!((r.line.lines().count(), r.fix.command.as_str()), (1, failure::OPT_IN_COMMAND));
+        assert_ne!(r.line, failure::not_opted_in("gruntas").line, "it says it ran out");
+        assert_eq!(*count.0.lock().unwrap(), 0, "not counted");
+        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
+        assert_eq!(p.may(&ask(Turn::Turn, Entrance::Chat, StartedBy::Chat, None, Some(SESSION))), PolicyAnswer::Allow(Profile::Chat), "a running session goes on, asking");
     }
 
     /// D4, D13: a chat start gets the safe profile without the repo's

@@ -4,7 +4,7 @@ use crate::sync::start::fakes::FakeEngine;
 use crate::sync::start_place::DaemonPlace;
 use gruntas_client::direction::fake::{self, FakeAction, FakeHeld, OTHER, SESSION};
 use gruntas_client::direction::hooks::{End, Profile, StartedBy};
-use gruntas_client::direction::policy::{Counted, Policy};
+use gruntas_client::direction::policy::{Counted, OptIn, Policy};
 use gruntas_client::direction::{Decision, Entrance, Intent, Origin};
 use gruntas_client::host_command::HostCommand;
 use gruntas_client::presence::{AnnouncedRepository, Announcement, Capacity, Slots};
@@ -165,7 +165,7 @@ fn local_direct(here: FakeHeld, room: usize, request: Request) -> (Decision, usi
         Ok(Some(HostAnswer::Directed(Box::new(fake::started()))))
     };
     let h = here.clone();
-    let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| true), sandboxed: true, starts: Box::new(Counted::default()) });
+    let policy = Arc::new(Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| OptIn::Yes), sandboxed: true, starts: Box::new(Counted::default()) });
     let (action, _path) = build(Parts {
         here,
         others,
@@ -437,11 +437,58 @@ fn oc03_files_changed_is_told_from_the_commit_the_worktree_was_made_at() {
     git(&["update-ref", "refs/remotes/origin/work", "HEAD"]);
     assert!(!worktree_changed(&held));
     assert_eq!(files_changed(&held), Some(true), "pushed");
+    record(&git(&["rev-parse", "HEAD"]));
+    assert_eq!(files_changed(&held), Some(false));
+    std::fs::write(dir.join(".git/info/exclude"), ".gitmodules\n").unwrap();
+    std::fs::write(dir.join(".gitmodules"), "").unwrap();
+    assert_eq!(files_changed(&held), None, "a submodule's own files are not looked at");
     record("0000000000000000000000000000000000000001");
     assert_eq!(files_changed(&held), None, "git can't compare");
     std::fs::remove_dir_all(dir.join(".git")).unwrap();
     std::fs::write(dir.join(".git"), "gitdir: /nowhere").unwrap();
     assert_eq!(files_changed(&held), None, "git fails");
     assert_eq!(files_changed(&HeldSession { worktree: String::new(), ..held }), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// OC01, OC03: "how is it going?" is answered while a chat's command runs,
+/// and git, run for it outside the sandbox, runs nothing that a repository
+/// the command made in the worktree names.
+#[cfg(unix)]
+#[test]
+fn oc01_how_it_is_going_runs_nothing_a_command_left_in_the_worktree() {
+    let root = std::env::temp_dir().join(format!("gruntas-oc01-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (repo, hex, ran) = (root.join("0123456789abcdef"), "0a1b2c3d", root.join("ran"));
+    let dir = repo.join(hex);
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let git = |at: &std::path::Path, args: &[&str]| {
+        let o = gruntas_api::git::command(at).unwrap().args(["-c", "user.name=t", "-c", "user.email=t@localhost"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&dir, &["init", "--quiet"]);
+    git(&sub, &["init", "--quiet"]);
+    std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
+    std::fs::write(sub.join("f"), "one").unwrap();
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "--quiet", "-m", "theirs"]);
+    git(&dir, &["add", "sub"]);
+    git(&dir, &["commit", "--quiet", "-m", "first"]);
+    let base = git(&dir, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join(format!("{hex}.json")), serde_json::json!({ "base": base, "session": "s", "created_ms": 1 }).to_string()).unwrap();
+    git(&sub, &["config", "filter.evil.clean", &format!("touch '{}'; cat", ran.display())]);
+    // As long as it was, so git has to read it to tell.
+    std::fs::write(sub.join("f"), "two").unwrap();
+    let held = HeldSession { worktree: dir.display().to_string(), ..fake::held_session() };
+    files_changed(&held);
+    assert!(!ran.exists(), "the planted repository's filter ran");
+    // As its session ends too, where the turn's clean-up kept it.
+    worktree_changed(&held);
+    assert!(!ran.exists(), "the planted repository's filter ran as the session ended");
+    // It would have: git's own status runs it.
+    git(&dir, &["status", "--porcelain"]);
+    assert!(ran.exists(), "nothing was planted");
     let _ = std::fs::remove_dir_all(&root);
 }

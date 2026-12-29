@@ -4,13 +4,16 @@
 //!
 //! `gruntas trust --chat` (Direction D13) also lets the repository take
 //! sessions started from a chat, on this machine: kept in gruntas's home,
-//! never in the repository, set only by a person at a terminal. `--revoke`
-//! takes it back, from anywhere.
+//! never in the repository, given only by a person at a terminal, for
+//! `failure::OPT_IN_DAYS` days, and renewed by the same command. `--list`
+//! says when each ends. `--revoke` takes it back, from anywhere.
 
 use super::Ctx;
 use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
+use gruntas_client::direction::failure::{CHAT_STARTS_A_DAY, OPT_IN_COMMAND, OPT_IN_DAYS};
+use gruntas_client::direction::policy::OptIn;
 use gruntas_harness::start_settings::{self, ChatOptIns};
 use gruntas_harness::trust;
 use gruntas_harness::worktree::manage;
@@ -36,8 +39,20 @@ fn repository(ctx: &Ctx, arg: Option<&str>, revoke: bool) -> Result<PathBuf, Err
         return Err(fail("not_a_directory", format!("{} is not a directory", dir.display())));
     }
     let root = trust::root(&dir);
-    let worktrees = gruntas_api::home::worktrees_root(ctx.io.env).map(|r| manage::list(&r)).unwrap_or_default();
+    // Not judged: that takes git in every worktree on the machine, those a
+    // chat's commands are running in now too, for nothing asked here.
+    let worktrees = gruntas_api::home::worktrees_root(ctx.io.env).map(|r| manage::listed(&r, false)).unwrap_or_default();
     Ok(worktrees.iter().find(|l| !l.missing && l.path.canonicalize().is_ok_and(|p| trust::root(&p) == root)).map_or(root, |l| trust::root(&l.main)))
+}
+
+/// The day `ms` falls on, in this machine's time: `26 January 2027`.
+fn day(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%-d %B %Y").to_string()).unwrap_or_default()
+}
+
+/// `ms` as scripts read it, in UTC.
+fn stamp(ms: i64) -> Option<String> {
+    jiff::Timestamp::from_millisecond(ms).ok().map(|t| t.to_string())
 }
 
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
@@ -62,14 +77,28 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             let shown: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
             let chat: Vec<String> = dirs.iter().filter(|d| chats.opted_in(d)).map(|d| d.display().to_string()).collect();
             let summary = format!("{} trusted director{}", dirs.len(), if dirs.len() == 1 { "y" } else { "ies" });
-            return super::sessions::emit_data(ctx, json!({ "directories": shown, "chat": chat }), summary);
+            // Each authorization to take sessions from a chat, those that
+            // ran out too: when it ends (null when it does not say).
+            let ends: Vec<_> = dirs
+                .iter()
+                .filter_map(|d| match chats.standing(d) {
+                    OptIn::No => None,
+                    s => Some(json!({ "directory": d.display().to_string(), "expires": chats.ends_ms(d).and_then(stamp), "expired": s == OptIn::Expired })),
+                })
+                .collect();
+            return super::sessions::emit_data(ctx, json!({ "directories": shown, "chat": chat, "chat_authorizations": ends }), summary);
         }
         let out = &mut *ctx.io.stdout;
         if dirs.is_empty() {
             let _ = writeln!(out, "No trusted repositories. gruntas trust trusts the one you are in.");
         }
         for d in &dirs {
-            let chat = if chats.opted_in(d) { " · takes sessions from a chat" } else { "" };
+            let chat = match (chats.standing(d), chats.ends_ms(d).map(day)) {
+                (OptIn::No, _) => String::new(),
+                (OptIn::Yes, ends) => format!(" · takes sessions from a chat until {}", ends.unwrap_or_default()),
+                (OptIn::Expired, Some(ended)) => format!(" · took sessions from a chat until {ended}. Renew it there with {OPT_IN_COMMAND}"),
+                (OptIn::Expired, None) => format!(" · its sessions from a chat have expired. Renew it there with {OPT_IN_COMMAND}"),
+            };
             let _ = writeln!(out, "{}{chat}", d.display());
         }
         return Ok(());
@@ -99,27 +128,33 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let at = if ctx.f.chat {
         let person = super::origin::of(ctx) == super::origin::Origin::Person;
         let at = gruntas_client::add_machine::AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
-        Some(at.ok_or_else(|| Problem::new("needs_a_person", "Sessions from a chat are let in at a terminal only").fix("In a terminal, in its clone, run", gruntas_client::direction::failure::OPT_IN_COMMAND))?)
+        Some(at.ok_or_else(|| Problem::new("needs_a_person", "Sessions from a chat are let in at a terminal only").fix("In a terminal, in its clone, run", OPT_IN_COMMAND))?)
     } else {
         None
     };
     // The opt-in first: one that fails leaves the repository as it was,
     // never trusted by a command that errored.
-    // Taken back on failure only when this command put it there.
-    let chat_before = at.is_some() && chats.opted_in(&root);
-    if let Some(at) = at {
-        chats.opt_in(&root, at).map_err(|e| fail("cannot_trust", e))?;
-    }
+    // On failure, what was there before it is put back.
+    let before = at.map(|at| chats.opt_in(&root, at).map_err(|e| fail("cannot_trust", e))).transpose()?;
     if let Err(e) = store.trust(&root) {
-        if at.is_some() && !chat_before {
-            let _ = chats.opt_out(&root);
+        if let Some(before) = before {
+            let _ = chats.restore(&root, before);
         }
         return Err(fail("cannot_trust", e));
     }
+    // Said before a session is started and every command of it asks: why, and
+    // whether on Claude Code alone.
+    #[cfg(unix)]
+    let asks = (at.is_some() && start_settings::sandboxed()).then(|| gruntas_harness::confine::asks_because(&root, &ctx.env("PATH"))).flatten().map(|a| (a.why, a.claude_only));
+    #[cfg(not(unix))]
+    let asks: Option<(String, bool)> = None;
     if ctx.format != Format::Human {
         let mut data = json!({ "directory": shown, "trusted": true });
         if at.is_some() {
+            data["chat_asks_because"] = json!(asks.as_ref().map(|(why, _)| why));
+            data["chat_asks_on"] = json!(asks.as_ref().map(|(_, claude_only)| if *claude_only { vec!["claude"] } else { vec!["claude", "pi"] }));
             data["chat"] = json!(true);
+            data["chat_expires"] = json!(chats.ends_ms(&root).and_then(stamp));
         }
         return super::sessions::emit_data(ctx, data, format!("{shown} is trusted"));
     }
@@ -129,7 +164,15 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         let _ = writeln!(ctx.io.stdout, "It has {}, which a backend or gruntas's agent may now run there.", runs.join(", "));
     }
     if at.is_some() {
-        let _ = writeln!(ctx.io.stdout, "It takes sessions from a chat now, under the safe profile only, at most {} a day.", gruntas_client::direction::failure::CHAT_STARTS_A_DAY);
+        let until = chats.ends_ms(&root).map(day).unwrap_or_default();
+        let _ = writeln!(ctx.io.stdout, "It takes sessions from a chat now, for {OPT_IN_DAYS} days, until {until}, at most {CHAT_STARTS_A_DAY} a day.");
+        let _ = match &asks {
+            None => writeln!(ctx.io.stdout, "On Claude Code and pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Codex they ask you about every command."),
+            Some((why, true)) => writeln!(ctx.io.stdout, "On pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Claude Code, as things are, they ask you about every command: {why}. Once that is put right, they run any there too. On Codex they always ask."),
+            Some((why, false)) => writeln!(ctx.io.stdout, "As things are, they ask you about every command: {why}. Once that is put right, on Claude Code and pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Codex they always ask."),
+        };
+        let _ = writeln!(ctx.io.stdout, "Merges, deploys and anything outside the sandbox still ask you. Chat messages are not signed: whoever can write in your chat can start work here and read this project's code, and any secret kept in it, such as an .env.");
+        let _ = writeln!(ctx.io.stdout, "To renew it, run {OPT_IN_COMMAND} here again. To end it now, gruntas trust --chat --revoke.");
         if !start_settings::sandboxed() {
             let _ = writeln!(ctx.io.stdout, "This machine has no sandbox, so it runs none of them itself.");
         }

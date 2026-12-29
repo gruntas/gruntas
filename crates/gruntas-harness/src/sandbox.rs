@@ -36,10 +36,15 @@
 //! may be in the hidden home), then `<common>/objects`, `refs/heads/gruntas`
 //! and `logs/refs/heads/gruntas` (each made first if missing) and the
 //! worktree's own admin directory writable, and then, read-only on top,
+//! `objects/info`, whose `alternates` would have git outside the sandbox
+//! read, and push, another repository's objects (the directory, not the
+//! file: a fence on the file is undone by renaming its parent), the
+//! worktree's `config.worktree` (made empty if missing, since git outside
+//! the sandbox may run what it names while a command still runs), and
 //! what in them decides
 //! what runs or what another checkout is on: every other entry in
 //! `refs/heads/gruntas` (another agent's branch), and this worktree's
-//! `config.worktree`, `commondir`, `gitdir` and `modules`. The rest of
+//! `commondir`, `gitdir` and `modules`. The rest of
 //! `refs` stays read-only, not just the branches checked out somewhere: a
 //! fence on `refs/heads/main` inside a writable `refs` is undone by
 //! renaming `refs/heads` and making a new one (a mount point cannot be
@@ -166,7 +171,7 @@ pub const HOME: &str = "/tmp/home";
 
 /// Directories under the home holding what signs, logs in or decrypts as
 /// the person: hidden in every profile.
-const CREDENTIALS: [&str; 8] = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh"];
+pub(crate) const CREDENTIALS: [&str; 8] = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh"];
 
 /// The directories inside a writable one that stay read-only: what git,
 /// Claude Code, Codex and gruntas run what they name from.
@@ -248,9 +253,45 @@ pub struct Plan {
     /// named to the command, since its own `HOME` is private. Cargo's
     /// registry credentials in them stay hidden.
     pub toolchains: Vec<(&'static str, PathBuf)>,
+    /// The allow list the plan is held to as well, for a session started
+    /// from a chat (`Plan::over`).
+    pub over: Option<Over>,
+}
+
+/// What `Plan::over` lays a plan over.
+#[derive(Debug, Clone)]
+pub struct Over {
+    /// Replaced by an empty directory, or file, before anything is bound
+    /// back in: the fence's hidden roots, whole.
+    pub hidden: Vec<PathBuf>,
+    /// The session's own, writable: its commands' home.
+    pub scratch: Vec<PathBuf>,
+    /// The commands' whole environment, in place of `env`'s.
+    pub env: Vec<(String, String)>,
 }
 
 impl Plan {
+    /// This plan held to `fence`'s allow list (`confine`): each of its
+    /// hidden roots replaced by an empty one, only its toolchain and the
+    /// workspace read back in them (not the person's skills, nor what a
+    /// link in the worktree passes off as one), its scratch writable,
+    /// `env` the commands' environment, and no network but what is handed
+    /// in. The toolchain homes are not bound whole: a cargo home's config
+    /// may hold a registry's token.
+    pub fn over(mut self, fence: &crate::launch::Fence, env: Vec<(String, String)>) -> Plan {
+        self.lay_over(Over { hidden: fence.hidden.clone(), scratch: fence.scratch.clone(), env }, fence.tools.clone());
+        self
+    }
+
+    fn lay_over(&mut self, over: Over, tools: Vec<PathBuf>) {
+        self.toolchains.clear();
+        // Where the home is spelled through a link, only as it leads: a mount
+        // on the link itself would be made outside the sandbox.
+        let home = self.home.clone();
+        self.readable = tools.into_iter().filter(|t| home.as_ref().is_none_or(|h| t.starts_with(h))).collect();
+        self.over = Some(over);
+    }
+
     /// The plan for `profile` over a session's reach: its working
     /// directory and added directories (`roots`), the skills it reads
     /// (`readable`), the settings directories it keeps (`protected`) and
@@ -282,7 +323,23 @@ impl Plan {
     /// directories and home entries there are when it runs, not those
     /// there were when the session's scope was made.
     pub fn current(&self) -> Plan {
-        Plan::build(self.inputs.clone())
+        let mut plan = Plan::build(self.inputs.clone());
+        if let Some(over) = &self.over {
+            plan.lay_over(over.clone(), self.readable.clone());
+        }
+        plan
+    }
+
+    /// The worktree gruntas made that this plan is laid out in, whatever it
+    /// has checked out: by the branch it is on, or, off one of gruntas's, by
+    /// its admin directory's name, which is its branch's.
+    fn held_worktree(&self) -> Option<ManagedWorktree> {
+        let root = self.inputs.worktrees.as_deref()?;
+        managed_worktree(&self.cwd, root).or_else(|| {
+            let (common, admin) = linked_worktree(&self.cwd, root)?;
+            let hex = admin.file_name()?.to_str()?.to_string();
+            Some(ManagedWorktree { common, admin, hex })
+        })
     }
 
     fn build(inputs: Inputs) -> Plan {
@@ -302,7 +359,7 @@ impl Plan {
         // Every repository in the workspace, nested ones too, and the hooks
         // directory each names: bound read-only, and fenced from the file
         // tools alike.
-        let (fences, refused) = match walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, home, None) {
+        let (fences, refused) = match walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, home, None, false) {
             Ok(r) => (r, None),
             Err(why) => (Fences::default(), Some(why)),
         };
@@ -355,6 +412,7 @@ impl Plan {
             refused,
             repos,
             toolchains,
+            over: None,
         }
     }
 
@@ -365,10 +423,9 @@ impl Plan {
         if self.hidden.iter().any(|h| real.starts_with(h)) {
             return true;
         }
-        match &self.home {
-            Some(home) => real.starts_with(home) && !self.writable.iter().chain(&self.readable).any(|w| real.starts_with(w)),
-            None => false,
-        }
+        let over = self.over.iter().flat_map(|o| &o.hidden);
+        let scratch = self.over.iter().flat_map(|o| &o.scratch);
+        self.home.iter().chain(over).any(|h| real.starts_with(h)) && !self.writable.iter().chain(&self.readable).chain(scratch).any(|w| real.starts_with(w))
     }
 
     /// Whether `real` is inside what the plan keeps read-only in the
@@ -386,7 +443,8 @@ impl Plan {
     pub fn bwrap_args(&self) -> Vec<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
         let mut a: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"].map(String::from).to_vec();
-        if self.profile.network() {
+        let network = self.profile.network() && self.over.is_none();
+        if network {
             // The resolver `/etc/resolv.conf` leads to, where systemd or
             // NetworkManager keep it; nothing else of `/run` comes back.
             // `workspace` means the network is on.
@@ -399,11 +457,21 @@ impl Plan {
             // leads into `/run` already leads nowhere).
             a.extend(["--ro-bind", "/dev/null", "/etc/resolv.conf"].map(String::from));
         }
+        for h in self.over.iter().flat_map(|o| &o.hidden).filter(|h| h.canonicalize().is_ok_and(|c| c == **h)) {
+            match h.is_dir() {
+                true => a.extend(["--tmpfs".into(), s(h)]),
+                // The ssh agent's socket, where no hidden directory holds it.
+                false => a.extend(["--ro-bind".into(), "/dev/null".into(), s(h)]),
+            }
+        }
         if let Some(home) = &self.home {
             a.extend(["--tmpfs".into(), s(home)]);
             for r in &self.readable {
                 a.extend(["--ro-bind-try".into(), s(r), s(r)]);
             }
+        }
+        for d in self.over.iter().flat_map(|o| &o.scratch) {
+            a.extend(["--bind".into(), s(d), s(d)]);
         }
         let bind = if self.profile.writes() { "--bind" } else { "--ro-bind" };
         for w in &self.writable {
@@ -426,7 +494,7 @@ impl Plan {
                 a.extend(["--ro-bind".into(), "/dev/null".into(), s(h)]);
             }
         }
-        if !self.profile.network() {
+        if !network {
             a.push("--unshare-net".into());
         }
         // Its own pid namespace, with bubblewrap as its first process: when
@@ -434,7 +502,7 @@ impl Plan {
         // The command's environment is the allowlist `env` names, nothing
         // inherited: no provider key, token or agent socket reaches it.
         a.push("--clearenv".into());
-        for (k, v) in env() {
+        for (k, v) in self.over.as_ref().map_or_else(env, |o| o.env.clone()) {
             a.extend(["--setenv".into(), k, v]);
         }
         for (k, d) in &self.toolchains {
@@ -480,8 +548,13 @@ pub struct Unfenced {
     swept: Vec<(PathBuf, bool)>,
     writable: Vec<PathBuf>,
     home: Option<PathBuf>,
-    repos: Vec<(u64, u64)>,
+    /// The repositories there were; none where they could not be told, and
+    /// then none is removed.
+    repos: Option<Vec<(u64, u64)>>,
     walk: Walk,
+    /// The worktree of a turn held to a chat's limits, whose git directories
+    /// are left with nothing git would follow (`ManagedWorktree::settle`).
+    settled: Option<ManagedWorktree>,
 }
 
 /// A path's device and inode, not following a symlink.
@@ -499,25 +572,72 @@ fn identity(p: &Path) -> Option<(u64, u64)> {
 }
 
 impl Unfenced {
+    /// What a turn of a confined Claude Code session at `cwd` leaves, whose
+    /// commands run in Claude Code's own sandbox, not a plan's (`confine`),
+    /// with git's directories held as a plan holds them
+    /// (`GitHold`). Claude Code makes `.claude` for itself,
+    /// and keeps what decides anything in it from its commands.
+    pub fn by_a_turn(cwd: &Path, home: Option<&Path>) -> Unfenced {
+        let plan = Plan::new(Sandbox { profile: Profile::Workspace, by: By::Bubblewrap }, cwd, &[], &[], &[], &[], home);
+        let mut left = Unfenced::before(&plan).leaving(&cwd.join(".claude"));
+        left.settled = plan.held_worktree();
+        // A plan knows the worktree only by the branch it is on, which a
+        // command can move it off: what it may write of git's is swept all
+        // the same.
+        if left.swept.is_empty()
+            && let Some(w) = &left.settled
+        {
+            let git = w.binds();
+            left.missing.extend(w.read_only(cwd, home).into_iter().filter(|p| !shut(&git, p) && std::fs::symlink_metadata(p).is_err()));
+            left.swept = w.swept();
+        }
+        left
+    }
+
     pub fn before(plan: &Plan) -> Unfenced {
-        let missing = plan.read_only.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned().collect();
-        let repos = plan.repos.iter().filter_map(|r| identity(r)).collect();
+        // Not what no command here could have made: a `packed-refs` or a
+        // `shallow` that comes to the common git directory while the call
+        // runs is the person's git's, and the branches it holds go with it.
+        let missing = plan.read_only.iter().filter(|p| !(plan.kernel && shut(&plan.git, p)) && std::fs::symlink_metadata(p).is_err()).cloned().collect();
+        let known = |repos: &[PathBuf]| repos.iter().filter_map(|r| identity(r)).collect();
+        // A search that gave up names none: made again, to the end, or each
+        // one there is would be taken for the call's.
+        let repos = match &plan.refused {
+            None => Some(known(&plan.repos)),
+            Some(_) => plan.inputs.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&plan.writable, plan.home.as_deref(), None, true).ok().map(|f| known(&f.repos)),
+        };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         // A second early: a file system's change times may be coarser than
         // the clock read here.
         let since = (now.as_secs() as i64 - 1, now.subsec_nanos() as i64);
-        Unfenced { since, missing, swept: plan.swept.clone(), writable: plan.writable.clone(), home: plan.home.clone(), repos, walk: plan.inputs.walk.clone() }
+        Unfenced { since, missing, swept: plan.swept.clone(), writable: plan.writable.clone(), home: plan.home.clone(), repos, walk: plan.inputs.walk.clone(), settled: plan.over.as_ref().and_then(|_| plan.held_worktree()) }
     }
 
-    /// Removes what appeared and says so; empty when nothing did.
+    /// Leaves `path` alone though it was not there: one the harness itself
+    /// makes, and holds from its commands.
+    pub fn leaving(mut self, path: &Path) -> Unfenced {
+        let real = path.parent().and_then(|p| p.canonicalize().ok()).zip(path.file_name()).map(|(p, n)| p.join(n));
+        self.missing.retain(|m| m != path && Some(m) != real.as_ref());
+        self
+    }
+
+    /// Removes what appeared and says so; empty when nothing did. However
+    /// many files there are now: a call that made more than a search looks
+    /// at would keep the repository it hid among them.
     pub fn appeared(&mut self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for (d, deep) in std::mem::take(&mut self.swept) {
             sweep(&d, deep, &mut out);
         }
+        if let Some(w) = self.settled.take() {
+            w.settle(&mut out);
+        }
         let mut gone = std::mem::take(&mut self.missing);
-        if let Ok(now) = self.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&std::mem::take(&mut self.writable), self.home.as_deref(), Some(self.since)) {
-            gone.extend(now.repos.into_iter().filter(|r| identity(r).is_none_or(|id| !self.repos.contains(&id))));
+        let writable = std::mem::take(&mut self.writable);
+        if let Some(known) = &self.repos
+            && let Ok(now) = self.walk.lock().unwrap_or_else(|e| e.into_inner()).repositories(&writable, self.home.as_deref(), Some(self.since), true)
+        {
+            gone.extend(now.repos.into_iter().filter(|r| identity(r).is_none_or(|id| !known.contains(&id))));
         }
         for p in gone {
             let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
@@ -547,8 +667,10 @@ impl Drop for Unfenced {
     }
 }
 
-/// Entries a workspace search looks at before it gives up — and refuses
-/// the sandbox, since a repository it did not reach is one it cannot fence.
+/// Entries the workspace search before a call looks at before it gives up —
+/// and refuses the sandbox, since a repository it did not reach is one it
+/// cannot fence. What a call left is searched for to the end
+/// (`Unfenced::appeared`).
 const WALK_BUDGET: usize = 400_000;
 
 /// What the workspace search found: every `.git` (a directory, or a file
@@ -579,6 +701,9 @@ pub type Walk = std::sync::Arc<std::sync::Mutex<WalkCache>>;
 pub struct WalkCache {
     dirs: std::collections::HashMap<PathBuf, Seen>,
     gits: std::collections::HashMap<PathBuf, (Stamp, Option<PathBuf>, Option<PathBuf>)>,
+    /// A test's, for `WALK_BUDGET`.
+    #[cfg(test)]
+    budget: Option<usize>,
 }
 
 /// A directory or file as `stat` sees it, not following a symlink: its
@@ -619,7 +744,11 @@ impl WalkCache {
     /// case-folded, with Windows' trailing dots and spaces dropped).
     /// `since`, after a call: a directory of the user's own that the call
     /// changed and left unreadable or unsearchable is opened again first.
-    fn repositories(&mut self, roots: &[PathBuf], home: Option<&Path>, since: Option<(i64, i64)>) -> Result<Fences, String> {
+    /// Gives up past `WALK_BUDGET` unless the search is to be `whole`.
+    fn repositories(&mut self, roots: &[PathBuf], home: Option<&Path>, since: Option<(i64, i64)>, whole: bool) -> Result<Fences, String> {
+        let budget = WALK_BUDGET;
+        #[cfg(test)]
+        let budget = self.budget.unwrap_or(budget);
         let is_git = |n: &std::ffi::OsStr| n.to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git");
         let within = |p: &Path| roots.iter().any(|r| p.starts_with(r));
         let mut f = Fences::default();
@@ -657,9 +786,9 @@ impl WalkCache {
                 }
                 let s = &self.dirs[&dir];
                 seen += s.entries;
-                if seen > WALK_BUDGET {
+                if !whole && seen > budget {
                     return Err(format!(
-                        "the workspace holds more than {seen} files and directories, over the {WALK_BUDGET} the sandbox searches for repositories to fence, so it cannot fence them all. Run gruntas in a smaller directory, or pass --sandbox off to run without the sandbox"
+                        "the workspace holds more than {seen} files and directories, over the {budget} the sandbox searches for repositories to fence, so it cannot fence them all. Run gruntas in a smaller directory, or pass --sandbox off to run without the sandbox"
                     ));
                 }
                 stack.extend(s.subdirs.iter().cloned());
@@ -740,18 +869,13 @@ fn grant(dir: &Path, bits: u32) -> Option<std::fs::Metadata> {
 
 /// Every directory in the tree at `dir`, followed through no link, given
 /// its owner's read, write and search bits, so the tree can be removed.
-fn open_tree(dir: &Path) {
+pub(crate) fn open_tree(dir: &Path) {
     let mut stack = vec![dir.to_path_buf()];
-    let mut seen = 0usize;
     while let Some(d) = stack.pop() {
         if grant(&d, 0o700).is_none() {
             continue;
         }
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            seen += 1;
-            if seen > WALK_BUDGET {
-                return;
-            }
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(e.path());
             }
@@ -762,7 +886,7 @@ fn open_tree(dir: &Path) {
 /// A small regular file's text, read without following a symlink and
 /// without blocking: the workspace is the model's to write, and a FIFO
 /// named `.git` or `.git/config` must not hang the search.
-fn read_small(p: &Path) -> Option<String> {
+pub(crate) fn read_small(p: &Path) -> Option<String> {
     use std::io::Read;
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
@@ -841,6 +965,15 @@ pub struct ManagedWorktree {
 /// have a `gruntas/<8 hex>` branch checked out. Read as text, as everything
 /// else here is: git is not run in a directory a model may have written.
 pub fn managed_worktree(top: &Path, root: &Path) -> Option<ManagedWorktree> {
+    let (common, admin) = linked_worktree(top, root)?;
+    let branch = branch_of(&admin)?;
+    let hex = branch.strip_prefix("refs/heads/gruntas/")?;
+    (hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| ManagedWorktree { common, admin, hex: hex.to_string() })
+}
+
+/// `managed_worktree`'s common git directory and admin directory, whatever
+/// it has checked out.
+pub(crate) fn linked_worktree(top: &Path, root: &Path) -> Option<(PathBuf, PathBuf)> {
     let (top, root) = (top.canonicalize().ok()?, root.canonicalize().ok()?);
     if top == root || !top.starts_with(&root) {
         return None;
@@ -860,9 +993,7 @@ pub fn managed_worktree(top: &Path, root: &Path) -> Option<ManagedWorktree> {
     if !real || leads("commondir", &common).is_none() || leads("gitdir", &top.join(".git")).is_none() {
         return None;
     }
-    let branch = branch_of(&admin)?;
-    let hex = branch.strip_prefix("refs/heads/gruntas/")?;
-    (hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| ManagedWorktree { common, admin, hex: hex.to_string() })
+    Some((common, admin))
 }
 
 /// The branch a git directory has checked out (`ref: refs/heads/…` in its
@@ -883,13 +1014,37 @@ impl ManagedWorktree {
     /// outside the sandbox too, so one a command made a symlink would have
     /// the person's next commit append to whatever it leads to. The two
     /// `gruntas` directories are made here when missing, and left read-only
-    /// when one is not a directory of its own.
+    /// when one is not a directory of its own. Nor `objects/info`, which a
+    /// commit does not write: its `alternates` names other repositories
+    /// whose objects git reads as this one's, so the daemon's push would
+    /// send another project's. Made here when missing too, and `objects`
+    /// left read-only whole where it cannot be held; and so with the admin
+    /// directory and its `config.worktree` (`own_config`).
     fn binds(&self) -> Vec<(PathBuf, bool)> {
         let c = &self.common;
-        let mut out = vec![(c.clone(), false), (c.join("objects"), true)];
+        let info = own_dir(c, "objects/info");
+        let mut out = vec![(c.clone(), false), (c.join("objects"), info.is_some())];
+        out.extend(info.map(|d| (d, false)));
         out.extend(["refs/heads/gruntas", "logs/refs/heads/gruntas"].into_iter().filter_map(|d| own_dir(c, d)).map(|d| (d, true)));
-        out.push((self.admin.clone(), true));
+        let config = self.own_config();
+        out.push((self.admin.clone(), config.is_ok()));
+        out.extend(config.ok().map(|f| (f, false)));
         out
+    }
+
+    /// The worktree's `config.worktree`, made empty when missing: a missing
+    /// one cannot be bound read-only, and git outside the sandbox, asked how
+    /// the session is going while a turn runs, would run the filters one a
+    /// command made names. Or why it cannot be held: a bind follows a link,
+    /// and leaves the link itself to be replaced.
+    pub(crate) fn own_config(&self) -> Result<PathBuf, String> {
+        let at = self.admin.join("config.worktree");
+        let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&at);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_file() => Ok(at),
+            Ok(_) => Err("the worktree's own git config (config.worktree) is not a regular file, so its commands could not be kept from changing it".into()),
+            Err(e) => Err(format!("the worktree's own git config (config.worktree) could not be made, so its commands could not be kept from making one: {}", made.err().unwrap_or(e))),
+        }
     }
 
     /// The writable directories `sweep` keeps to regular files and
@@ -904,13 +1059,46 @@ impl ManagedWorktree {
         out
     }
 
+    /// Leaves in the writable directories nothing that git run outside the
+    /// sandbox would follow or run, as a turn held to a chat's limits ends:
+    /// no ref that is another name for one outside `gruntas/` (`ref:
+    /// refs/heads/main` in the session's branch would have a commit there
+    /// move `main`), the worktree back on its own branch where its `HEAD`
+    /// was one or is gone, and no rebase or `am` under way, whose next step
+    /// can be a line to run. As `git rebase --quit` does, that leaves the
+    /// commit the worktree is on.
+    fn settle(&self, out: &mut Vec<PathBuf>) {
+        for d in [self.common.join("refs/heads/gruntas"), self.admin.clone()] {
+            sweep_but(&d, true, &leads_out, out);
+        }
+        grant(&self.admin, 0o300);
+        for d in ["rebase-merge", "rebase-apply"].map(|d| self.admin.join(d)) {
+            let Ok(m) = std::fs::symlink_metadata(&d) else { continue };
+            if m.is_dir() {
+                open_tree(&d);
+            }
+            match if m.is_dir() { std::fs::remove_dir_all(&d) } else { std::fs::remove_file(&d) } {
+                Ok(()) => out.push(d),
+                Err(e) => eprintln!("gruntas: a sandboxed command left {} and it could not be removed ({e}). It may name a command git would run, so remove it yourself before running git in that worktree", d.display()),
+            }
+        }
+        // Made new, so written through nothing.
+        let head = self.admin.join("HEAD");
+        if head.symlink_metadata().is_err()
+            && let Err(e) = std::fs::OpenOptions::new().write(true).create_new(true).open(&head).and_then(|mut f| std::io::Write::write_all(&mut f, format!("ref: refs/heads/gruntas/{}\n", self.hex).as_bytes()))
+        {
+            eprintln!("gruntas: {} could not be put back on its branch ({e})", head.display());
+        }
+    }
+
     /// What stays read-only on top of `binds`, the worktree at `top`: in
     /// the writable directories, every other `gruntas/` branch and what
     /// leads this worktree to its repository or runs in it (`commondir`,
     /// `gitdir`, `config.worktree`, a submodule's git directory); and,
     /// read-only already but fenced from the file tools too, what git runs
     /// and what another checkout is on. A missing one a command makes is
-    /// removed after the call, as a missing `.git` is (`Unfenced`).
+    /// removed after the call, as a missing `.git` is (`Unfenced`), where a
+    /// command can make one (`shut`).
     fn read_only(&self, top: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         let c = &self.common;
         let mut out: Vec<PathBuf> = ["config", "hooks", "info", "HEAD", "modules", "shallow", "packed-refs"].iter().map(|f| c.join(f)).collect();
@@ -922,6 +1110,64 @@ impl ManagedWorktree {
         out.extend(std::fs::read_dir(c.join("worktrees")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name() != self.admin.file_name()));
         out
     }
+}
+
+/// What a plan binds of git's, laid around a harness whose own sandbox opens
+/// the whole common git directory to its commands (Claude Code's, for a
+/// linked worktree): a bubblewrap that changes nothing else, and which the
+/// harness's sandbox, made inside it, can only narrow. So the kernel keeps a
+/// command from planting there what git would run or follow for the person (a
+/// `rebase-merge` with a line to run, a branch over a packed one, a
+/// `refs/replace`), and nothing has to be told afterwards from what the
+/// person's own git made. Two are equal while one still holds for the
+/// other: the same paths, the writable ones the same directories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHold {
+    bwrap: PathBuf,
+    /// The common git directory, which it holds read-only but for `binds`.
+    pub common: PathBuf,
+    /// In the order bound, `true` writable.
+    binds: Vec<(PathBuf, bool)>,
+    /// Those of `ManagedWorktree::binds` as they are on disk: the person's
+    /// `git gc` packs the branches in one and takes it away empty, and a
+    /// mount goes with its directory.
+    there: Vec<Option<(u64, u64)>>,
+}
+
+impl GitHold {
+    /// The program and arguments the harness's own command line follows. No
+    /// `--die-with-parent`, which goes by the thread that started it: the
+    /// harness's process group is stopped whole (`group`).
+    pub fn command(&self) -> (&Path, Vec<std::ffi::OsString>) {
+        let mut args: Vec<std::ffi::OsString> = ["--dev-bind", "/", "/", "--ro-bind"].map(Into::into).to_vec();
+        args.extend([self.common.clone().into(), self.common.clone().into()]);
+        for (at, writes) in &self.binds {
+            // `-try`: another session's branch may have gone since.
+            args.push(if *writes { "--bind-try" } else { "--ro-bind-try" }.into());
+            args.extend([at.clone().into(), at.clone().into()]);
+        }
+        args.push("--".into());
+        (&self.bwrap, args)
+    }
+}
+
+impl ManagedWorktree {
+    /// The hold on this worktree's git directories: `binds`, then read-only
+    /// on top what there is of `read_only` in the writable ones.
+    pub(crate) fn hold(&self, top: &Path, home: Option<&Path>) -> Result<GitHold, String> {
+        let mut git = self.binds();
+        let on_top: Vec<PathBuf> = self.read_only(top, home).into_iter().filter(|p| !shut(&git, p) && p.symlink_metadata().is_ok()).collect();
+        git.retain(|(d, _)| *d != self.common);
+        let there = git.iter().map(|(d, _)| identity(d)).collect();
+        let binds = git.into_iter().chain(on_top.into_iter().map(|p| (p, false))).collect();
+        Ok(GitHold { bwrap: enforcer()?.to_path_buf(), common: self.common.clone(), binds, there })
+    }
+}
+
+/// Whether `git`, a plan's binds of a git directory, leaves `p` where no
+/// command can write.
+fn shut(git: &[(PathBuf, bool)], p: &Path) -> bool {
+    git.iter().filter(|(d, _)| p.starts_with(d)).max_by_key(|(d, _)| d.components().count()).is_some_and(|(_, writes)| !writes)
 }
 
 /// `rel` under `base`, made when missing, when every part of it is a
@@ -949,9 +1195,22 @@ fn own_dir(base: &Path, rel: &str) -> Option<PathBuf> {
 /// relative to its parent's handle without following a link, and every
 /// entry judged and removed relative to its own: a command that swaps a
 /// directory for a link to the home while this runs cannot lead it there.
-/// Bounded, as the workspace search is.
-#[cfg(unix)]
 fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
+    sweep_but(dir, deep, &|_| false, out);
+}
+
+/// Whether a file git reads as a ref, starting with `text`, is another name
+/// for one that is not a plain name under `refs/heads/gruntas/`.
+fn leads_out(text: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(text);
+    let Some(to) = text.strip_prefix("ref:").map(str::trim) else { return false };
+    !(to.starts_with("refs/heads/gruntas/") && Path::new(to).components().all(|c| matches!(c, std::path::Component::Normal(_))))
+}
+
+/// `sweep`, which removes too each regular file `goes` says to, by its
+/// first 4 KiB.
+#[cfg(unix)]
+fn sweep_but(dir: &Path, deep: bool, goes: &dyn Fn(&[u8]) -> bool, out: &mut Vec<PathBuf>) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let open = |at: libc::c_int, name: &std::ffi::CStr| {
@@ -962,13 +1221,8 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
     };
     let Some(root) = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok().and_then(|c| open(libc::AT_FDCWD, &c)) else { return };
     let mut stack = vec![(root, dir.to_path_buf())];
-    let mut seen = 0usize;
     while let Some((fd, path)) = stack.pop() {
         for name in entries(&fd) {
-            seen += 1;
-            if seen > WALK_BUDGET {
-                return;
-            }
             let at = path.join(std::ffi::OsString::from_vec(name.to_bytes().to_vec()));
             // SAFETY: fstatat(2) into a zeroed stat, relative to the open
             // directory, not following a link.
@@ -977,7 +1231,7 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
                 continue;
             }
             match st.st_mode & libc::S_IFMT {
-                libc::S_IFREG => {}
+                libc::S_IFREG if !goes(&start(&fd, &name)) => {}
                 libc::S_IFDIR => {
                     if let Some(sub) = deep.then(|| open(fd.as_raw_fd(), &name)).flatten() {
                         stack.push((sub, at));
@@ -996,7 +1250,26 @@ fn sweep(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
 }
 
 #[cfg(not(unix))]
-fn sweep(_: &Path, _: bool, _: &mut Vec<PathBuf>) {}
+fn sweep_but(_: &Path, _: bool, _: &dyn Fn(&[u8]) -> bool, _: &mut Vec<PathBuf>) {}
+
+/// The first 4 KiB of `name` in the directory `fd` is open on, following no
+/// link; nothing where it cannot be read.
+#[cfg(unix)]
+fn start(fd: &std::os::fd::OwnedFd, name: &std::ffi::CStr) -> Vec<u8> {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // SAFETY: openat(2) on a NUL-terminated name; the descriptor it returns
+    // is owned by the file from here on.
+    let file = unsafe {
+        let f = libc::openat(fd.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        (f >= 0).then(|| std::fs::File::from_raw_fd(f))
+    };
+    let mut out = Vec::new();
+    if let Some(f) = file {
+        let _ = f.take(4096).read_to_end(&mut out);
+    }
+    out
+}
 
 /// The names in the directory `fd` is open on, `.` and `..` left out.
 #[cfg(unix)]
@@ -1035,7 +1308,7 @@ fn entries(fd: &std::os::fd::OwnedFd) -> Vec<std::ffi::CString> {
 /// `config_env` saying where the person's own config is; none unless both
 /// are set. Read by git outside the sandbox, through gruntas's git (hooks
 /// and fsmonitor off): `git config` reads config and runs nothing.
-fn git_identity(top: &Path, config_env: &[(&'static str, Option<std::ffi::OsString>)]) -> Option<(String, String)> {
+pub(crate) fn git_identity(top: &Path, config_env: &[(&'static str, Option<std::ffi::OsString>)]) -> Option<(String, String)> {
     let mut c = gruntas_api::git::query(top).ok()?;
     c.args(["config", "--get-regexp", r"^user\.(name|email)$"]).stderr(std::process::Stdio::null());
     for (k, v) in config_env {
@@ -1154,6 +1427,28 @@ fn unshimmed(path: &str, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> St
 pub fn enforcer() -> Result<&'static Path, String> {
     static PROBED: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     PROBED.get_or_init(probe).as_ref().map(PathBuf::as_path).map_err(Clone::clone)
+}
+
+/// Whether a sandbox can be made inside a `GitHold`, as Claude Code makes
+/// its own there, or why not. Probed once per process.
+pub fn nests() -> Result<(), String> {
+    static PROBED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    PROBED
+        .get_or_init(|| {
+            let bwrap = enforcer()?;
+            let out = std::process::Command::new(bwrap)
+                .args(["--dev-bind", "/", "/", "--ro-bind", "/usr", "/usr", "--"])
+                .arg(bwrap)
+                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--", "true"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("bubblewrap could not be run: {e}"))?;
+            if out.status.success() {
+                return Ok(());
+            }
+            Err(format!("bubblewrap cannot make a sandbox inside a sandbox here: {}. Where AppArmor confines bwrap, allow what it starts user namespaces too", String::from_utf8_lossy(&out.stderr).trim()))
+        })
+        .clone()
 }
 
 #[cfg(target_os = "linux")]
@@ -1305,6 +1600,100 @@ mod tests {
         assert!(Profile::NAMES.iter().all(|n| Profile::parse(n).map(Profile::name) == Some(n)));
     }
 
+    /// OC01: `objects/info`, whose `alternates` would have git outside the
+    /// sandbox read another project's objects and push them, is bound
+    /// read-only over the writable `objects`, made first when missing; where
+    /// it is no directory of its own, `objects` is not writable at all.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_no_command_names_another_repositorys_objects() {
+        let base = dir("sandbox-alternates").canonicalize().unwrap();
+        let common = base.join("clone/.git");
+        std::fs::create_dir_all(common.join("objects")).unwrap();
+        let w = ManagedWorktree { common: common.clone(), admin: common.join("worktrees/abcd1234"), hex: "abcd1234".into() };
+        let (objects, info) = (common.join("objects"), common.join("objects/info"));
+        let git = w.binds();
+        assert!(info.is_dir(), "made, so there is something to bind");
+        assert!(shut(&git, &info.join("alternates")) && !shut(&git, &objects.join("ab/cd")) && !shut(&git, &objects.join("pack/x.pack")), "{git:?}");
+        let at = |p: &Path| git.iter().position(|(d, _)| d == p).unwrap();
+        assert!(at(&objects) < at(&info), "bound after `objects`, or its bind would cover it: {git:?}");
+        std::fs::remove_dir(&info).unwrap();
+        std::os::unix::fs::symlink(&base, &info).unwrap();
+        let git = w.binds();
+        assert!(shut(&git, &info.join("alternates")) && shut(&git, &objects.join("ab/cd")), "{git:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// OC01: the worktree's own `config.worktree`, whose filters git outside
+    /// the sandbox would run while the turn goes on, is bound read-only over
+    /// the writable admin directory, made first when missing; what it held
+    /// stays. Where it is no file of its own nothing is confined, and the
+    /// admin directory is not writable at all.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_no_command_makes_the_worktrees_own_config() {
+        let base = dir("sandbox-own-config").canonicalize().unwrap();
+        let common = base.join("clone/.git");
+        let admin = common.join("worktrees/abcd1234");
+        for d in [&common.join("objects"), &admin] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let w = ManagedWorktree { common, admin: admin.clone(), hex: "abcd1234".into() };
+        let config = admin.join("config.worktree");
+        let git = w.binds();
+        assert_eq!(std::fs::read(&config).unwrap(), b"", "made, so there is something to bind");
+        assert!(shut(&git, &config) && !shut(&git, &admin.join("index")), "{git:?}");
+        let at = |p: &Path| git.iter().position(|(d, _)| d == p).unwrap();
+        assert!(at(&admin) < at(&config), "bound after the admin directory, or its bind would cover it: {git:?}");
+        std::fs::write(&config, "[core]\n\tsparseCheckout = true\n").unwrap();
+        assert!(w.own_config().is_ok() && shut(&w.binds(), &config));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[core]\n\tsparseCheckout = true\n", "the person's is kept");
+        let refused = |what: &str| {
+            assert!(w.own_config().unwrap_err().contains("config.worktree"), "{what}");
+            let git = w.binds();
+            assert!(shut(&git, &config) && shut(&git, &admin.join("index")), "{what}: {git:?}");
+        };
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink(base.join("elsewhere"), &config).unwrap();
+        refused("a link");
+        assert!(!base.join("elsewhere").exists(), "made through no link");
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        refused("a directory");
+        std::fs::remove_dir_all(&admin).unwrap();
+        refused("one that cannot be made");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// OC01: a call that makes more files than the search before one looks at
+    /// still leaves no repository of its own, whose config git outside the
+    /// sandbox would read; and the person's stay, after a search before the
+    /// call that gave up too.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_a_repository_hidden_among_too_many_files_is_removed() {
+        let base = dir("sandbox-many-files").canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("theirs/.git")).unwrap();
+        let plan = Plan::new(Sandbox { profile: Profile::Workspace, by: By::Bubblewrap }, &base, &[], &[], &[], &[], None);
+        plan.inputs.walk.lock().unwrap().budget = Some(20);
+        let hide = |at: &str| {
+            for n in 0..30 {
+                std::fs::write(base.join(format!("{at}-{n}")), "").unwrap();
+            }
+            std::fs::create_dir_all(base.join(at).join(".git")).unwrap();
+        };
+        let mut call = Unfenced::before(&plan);
+        hide("one");
+        assert_eq!(call.appeared(), [base.join("one/.git")]);
+        let plan = plan.current();
+        assert!(plan.refused.is_some(), "the next begins with too many");
+        let mut call = Unfenced::before(&plan);
+        hide("two");
+        assert_eq!(call.appeared(), [base.join("two/.git")]);
+        assert!(base.join("theirs/.git").is_dir());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The workspace search's cost, first and cached, over trees of 60k
     /// and 400k entries (100 files a directory): run by hand with
     /// `--ignored --nocapture`, for the numbers the PR quotes.
@@ -1325,10 +1714,10 @@ mod tests {
             let base = base.canonicalize().unwrap();
             let mut cache = WalkCache::default();
             let t = std::time::Instant::now();
-            cache.repositories(std::slice::from_ref(&base), None, None).unwrap();
+            cache.repositories(std::slice::from_ref(&base), None, None, false).unwrap();
             let first = t.elapsed();
             let t = std::time::Instant::now();
-            cache.repositories(std::slice::from_ref(&base), None, None).unwrap();
+            cache.repositories(std::slice::from_ref(&base), None, None, false).unwrap();
             let cached = t.elapsed();
             eprintln!("walk {total} entries ({} directories): first {first:?}, cached {cached:?}", cache.dirs.len());
         }

@@ -3028,6 +3028,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// OC01, OC04: a turn cut short is taken up again as the session it was.
+    /// While it runs the host finds, by its worktree, a chat's own session,
+    /// whose commands it confines and whose authorization it reads again; or
+    /// a person's, a chat's turn of it held to the chat's limits and never
+    /// taken for a chat's own, which runs the most commands. A chat's start
+    /// that only waited begins as a chat's.
+    #[test]
+    fn oc01_a_turn_taken_up_again_is_found_as_the_session_it_was() {
+        let found = |dir: &std::path::Path, wt: &std::path::Path| {
+            let on_disk = super::super::held_store::read(dir).unwrap();
+            super::super::start_engine::started_among(&on_disk, wt, Some(dir)).unwrap().for_turn(false)
+        };
+        for (by, profile, chat_turn) in [(StartedBy::Chat, Profile::Chat, false), (StartedBy::Terminal, Profile::SafeAllow, true)] {
+            let wt = std::env::temp_dir().join(format!("gruntas-oc01-found-wt-{}", std::process::id()));
+            let dir = crashed_in("found", HeldSession { worktree: wt.display().to_string(), chat_turn, ..held(SESSION, "Ship it", by, profile) });
+            let d = daemon(&dir, 1, NOTHING).up();
+            assert_eq!((d.state(), d.engine.confined.lock().unwrap().len()), (SessionState::Running, 1), "{by:?}");
+            let s = found(&dir, &wt);
+            assert_eq!((s.profile, s.started_by), (Profile::Chat, by), "the turn that takes it up");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let dir = crashed_in("found", HeldSession { state: SessionState::Ended, ..running() });
+        let plan = Plan { held_as: "accepted".into(), project: "shop".into(), title: "Fix it".into(), sentence: "fix the login test".into(), harness: Harness::Claude, profile: Profile::Chat, rollover: true, entrance: Entrance::Chat, origin: None, started_by: StartedBy::Chat, remote: false };
+        let queued = HeldSession { session: "accepted".into(), state: SessionState::Queued, ..held(SESSION, "Fix it", StartedBy::Chat, Profile::Chat) };
+        super::super::held_store::HeldStore::open(&dir).hold("", queued, Work { start: Some(plan), ..Work::default() });
+        let d = daemon(&dir, 1, NOTHING).up();
+        let begun = d.engine.begun.lock().unwrap()[0].clone();
+        assert_eq!((begun.confined(), begun.started_by), (true, StartedBy::Chat));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// OC04, D13: a chat-held turn is taken up again under the chat's
     /// limits, in a session of any profile, and on a machine with no sandbox
     /// not at all.

@@ -408,12 +408,27 @@ pub struct Fence {
     /// can say so (Claude Code); Codex re-opens a hidden path only to
     /// write it, so on Codex these stay hidden.
     pub tools: Vec<PathBuf>,
+    /// The session's own beside its worktree, read and written by its
+    /// commands (`confine`).
+    pub scratch: Vec<PathBuf>,
+    /// The way out its commands' network takes, when it is gruntas's.
+    pub egress: Option<crate::egress::Egress>,
+    /// What each of its commands is run through, for a turn held to a
+    /// chat's limits (`confine`): none for every other.
+    pub shell: Option<Shell>,
 }
 
 impl Fence {
     /// The fence of a session kept out of `hidden` and nothing read back.
     pub fn of(hidden: Vec<PathBuf>) -> Fence {
         Fence { hidden, ..Fence::default() }
+    }
+
+    /// Whether this is an allow list, everything but what it reads back
+    /// hidden: a teammate's session's, or one held to a chat's limits.
+    /// Its backend then holds no credential of the environment's either.
+    pub fn allow_list(&self) -> bool {
+        !self.open.is_empty() || !self.tools.is_empty()
     }
 
     /// Whether `path` (absolute) is within the fence for reading: not under
@@ -444,8 +459,69 @@ impl Fence {
         let (Some(real), Some(real_tidy)) = (resolved(path), resolved(&tidy)) else { return false };
         [real, real_tidy, tidy].iter().all(|p| {
             let under = |roots: &[PathBuf]| roots.iter().any(|r| p.starts_with(r) || r.canonicalize().is_ok_and(|c| p.starts_with(c)));
-            !under(&self.hidden) || under(&self.open) || (read && under(&self.tools))
+            !under(&self.hidden) || under(&self.open) || under(&self.scratch) || (read && under(&self.tools))
         })
+    }
+}
+
+/// What a command a confined Claude Code runs is run through ([`Shell::line`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shell {
+    /// `confine::CANARY`, in the gruntas home.
+    pub canary: PathBuf,
+    /// The person's logins that are there now, and something of the clone's
+    /// own files, none of which the command may see either: settings that
+    /// are not gruntas's could read one back.
+    pub unseen: Vec<PathBuf>,
+    /// A directory of the session's own the command must see.
+    pub scratch: PathBuf,
+    /// The command's whole environment, the proxies aside.
+    pub env: Vec<(String, String)>,
+    /// Where Claude Code itself keeps its temporary files: short, since its
+    /// sockets are there, and the session's own, since `/tmp` is hidden and
+    /// Claude Code's shared one holds other projects' output.
+    pub tmp: PathBuf,
+    /// What Claude Code itself is started in, which keeps the clone's git
+    /// directory from its commands: the line runs nothing where it could
+    /// write there. None, no git directory to hold.
+    pub git: Option<crate::sandbox::GitHold>,
+}
+
+/// The variables a sandbox's way out is named in, handed on from the
+/// sandbox to the command.
+const PROXIES: [&str; 8] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
+
+impl Shell {
+    /// What comes before the command, quoted, in `line`.
+    fn opening(&self) -> String {
+        let q = |s: &str| crate::permissions::quote(s);
+        let unseen: String = std::iter::once(&self.canary).chain(&self.unseen).map(|p| format!("\\builtin test ! -e {} && ", q(&p.display().to_string()))).collect();
+        let held: String = self.git.iter().map(|g| format!("\\builtin test ! -w {} && ", q(&g.common.display().to_string()))).collect();
+        let mut out = format!(
+            "{unseen}{held}\\builtin test -d {} || {{ \\builtin echo 'gruntas: the sandbox is not in force, so this command was not run' >&2; \\builtin exit 126; }}\nexec /usr/bin/env -i",
+            q(&self.scratch.display().to_string())
+        );
+        for (k, v) in &self.env {
+            out.push_str(&format!(" {}", q(&format!("{k}={v}"))));
+        }
+        for p in PROXIES {
+            out.push_str(&format!(" {p}=\"${{{p}:-}}\""));
+        }
+        out.push_str(" bash -c ");
+        out
+    }
+
+    /// The line that runs `command` where the sandbox is in force, and
+    /// nothing where it is not.
+    pub fn line(&self, command: &str) -> String {
+        // Always in single quotes, so `original` reads it back exactly.
+        format!("{}'{}'", self.opening(), command.replace('\'', "'\\''"))
+    }
+
+    /// The command `line` was made of, when it is one of this shell's.
+    pub fn original(&self, line: &str) -> Option<String> {
+        let command = line.strip_prefix(&self.opening())?.strip_prefix('\'')?.strip_suffix('\'')?.replace("'\\''", "'");
+        (self.line(&command) == line).then_some(command)
     }
 }
 
@@ -457,6 +533,14 @@ impl Fence {
 /// there at launch not on the way to it gets one instead
 /// (Claude Code's own check, which `@` mentions and its file tools meet),
 /// and `claude::fence_guard` holds Claude's tools to what is made later.
+///
+/// For a turn held to a chat's limits (`Fence::shell`): its scratch read and
+/// written, its network through gruntas's own way out,
+/// no command allowed by the sandbox alone (gruntas's hook says which run),
+/// and no more than `MAX_ENTRIES` of the entry rules, the shallowest first,
+/// a home's hidden ones (`.ssh`) before its others:
+/// `/tmp` or a home of thousands would not fit one argument, and
+/// `claude::fence_guard` holds every path without them.
 pub fn claude_fence(fence: &Fence) -> Value {
     let paths: Vec<String> = fence.hidden.iter().map(|p| p.display().to_string()).collect();
     let back: Vec<PathBuf> = fence.open.iter().chain(&fence.tools).cloned().collect();
@@ -467,16 +551,39 @@ pub fn claude_fence(fence: &Fence) -> Value {
             true => entries_but(h, &back, &mut denied),
         }
     }
+    let confined = fence.shell.is_some();
+    if confined {
+        let named = |p: &PathBuf| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        denied.sort_by_key(|p| (p.components().count(), named(p)));
+        denied.truncate(MAX_ENTRIES);
+    }
     let deny: Vec<String> = denied.iter().map(|p| format!("Read(/{}/**)", p.display())).collect();
     let mut filesystem = json!({ "denyRead": paths });
     if !back.is_empty() {
         filesystem["allowRead"] = json!(back.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
     }
-    json!({
+    let mut out = json!({
         "sandbox": { "enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "filesystem": filesystem },
         "permissions": { "deny": deny },
-    })
+    });
+    if confined {
+        let shown = |ps: &[PathBuf]| ps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
+        let sandbox = &mut out["sandbox"];
+        sandbox["autoAllowBashIfSandboxed"] = json!(false);
+        sandbox["filesystem"]["allowRead"] = json!(back.iter().chain(&fence.scratch).map(|p| p.display().to_string()).collect::<Vec<_>>());
+        // Not Claude Code's own temporary files: a command that cleared them
+        // (`rm -rf /tmp/*`) would take the sockets the next one needs.
+        let own: Vec<PathBuf> = fence.scratch.iter().filter(|p| fence.shell.as_ref().is_none_or(|s| s.tmp != **p)).cloned().collect();
+        sandbox["filesystem"]["allowWrite"] = json!(shown(&own));
+        if let Some(e) = fence.egress {
+            sandbox["network"] = json!({ "httpProxyPort": e.http, "socksProxyPort": e.socks });
+        }
+    }
+    out
 }
+
+/// The most entry rules a chat-held turn's fence carries (`claude_fence`).
+const MAX_ENTRIES: usize = 200;
 
 /// The names among `vars` a teammate's session's backend never inherits
 /// (`TurnContext::foreign`): what reads as a credential — a token, secret,
