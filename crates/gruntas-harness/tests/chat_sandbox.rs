@@ -179,6 +179,47 @@ fn oc01_a_running_session_asks_again_from_the_turn_after_its_authorization_ends(
     assert!(filtered(&w) && std::fs::read_to_string(w.root.join("noted")).unwrap().contains("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"));
 }
 
+/// OC04: a session the daemon crashed on is taken up again by the next one,
+/// a new host and a new Claude Code, in the sandbox it had: its command runs
+/// unasked only as the line that proves the sandbox, and asks once its
+/// authorization ended meanwhile.
+#[test]
+fn oc01_a_session_taken_up_after_a_crash_is_confined_as_it_was() {
+    use gruntas_client::direction::hooks::{Cut, HeldSessions, GO_ON};
+    use gruntas_client::direction::SessionState;
+    let _one = serial();
+    if !sandboxed() {
+        return;
+    }
+    let w = World::new("resumed");
+    authorize(&w);
+    let at = held(&w, StartedBy::Chat, Harness::Claude);
+    let turn = format!("{}\n{}", fake::asks_bash("a", "npm ci"), fake::answer("Done."));
+    let one = |cmd: Command| {
+        let host = host(&w, fake::claude(&w.root, "claude", Some(&turn)), at.clone());
+        rt().block_on(async {
+            let sid = run(&host, cmd).await.session_id;
+            host.shutdown().await;
+            (sid, last_answer(&w))
+        })
+    };
+    let ran = |answer: &str| answer.contains(r#""behavior":"allow""#) && answer.contains("sandbox-check") && answer.contains("exec /usr/bin/env -i");
+    let (sid, first) = one(prompt(None, "one"));
+    assert!(ran(&first), "{first}");
+    for (days, runs) in [(0, true), (30, false)] {
+        given_days_ago(&w, days);
+        // The record as the next daemon reads it, and as it takes it up.
+        let store = gruntas_harness::sync::held_store::HeldStore::open(&at.dir);
+        let cut = store.list().remove(0);
+        assert_eq!((cut.state, store.work(&cut.session).cut), (SessionState::Idle, Some(Cut::Crash)));
+        store.change(&cut.session, &mut |h, work| (h.state, work.cut) = (SessionState::Running, None));
+        let go_on = gruntas_harness::sync::start_engine::next_prompt(&HeldSession { session: sid.clone(), ..cut }, GO_ON, PermissionMode::Default, true, None);
+        let (same, answer) = one(go_on);
+        assert_eq!((same.as_str(), ran(&answer)), (sid.as_str(), runs), "{days} days: {answer}");
+        assert_eq!(answer.contains(r#""behavior":"deny""#), !runs, "{answer}");
+    }
+}
+
 /// Never wider: with no authorization, in a session a person started that
 /// a chat only messages, and where the sandbox cannot be laid out (here, a
 /// clone whose git config holds a login), a command that is not on the safe
