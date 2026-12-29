@@ -83,7 +83,7 @@ pub mod words;
 
 pub use failure::{Failure, Fix, Refusal};
 pub use hooks::{
-    Action, Candidate, End, HeldQuestion, HeldSession, HeldSessions, Named, Namer, Outcome, Outcomes, PolicyAnswer, PolicyAsk, Pr, PrOpener, Profile, QuestionHold, Route, Routed, Router, SessionEnded, StartPolicy, StartedBy, Starter, Turn,
+    Action, Candidate, End, HeldQuestion, HeldSession, HeldSessions, Named, Namer, Outcome, Outcomes, PolicyAnswer, PolicyAsk, Pr, PrOpener, Profile, QuestionHold, Route, Routed, Router, SessionEnded, Stands, StartPolicy, StartedBy, Starter, Turn,
 };
 
 use schemars::JsonSchema;

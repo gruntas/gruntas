@@ -3,38 +3,55 @@
 //! action first (`gruntas_client::direction::Action`), and only what the
 //! rules leave unplaced goes to the assistant.
 //!
-//! **One message per sentence** (R-DIR-14, D19). A placed sentence gets one
-//! message, its *route line*, edited in place through everything after it:
-//! the start's yes/no, the start, the message, an undo, a question's answer,
-//! a failure's try again and the session's outcome. The line is kept here
-//! (`LINES`) by its message's id, which is also the id of the item its
-//! buttons and replies come back on (`ChatItem::Decision`, opaque to the
-//! registry), with the sentence and the answers given so far, so each press
-//! sends the same sentence again to the action with one more answer (the
-//! action's own "answered by the same request sent again"). A route line
-//! carries no machine label: the machine is named only when the work is
-//! queued, cloning or asleep (D19, `direction::telegram`). `[Follow up]`
-//! opens a new turn, so it says a new message to reply to, and the message
-//! it is on stays as it was.
+//! **One message per event, each one answerable** (OC11, amends R-DIR-14 and
+//! D19). A placed sentence gets a message of its own, its *line*, which rings.
+//! What comes next of it is a new message too whenever it has buttons: the
+//! relay shows none on an edit, and an edit makes no phone ring. The line
+//! before it is then edited to show what was chosen, without its buttons
+//! (`Line::chosen`). What needs no button (a stop, a message taken back) is
+//! an edit of the line it was asked on. A line is kept here (`LINES`) by its
+//! message's id, which is also the id of the item its buttons and replies
+//! come back on (`ChatItem::Decision`, opaque to the registry), with the
+//! sentence and the answers given so far, so each press sends the same
+//! sentence again to the action with one more answer (the action's own
+//! "answered by the same request sent again"). A line carries no machine
+//! label: the machine is named only when the work is queued, cloning or
+//! asleep (D19, `direction::telegram`). `[Follow up]` opens a new turn, so it
+//! says a new message to reply to, and the message it is on stays as it was.
 //!
-//! **An end is a new message** (`outcome`). Telegram rings for a message
-//! and never for an edit, so a session that is done, failed or crashed is
-//! said once more, as a message of its own with the outcome's buttons. It
-//! is kept among the lines, with no decision: a press or a reply on it goes
-//! where one on a route line does. The route line is edited to the same
-//! words, without buttons. A stop is only the edit. A turn may end before
-//! the line that began it is kept: that line is said with its end (`say`).
+//! **A press acts once** (`claim`): while one is being carried out, another
+//! press of the same line, or a word typed for it, does nothing.
+//!
+//! **An end is said once** (`outcome`), as a new message with its own button:
+//! a turn that finished, failed or crashed. It is kept among the lines, with
+//! no decision: a press or a reply on it goes where one on any line does.
+//! Each line that showed the work running keeps its words and loses its
+//! buttons. A stop says nothing new: the person did it, and what did it said
+//! so. A turn may end before the line that began it is kept: its end was said
+//! then, and the line is kept without being said (`say`).
+//!
+//! **What stands is remembered** (`Lines::standing`): when nobody could ask
+//! GitHub where the session's PR stands, the last end that knew counts, so a
+//! task with an open PR is not called Done for want of a network.
+//!
+//! **A word typed for a start** (`word`; amends D3): "yes" or "no" (or
+//! "sure", "yep", "nope") as a message of its own answers `Start …?` when
+//! that is the newest thing this machine said in the chat, was said within
+//! `WORD_FOR` before it, and is the only question open. It answers nothing
+//! else: a session's own question, or one that needs Face ID, is none of
+//! these lines. In any other case it is a sentence as any other.
 //!
 //! **Taken up again** (`End::Resumed`). A session a restart, a crash or a
 //! hang cut short is said once more too, on a line of its own that shows it
-//! at work (`Line::resumed`), with `[Stop]`; its end edits that line as any
-//! other. One given up on (`End::GaveUp`) ends as a failure does, with
-//! `[Try again]`: the session told to go on, on a new line.
+//! at work (`Line::resumed`), with `[Stop]`; its end takes that button as it
+//! does any other line's. One given up on (`End::GaveUp`) ends as a failure
+//! does, with `[Try again]`: the session told to go on, on a new line.
 //!
 //! **Undo (D12).** `[Wrong place]` and `[Not that one]` send the sentence
 //! again with `Request::not` naming what to undo, and none of the answers
 //! the undone request carried (`direction::Not`), so the action stops or
-//! withdraws, then asks again: the sentence is kept.
+//! withdraws, then asks again: the sentence is kept. An undo or a stop that
+//! was refused is said, and the line keeps its buttons: the work still runs.
 //!
 //! **Failover (D16).** A machine that is not the assistant's takes free
 //! text only while it routes chats (`sync.routesChats`, on by default while
@@ -56,7 +73,7 @@
 
 use crate::daemon::lasting;
 use gruntas_client::chat::{Button, ChatInput, ChatItem, ChatSend, ChatUpdate, VIA};
-use gruntas_client::direction::hooks::{End, HeldSession, Outcome, GO_ON};
+use gruntas_client::direction::hooks::{End, HeldSession, Outcome, Pr, Stands, GO_ON};
 use gruntas_client::direction::telegram::{self, Counts, Said, Tap};
 use gruntas_client::direction::{Act, Answer, AskKind, Decision, Entrance, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use jiff::Timestamp;
@@ -72,6 +89,8 @@ pub const PIN: &str = "chat-pin.json";
 const KEPT: jiff::SignedDuration = jiff::SignedDuration::from_hours(14 * 24);
 /// The most route lines kept; past it the oldest go.
 const MOST: usize = 500;
+/// How long after a start was asked about a typed word still answers it.
+pub const WORD_FOR: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
 /// Held while `LINES` or `PIN` is read and written again: the daemon's two
 /// desks both write lines.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -111,13 +130,14 @@ pub struct Line {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// The session's outcome, once it said one: it shows that instead.
+    /// The session's outcome: on the message that said it, what it shows; on
+    /// a line that showed the work, that it is over, with no button left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
-    /// Its outcome was said as a message of its own, which has the buttons:
-    /// this line shows none.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub told_below: bool,
+    /// What was chosen of its buttons, or typed for it, once the answer was
+    /// said on a message of its own: shown under its words, with no button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
     /// It said the session was taken up again: what it shows until the
     /// session ends or is stopped, in place of its decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,7 +148,19 @@ pub struct Line {
 
 impl Line {
     fn new(message: i64, sentence: &str, now: Timestamp) -> Line {
-        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, told_below: false, resumed: None, at: now.to_string() }
+        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, chosen: None, resumed: None, at: now.to_string() }
+    }
+
+    /// The line that follows this one: the same sentence with what was
+    /// answered so far, as a message of its own.
+    fn next(&self, now: Timestamp) -> Line {
+        Line { id: uuid(), at: now.to_string(), outcome: None, chosen: None, resumed: None, ..self.clone() }
+    }
+
+    /// `next`, asking again without what `not` undoes (D12): the sentence
+    /// kept, none of the undone request's answers, and nothing of its session.
+    fn undoing(&self, not: Not, now: Timestamp) -> Line {
+        Line { not: Some(not), answers: Vec::new(), reply_to: None, session: None, title: None, project: None, ..self.next(now) }
     }
 
     /// The request this line sends the action: its sentence, from the chat,
@@ -167,14 +199,22 @@ impl Line {
         self.decision.is_none() && self.outcome.is_some()
     }
 
+    /// Whether it asks something not answered yet.
+    fn asks(&self) -> bool {
+        matches!(self.decision, Some(Decision::Asked(_))) && self.chosen.is_none() && self.outcome.is_none()
+    }
+
     fn said(&self) -> Said {
-        if let Some(o) = self.outcome.as_ref().or(self.resumed.as_ref()) {
-            let s = telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
-            return if self.told_below { Said { buttons: Vec::new(), ..s } } else { s };
-        }
-        match &self.decision {
-            Some(d) => telegram::said(d),
-            None => Said { text: telegram::follow_up(self.title.as_deref().unwrap_or_default()), buttons: Vec::new() },
+        let shows = |o: &Outcome| telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
+        let s = match (&self.decision, &self.resumed, &self.outcome) {
+            (_, Some(o), _) | (None, None, Some(o)) => shows(o),
+            (Some(d), None, _) => telegram::said(d),
+            (None, None, None) => Said { text: telegram::follow_up(self.title.as_deref().unwrap_or_default()), buttons: Vec::new() },
+        };
+        match &self.chosen {
+            Some(what) => Said { text: telegram::chosen(&s.text, what), buttons: Vec::new() },
+            None if self.outcome.is_some() && !self.says_an_end() => Said { buttons: Vec::new(), ..s },
+            None => s,
         }
     }
 
@@ -224,6 +264,47 @@ impl Lines {
         }
     }
 
+    /// `line` kept, in place of one kept under its id.
+    fn keep(&mut self, line: Line) {
+        match self.lines.iter_mut().find(|l| l.id == line.id) {
+            Some(l) => *l = line,
+            None => self.lines.push(line),
+        }
+    }
+
+    /// `o` as this chat keeps and says it: the last lines of what the agent
+    /// said, and, when nobody could ask where the session's PR stands, what
+    /// the session's latest end that knew says of it. A branch pushed with
+    /// no PR opened then is still to be delivered when this turn changed
+    /// nothing.
+    fn standing(&self, o: &Outcome) -> Outcome {
+        let mut o = o.clone();
+        o.ended.said = o.ended.said.as_deref().and_then(telegram::said_last);
+        o.ended.asked = None;
+        let session = o.ended.session.clone();
+        let ends = || self.lines.iter().rev().filter(|l| l.says_an_end() && l.session.as_deref() == Some(session.as_str())).filter_map(|l| l.outcome.as_ref());
+        if o.stands.unknown() && telegram::open_pr(&o).is_none() {
+            let known = ends().find_map(|e| match (&e.stands, telegram::open_pr(e)) {
+                (_, Some(url)) => Some(Stands::Open { url }),
+                (Stands::Unknown, None) => None,
+                (s, None) => Some(s.clone()),
+            });
+            o.stands = known.unwrap_or_default();
+        }
+        let undelivered = ends().find(|e| e.ended.end == End::Done).map(|e| &e.pr).filter(|pr| match pr {
+            Pr::NoSignIn { .. } => true,
+            Pr::Failed(r) => r.code == crate::pr::code::PR_NOT_OPENED,
+            _ => false,
+        });
+        if o.pr == Pr::NoChanges
+            && telegram::pr_link(&o).is_none()
+            && let Some(pr) = undelivered
+        {
+            o.pr = pr.clone();
+        }
+        o
+    }
+
     /// The messages that said an end, by their ids.
     fn ends(&self) -> Vec<String> {
         self.lines.iter().filter(|l| l.says_an_end()).map(|l| l.id.clone()).collect()
@@ -251,16 +332,14 @@ impl Lines {
         self.lines.iter().rev().find(|e| e.says_an_end() && !since.contains(&e.id) && its(e) && after(e))
     }
 
-    /// The route lines `held`'s end is shown on: each still showing it at
-    /// work, or, with none, the latest that started or messaged it. With
+    /// The lines `held`'s end closes: each still showing it at work. With
     /// `waited`, also one from the person's message `message` that showed
     /// it waiting for its turn, under the id it had until it began.
     fn to_edit(&self, held: &HeldSession, message: i64, waited: bool) -> Vec<usize> {
         let waits = |l: &&Line| l.message == message && l.outcome.is_none() && matches!(&l.decision, Some(Decision::Started(s)) if matches!(s.state, SessionState::Queued | SessionState::Cloning));
         let was = self.lines.iter().find(waits).filter(|_| waited).and_then(|l| l.session.as_deref());
         let its = |l: &Line| l.works() && l.session.is_some() && (l.session.as_deref() == Some(held.session.as_str()) || l.session.as_deref() == was);
-        let open: Vec<usize> = (0..self.lines.len()).filter(|&i| its(&self.lines[i]) && self.lines[i].outcome.is_none()).collect();
-        if open.is_empty() { self.lines.iter().rposition(its).into_iter().collect() } else { open }
+        (0..self.lines.len()).filter(|&i| its(&self.lines[i]) && self.lines[i].outcome.is_none()).collect()
     }
 }
 
@@ -278,24 +357,76 @@ fn buttons(s: &Said) -> Vec<Button> {
     s.buttons.iter().map(|b| Button::Press { text: b.text.clone(), reference: b.tap.reference() }).collect()
 }
 
-/// `line` said: its first message, or an edit of it (one message per
-/// sentence). Kept first, in place of one kept under its id, so a press on
-/// it finds it. `since`: the ends said before the action was asked. Its
-/// work may have ended since, before there was a line to edit: it then
-/// shows that end, never work that runs, with no button.
-fn say(dir: &Path, line: &mut Line, first: bool, since: &[String], now: Timestamp) -> std::io::Result<()> {
+/// The lines a press, a reply or a word is being carried out for, by id.
+static CLAIMED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A line being answered, until this is dropped.
+struct Claim(String);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        CLAIMED.lock().unwrap_or_else(|p| p.into_inner()).retain(|id| *id != self.0);
+    }
+}
+
+/// The line `id` taken to be answered: the desk of taps and the one of typed
+/// text are on two threads, and a start pressed and said yes to at once
+/// starts once. None while another has it.
+fn claim(id: &str) -> Option<Claim> {
+    let mut all = CLAIMED.lock().unwrap_or_else(|p| p.into_inner());
+    if all.iter().any(|x| x == id) {
+        return None;
+    }
+    all.push(id.to_string());
+    Some(Claim(id.to_string()))
+}
+
+/// `line` said, and kept first, so a press on it finds it. `was`: the line
+/// it came of, and what was chosen there. With buttons, `line` is a message
+/// of its own and that one shows what was chosen; with none, that one is
+/// edited to it, unless it says an end, whose words stay. `since`: the ends
+/// said before the action was asked. Its work may have ended since, before
+/// there was a line: that was said, so a line of its own says nothing more.
+fn say(dir: &Path, mut line: Line, was: Option<(&Line, &str)>, since: &[String], now: Timestamp) -> std::io::Result<()> {
     // Held until it is said: an end told meanwhile edits it after.
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let mut all = Lines::load(dir, now);
-    if let Some(e) = all.ended(line, since) {
-        (line.session, line.title, line.project, line.outcome, line.told_below) = (e.session.clone(), e.title.clone(), e.project.clone(), e.outcome.clone(), true);
+    let over = all.ended(&line, since).cloned();
+    if let Some(e) = &over {
+        (line.session, line.title, line.project, line.outcome) = (e.session.clone(), e.title.clone(), e.project.clone(), e.outcome.clone());
     }
-    match all.lines.iter_mut().find(|l| l.id == line.id) {
-        Some(l) => *l = line.clone(),
-        None => all.lines.push(line.clone()),
+    let mut sends = Vec::new();
+    match was {
+        Some((was, _)) if line.said().buttons.is_empty() && !was.says_an_end() => {
+            (line.id, line.at) = (was.id.clone(), was.at.clone());
+            sends.push(line.edit());
+        }
+        Some((was, chosen)) => {
+            // As it is kept now: its work may have ended meanwhile.
+            let mut was = all.lines.iter().find(|l| l.id == was.id).unwrap_or(was).clone();
+            was.chosen = Some(chosen.to_string());
+            sends.push(was.edit());
+            all.keep(was);
+            sends.push(line.first());
+        }
+        None if over.is_some() => {}
+        None => sends.push(line.first()),
     }
+    all.keep(line);
     all.save(dir)?;
-    super::follow::say(dir, if first { line.first() } else { line.edit() }, now)
+    super::follow::say_all(dir, sends, now)
+}
+
+/// `line`, answered `chosen` with nothing to come of it: it shows that, and
+/// nothing else is said.
+fn close(dir: &Path, line: Line, chosen: &str, now: Timestamp) -> std::io::Result<()> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = Lines::load(dir, now);
+    let line = Line { chosen: Some(chosen.into()), ..line };
+    let edit = line.edit();
+    all.keep(line);
+    all.save(dir)?;
+    super::follow::say(dir, edit, now)
 }
 
 /// A message of words, with no buttons and no item.
@@ -333,8 +464,33 @@ pub fn take(dir: &Path, text: &str, message: i64, direct: Direct<'_>, now: Times
         return Ok(true);
     }
     line.shows(d);
-    say(dir, &mut line, true, &since, now)?;
+    say(dir, line, None, &since, now)?;
     Ok(false)
+}
+
+/// `text`, typed at `at` as a message of its own, taken as the answer to the
+/// start asked about, when it is one (the module docs, "A word typed for a
+/// start"): yes as a press of `[Start]` is, no as a start not made. None
+/// when it is not, and then nothing was done: it is a sentence as any other.
+pub fn word(dir: &Path, text: &str, at: Timestamp, direct: Direct<'_>, now: Timestamp) -> Option<std::io::Result<()>> {
+    let yes = telegram::yes_or_no(text)?;
+    let (id, said) = super::follow::newest(dir)?;
+    // Typed after it was said, by Telegram's clock, which has whole seconds.
+    if at.as_second() < said.as_second() || at > said + WORD_FOR {
+        return None;
+    }
+    let asked = || {
+        let mut open = Lines::load(dir, now).lines.into_iter().filter(Line::asks);
+        open.next().filter(|l| open.next().is_none() && l.id == id && matches!(&l.decision, Some(Decision::Asked(a)) if a.kind == AskKind::ConfirmStart))
+    };
+    asked()?;
+    // Being answered already, by a press: this says the same.
+    let Some(_claim) = claim(&id) else { return Some(Ok(())) };
+    let Some(line) = asked() else { return Some(Ok(())) };
+    if yes {
+        return Some(tapped(dir, line, Tap::Start, direct, &ends(dir, now), now));
+    }
+    Some(close(dir, line, "No. Nothing was started", now))
 }
 
 /// The action's decision on a start the assistant asked for in `sentence`,
@@ -350,7 +506,7 @@ pub fn late(dir: &Path, sentence: &str, message: i64, d: &Decision, now: Timesta
             line.shows(d.clone());
             // A message has one start of the assistant's, so an end said for
             // it is that start's, whenever it was said.
-            say(dir, &mut line, true, &[], now)
+            say(dir, line, None, &[], now)
         }
         Decision::Asked(a) => plain(dir, &format!("Nothing was started yet for \"{quoted}\". {} Send it again with your answer in it", gruntas_client::lists::clean(&a.question)), now),
         d => plain(dir, &format!("Nothing was started for \"{quoted}\".\n{}", telegram::said(d).text), now),
@@ -410,20 +566,21 @@ pub fn ours(dir: &Path, update: &ChatUpdate, now: Timestamp) -> bool {
 }
 
 /// A press of a route line's button, or a reply to one, taken: the same
-/// sentence sent again with what the press adds, and the line edited with
-/// the action's decision. A press that no longer fits what the line shows
-/// does nothing. Whether what it says was kept: the desk takes the update
-/// before this runs, so it acts at most once either way.
+/// sentence sent again with what the press adds, and the action's decision
+/// said (`say`). A press that no longer fits what the line shows, or of one
+/// being answered already, does nothing. Whether what it says was kept: the
+/// desk takes the update before this runs, so it acts at most once either
+/// way.
 ///
 /// `routes`: whether this machine routes the person's chats now (it is the
 /// assistant's, or `Host::routes_chats`). A machine that does not takes
 /// only what reduces, whatever the registry hands it: `[Stop]`, `[Wrong
-/// place]`, `[Not that one]` and `[Open PR #N]`; anything else is answered
-/// with one line, and runs nothing (D16).
+/// place]` and `[Not that one]`; anything else is answered with one line,
+/// and runs nothing (D16).
 pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, routes: bool, now: Timestamp) -> bool {
     if !routes {
         let reduces = match &update.input {
-            ChatInput::Button { reference, .. } => matches!(Tap::parse(reference), Some(Tap::Stop | Tap::WrongPlace | Tap::NotThatOne | Tap::OpenPr)),
+            ChatInput::Button { reference, .. } => matches!(Tap::parse(reference), Some(Tap::Stop | Tap::WrongPlace | Tap::NotThatOne)),
             _ => false,
         };
         if !reduces {
@@ -432,10 +589,13 @@ pub fn press(dir: &Path, update: &ChatUpdate, direct: Direct<'_>, routes: bool, 
     }
     let since = ends(dir, now);
     let done = match &update.input {
-        ChatInput::Button { reference, item: ChatItem::Decision { decision }, .. } => match (Tap::parse(reference), line(dir, decision, now)) {
-            (Some(tap), Some(line)) => tapped(dir, line, tap, direct, &since, now),
-            _ => plain(dir, "This is no longer open.", now),
-        },
+        ChatInput::Button { reference, item: ChatItem::Decision { decision }, .. } => {
+            let Some(_claim) = claim(decision) else { return true };
+            match (Tap::parse(reference), line(dir, decision, now)) {
+                (Some(tap), Some(line)) => tapped(dir, line, tap, direct, &since, now),
+                _ => plain(dir, "This is no longer open.", now),
+            }
+        }
         ChatInput::Button { .. } => plain(dir, "This is no longer open.", now),
         ChatInput::Reply { message, text, item: Some(ChatItem::Decision { decision }), .. } => match line(dir, decision, now) {
             Some(line) => replied(dir, line, (*message, text), direct, &since, now),
@@ -457,104 +617,112 @@ macro_rules! asked {
     };
 }
 
-fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, since: &[String], now: Timestamp) -> std::io::Result<()> {
+/// What a press of `[Stop]`, `[Wrong place]` or `[Not that one]` came to,
+/// said on `next`; refused, why is said and `line` stays as it is, its
+/// buttons too: its work still runs, or its message still waits.
+fn reduced(dir: &Path, line: &Line, chosen: &str, mut next: Line, d: Decision, since: &[String], now: Timestamp) -> std::io::Result<()> {
+    if matches!(d, Decision::Refused(_)) {
+        return plain(dir, &telegram::said(&d).text, now);
+    }
+    next.shows(d);
+    say(dir, next, Some((line, chosen)), since, now)
+}
+
+fn tapped(dir: &Path, line: Line, tap: Tap, direct: Direct<'_>, since: &[String], now: Timestamp) -> std::io::Result<()> {
     // Only a button the line shows now: a Stop on a line showing Sent to,
     // or one already showing Stopped, does nothing.
-    if !line.said().buttons.iter().any(|b| b.tap == tap) {
-        return Ok(());
-    }
-    if let Some(o) = &line.outcome {
+    let Some(chosen) = line.said().buttons.into_iter().find(|b| b.tap == tap).map(|b| b.text) else { return Ok(()) };
+    let mut next = line.next(now);
+    if line.says_an_end() {
         return match tap {
-            Tap::OpenPr => match telegram::pr_link(o) {
-                Some(url) => plain(dir, &url, now),
-                None => Ok(()),
-            },
             // Its session told to go on, once: this message gives up its
             // button, and a new one says what came of it.
             Tap::TryAgain => {
-                line.told_below = true;
-                say(dir, &mut line, false, since, now)?;
-                let mut again = Line::new(line.message, GO_ON, now);
-                again.reply_to = line.session.clone();
+                let mut again = Line { reply_to: line.session.clone(), ..Line::new(line.message, GO_ON, now) };
                 again.shows(asked!(dir, direct, now, again.request()));
-                say(dir, &mut again, true, since, now)
+                say(dir, again, Some((&line, &chosen)), since, now)
             }
             Tap::FollowUp => {
-                let mut prompt = Line::new(line.message, "", now);
-                (prompt.reply_to, prompt.session, prompt.title, prompt.project) = (line.session.clone(), line.session.clone(), line.title.clone(), line.project.clone());
-                say(dir, &mut prompt, true, since, now)
+                let prompt = Line { reply_to: line.session.clone(), sentence: String::new(), answers: Vec::new(), not: None, ..next };
+                say(dir, prompt, None, since, now)
             }
             _ => Ok(()),
         };
     }
-    let Some(shown) = line.decision.clone() else { return Ok(()) };
-    match (&shown, tap) {
-        (Decision::Asked(a), Tap::Start | Tap::Elsewhere | Tap::Pick(_)) => {
-            let Some(answer) = telegram::answer(a, tap) else { return Ok(()) };
-            line.answers.retain(|x| x.kind != answer.kind);
-            line.answers.push(answer);
-            line.shows(asked!(dir, direct, now, line.request()));
+    match (line.decision.clone(), tap) {
+        (Some(Decision::Asked(a)), Tap::Start | Tap::Elsewhere | Tap::Pick(_)) => {
+            let Some(answer) = telegram::answer(&a, tap) else { return Ok(()) };
+            next.answers.retain(|x| x.kind != answer.kind);
+            next.answers.push(answer);
         }
-        (Decision::Started(s), Tap::Stop) => {
+        (Some(Decision::Started(s)), Tap::Stop) => {
             let mut r = line.request();
-            (r.sentence, r.intent, r.reply_to, r.answers, r.not) = (String::new(), Some(Intent::Stop), Some(ReplyTo::Session { session: s.session.clone() }), Vec::new(), None);
-            line.shows(asked!(dir, direct, now, r));
+            (r.sentence, r.intent, r.reply_to, r.answers, r.not) = (String::new(), Some(Intent::Stop), Some(ReplyTo::Session { session: s.session }), Vec::new(), None);
+            let d = asked!(dir, direct, now, r);
+            return reduced(dir, &line, &chosen, next, d, since, now);
         }
-        // D12: undo, then ask again with the sentence kept and none of the
-        // undone request's answers.
-        (Decision::Started(s), Tap::WrongPlace) => {
-            (line.not, line.answers, line.reply_to) = (Some(Not { session: s.session.clone(), undo: Undo::Start }), Vec::new(), None);
-            line.shows(asked!(dir, direct, now, line.request()));
+        // D12: undo, then ask again.
+        (Some(Decision::Started(s)), Tap::WrongPlace) => {
+            let next = line.undoing(Not { session: s.session, undo: Undo::Start }, now);
+            let d = asked!(dir, direct, now, next.request());
+            return reduced(dir, &line, &chosen, next, d, since, now);
         }
-        (Decision::Sent(s), Tap::NotThatOne) if s.act == Act::Message => {
-            let Some(message) = s.message.clone() else { return Ok(()) };
-            (line.not, line.answers, line.reply_to) = (Some(Not { session: s.session.clone(), undo: Undo::Message { message } }), Vec::new(), None);
-            line.shows(asked!(dir, direct, now, line.request()));
+        (Some(Decision::Sent(s)), Tap::NotThatOne) if s.act == Act::Message => {
+            let Some(message) = s.message else { return Ok(()) };
+            let next = line.undoing(Not { session: s.session, undo: Undo::Message { message } }, now);
+            let d = asked!(dir, direct, now, next.request());
+            return reduced(dir, &line, &chosen, next, d, since, now);
         }
-        (Decision::Refused(_), Tap::TryAgain) => line.shows(asked!(dir, direct, now, line.request())),
+        (Some(Decision::Refused(_)), Tap::TryAgain) => {}
         _ => return Ok(()),
     }
-    say(dir, &mut line, false, since, now)
+    let d = asked!(dir, direct, now, next.request());
+    // A No is what the person said: not told back to them, with a way to
+    // try again.
+    if matches!(&d, Decision::Refused(r) if r.code == gruntas_client::direction::action::DECLINED) {
+        return close(dir, line, &chosen, now);
+    }
+    next.shows(d);
+    say(dir, next, Some((&line, &chosen)), since, now)
 }
 
 /// A reply to a route line: an answer to its question when it offered no
 /// choices; otherwise a new sentence of its own, continuing the line's
 /// session when it has one (D5, rule 1; D14: a reply to Done continues the
 /// same session).
-fn replied(dir: &Path, mut line: Line, (message, text): (i64, &str), direct: Direct<'_>, since: &[String], now: Timestamp) -> std::io::Result<()> {
-    // Only [Start] and [Somewhere else] answer a confirm: a word typed
-    // there never does (D3).
-    if line.outcome.is_none()
+fn replied(dir: &Path, line: Line, (message, text): (i64, &str), direct: Direct<'_>, since: &[String], now: Timestamp) -> std::io::Result<()> {
+    // Only [Start] and [Somewhere else], or a word that is no reply
+    // (`word`), answer a confirm: one typed there never does (D3).
+    if line.asks()
         && let Some(Decision::Asked(a)) = &line.decision
         && a.choices.is_empty()
         && !matches!(a.kind, AskKind::Unknown | AskKind::ConfirmStart)
     {
-        let kind = a.kind;
-        line.answers.retain(|x| x.kind != kind);
-        line.answers.push(Answer { kind, choice: text.to_string() });
-        line.shows(asked!(dir, direct, now, line.request()));
-        return say(dir, &mut line, false, since, now);
+        let Some(_claim) = claim(&line.id) else { return Ok(()) };
+        let mut next = line.next(now);
+        next.answers.retain(|x| x.kind != a.kind);
+        next.answers.push(Answer { kind: a.kind, choice: text.to_string() });
+        next.shows(asked!(dir, direct, now, next.request()));
+        return say(dir, next, Some((&line, text)), since, now);
     }
-    let mut next = Line::new(message, text, now);
-    next.reply_to = line.session.clone();
+    let mut next = Line { reply_to: line.session.clone(), ..Line::new(message, text, now) };
     let d = asked!(dir, direct, now, next.request());
     if d == Decision::Unplaced {
         return plain(dir, "Send that as a message of its own, not a reply.", now);
     }
     next.shows(d);
-    say(dir, &mut next, true, since, now)
+    say(dir, next, None, since, now)
 }
 
 /// A session's outcome (D14), said where it was asked, for a session asked
 /// from the chat (its origin is the chat's), on the machine that runs it
 /// (outcomes, U09).
 ///
-/// - Every route line still showing the session at work is edited to the
-///   outcome, or, with none, its latest.
-/// - Done, failed or crashed is also said as a message of its own, with the
-///   outcome's buttons, which the edited lines then leave to it: an edit
-///   makes no phone ring. Once per end (`Lines::told`).
-/// - A stop is the person's own: the lines are edited, and nothing new said.
+/// - It is said as a message of its own, with its button: an edit makes no
+///   phone ring. Once per end (`Lines::told`).
+/// - Every line still showing the session at work keeps its words and loses
+///   its buttons.
+/// - A stop is the person's own, and nothing new is said.
 /// - One taken up again is no end: a line of its own says so, at work, and
 ///   those that show it at work stay as they are.
 pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> std::io::Result<()> {
@@ -566,6 +734,7 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
     // is said once.
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
     let mut all = Lines::load(dir, now);
+    let o = &all.standing(o);
     if all.told(&held.session, o) {
         return Ok(());
     }
@@ -583,9 +752,11 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
     let mut sends = Vec::new();
     for i in all.to_edit(held, *message, rings) {
         let l = &mut all.lines[i];
+        let shown = !l.said().buttons.is_empty();
         l.ends(o, held);
-        l.told_below |= rings;
-        sends.push(l.edit());
+        if shown {
+            sends.push(l.edit());
+        }
     }
     if rings {
         let mut end = Line::new(*message, "", now);

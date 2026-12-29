@@ -397,6 +397,39 @@
             "command": "git push origin 'gruntas/fix-the-login-test'"
           }
         }
+      },
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": true,
+          "end": "done",
+          "said": "Added a changelog entry",
+          "asked": "fix the login test in gruntas"
+        },
+        "pr": {
+          "pr": "updated",
+          "url": "https://github.com/gruntas/gruntas/pull/1"
+        },
+        "stands": {
+          "is": "open",
+          "url": "https://github.com/gruntas/gruntas/pull/1"
+        }
+      },
+      {
+        "ended": {
+          "session": "0190f3c2-0000-7000-8000-00000000d101",
+          "branch": "gruntas/fix-the-login-test",
+          "changed": false,
+          "end": "done"
+        },
+        "pr": {
+          "pr": "noChanges"
+        },
+        "stands": {
+          "is": "merged",
+          "url": "https://github.com/gruntas/gruntas/pull/1"
+        }
       }
     ],
     "heldSession": {

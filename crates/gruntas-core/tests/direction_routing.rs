@@ -1287,7 +1287,7 @@ fn a_chats_new_work_is_new_even_beside_running_work() {
     tg_focus(&r, 3);
     assert_eq!(
         r.route(&tg("new work: bump tokio in cloud")),
-        start("cloud", "New work: bump tokio")
+        start("cloud", "Bump tokio")
     );
     assert_eq!(
         asks(&r.route(&tg("new: bump tokio"))),
@@ -1780,7 +1780,7 @@ fn chat_acts() -> Vec<Case> {
             Chat,
             Some(3),
             Box::new(none),
-            Want::Act(start("cloud", "New work: bump tokio")),
+            Want::Act(start("cloud", "Bump tokio")),
         ),
         (
             "bump tokio in cloud, as a separate task",
@@ -1874,7 +1874,7 @@ fn chat_acts() -> Vec<Case> {
             Chat,
             Some(3),
             Box::new(none),
-            Want::Act(start("cloud", "New: add a health check")),
+            Want::Act(start("cloud", "Add a health check")),
         ),
         // A harness named with no project: the focus, only if it runs it.
         (
@@ -2950,7 +2950,7 @@ fn oc03_what_means_a_start_with_no_record_yet_waits_then_asks() {
     // Plainly new work, which a chat starts beside the session it is on.
     let hero = comes_in(&r, "new work: make the hero calmer in shop");
     waits(&comes_in(&r, "stop it"), AskKind::Session);
-    let begins = start("shop", "New work: make the hero calmer");
+    let begins = start("shop", "Make the hero calmer");
     assert_eq!(r.route(&hero), begins);
     waits(&comes_in(&r, "stop it"), AskKind::Session);
     waits(&comes_in(&r, "stop the hero one"), AskKind::Session);
@@ -2958,7 +2958,7 @@ fn oc03_what_means_a_start_with_no_record_yet_waits_then_asks() {
     let named = comes_in(&r, "stop the onboarding one");
     let work = comes_in(&r, "new work: bump serde in cloud");
     at_once(&named, cont(7, Act::Stop));
-    at_once(&work, start("cloud", "New work: bump serde"));
+    at_once(&work, start("cloud", "Bump serde"));
 }
 
 /// New work that ends with no session, whatever it says, is no reason for
@@ -2971,7 +2971,7 @@ fn oc03_a_start_that_ends_with_no_session_leaves_stop_it_asking() {
         let (r, _) = router();
         focus(&r, 3, Entrance::Chat, telegram());
         let hero = comes_in(&r, "new work: make the hero calmer in shop");
-        let begins = start("shop", "New work: make the hero calmer");
+        let begins = start("shop", "Make the hero calmer");
         assert_eq!(r.route(&hero), begins);
         let stop = comes_in(&r, "stop it");
         std::thread::scope(|s| {
@@ -3030,11 +3030,11 @@ fn oc03_stop_it_is_about_what_came_in_before_it() {
     let (r, _) = router();
     focus(&r, 3, Entrance::Chat, telegram());
     let first = comes_in(&r, "new work: make the hero calmer in shop");
-    let begins = start("shop", "New work: make the hero calmer");
+    let begins = start("shop", "Make the hero calmer");
     assert_eq!(r.route(&first), begins);
     let stop = comes_in(&r, "stop it");
     let second = comes_in(&r, "new work: make the footer calmer in web");
-    let begins = start("web", "New work: make the footer calmer");
+    let begins = start("web", "Make the footer calmer");
     assert_eq!(r.route(&second), begins);
     r.acted(&first, &refused);
     r.acted(&second, &refused);
@@ -3197,7 +3197,7 @@ fn a_named_project_waits_for_a_start_only_where_that_can_change_the_answer() {
     let (r, _) = router_over(chat_board());
     let r = r.with_hold(hold);
     let hero = comes_in(&r, "new work: make the hero calmer in gruntas");
-    let begins = start("gruntas", "New work: make the hero calmer");
+    let begins = start("gruntas", "Make the hero calmer");
     assert_eq!(r.route(&hero), begins);
     // Two run in web, and one that may be new work in cloud: asks at once.
     for (s, offers) in [

@@ -4,6 +4,10 @@
 //! machine. With no sign-in the branch is still pushed, and Done carries
 //! the branch and the one command that opens the PR.
 //!
+//! The PR's body says what was asked and what the agent said it did
+//! ([`body`]). Neither it nor the title carries what is private to the
+//! person's machines (`crate::private`), and neither notifies anyone.
+//!
 //! What it never does:
 //! - push anything but the session's own branch, to a branch of the same
 //!   name on `origin`, never forced, and never the default branch (nor
@@ -15,6 +19,8 @@
 //!   is the answer. Only a PR from this repository whose head is the commit
 //!   just pushed, or one before it (GitHub moves a PR's head after the
 //!   push, not with it), is that PR, never a fork's of the same branch name;
+//! - offer the same work twice: a branch whose PR was merged, or closed by
+//!   the person, with nothing committed since, is not pushed again;
 //! - let `gh` find a repository itself: it runs from an empty directory of
 //!   gruntas's, always with `--repo`, and not at all when `origin` is not a
 //!   GitHub repository's address.
@@ -29,8 +35,10 @@
 //! the session. Neither git nor `gh` may prompt: the daemon has nobody to
 //! ask.
 
+use crate::private;
 use gruntas_client::direction::failure::{Fix, Refusal};
-use gruntas_client::direction::hooks::{HeldSession, Pr, PrOpener, SessionEnded};
+use gruntas_client::direction::hooks::{HeldSession, Pr, PrOpener, SessionEnded, Stands};
+use gruntas_client::direction::words;
 use gruntas_client::lists::clean;
 use gruntas_client::shell::quoted;
 use std::path::{Path, PathBuf};
@@ -53,6 +61,8 @@ pub mod code {
 /// Opens the PR with the `gh` on this machine.
 pub struct GhPrOpener {
     gh: PathBuf,
+    /// The names no PR says (`private`).
+    names: private::Names,
 }
 
 impl Default for GhPrOpener {
@@ -78,7 +88,17 @@ impl GhPrOpener {
 
     /// With the `gh` at `gh`: a test's fake.
     pub fn with_gh(gh: impl Into<PathBuf>) -> GhPrOpener {
-        GhPrOpener { gh: gh.into() }
+        GhPrOpener {
+            gh: gh.into(),
+            names: std::sync::Arc::new(Vec::new),
+        }
+    }
+
+    /// This opener, whose PRs say none of `names`: the person's machines and
+    /// accounts.
+    pub fn hiding(mut self, names: private::Names) -> GhPrOpener {
+        self.names = names;
+        self
     }
 
     /// `gh` from an empty directory of gruntas's, no repository, so it
@@ -115,37 +135,63 @@ impl GhPrOpener {
             .is_some_and(|o| o.status.success())
     }
 
-    /// The link of the PR open from `branch` in this repository whose head
-    /// is `oid`, the commit just pushed in `dir`, or one before it: not a
-    /// fork's PR of the same branch name, nor one whose head is a commit
-    /// this branch never had.
-    fn existing(&self, target: &Target<'_>, dir: &Path, oid: &str) -> Option<String> {
+    /// The PRs of `branch` in `repo` itself, whatever became of them: never a
+    /// fork's of the same branch name. None when `gh` did not say.
+    fn listed(&self, repo: &str, branch: &str) -> Option<Vec<Listed>> {
         let o = self
             .gh(&[
                 "pr",
                 "list",
                 "--repo",
-                target.repo,
+                repo,
                 "--head",
-                target.branch,
+                branch,
                 "--state",
-                "open",
+                "all",
                 "--limit",
                 "100",
                 "--json",
-                "url,isCrossRepository,headRefOid",
+                "url,isCrossRepository,headRefOid,state",
             ])
             .filter(|o| o.status.success())?;
-        ours(&o.stdout, |head| had(dir, head, oid))
+        let mut all: Vec<Listed> = serde_json::from_slice(&o.stdout).ok()?;
+        all.retain(|p| !p.is_cross_repository);
+        Some(all)
     }
 
-    fn create(&self, target: &Target<'_>) -> Option<String> {
+    /// Opened, titled `title`, saying `body`: its link.
+    fn create(&self, target: &Target<'_>, title: &str, body: &str) -> Option<String> {
         let mut args = vec!["pr", "create"];
-        for (flag, value) in target.pairs() {
+        for (flag, value) in target.saying(title, body) {
             args.extend([flag, value]);
         }
         let o = self.gh(&args).filter(|o| o.status.success())?;
         link(&o.stdout)
+    }
+
+    /// `target`'s PR opened over the branch just pushed at `oid`, for a
+    /// session that had none listed.
+    fn opened(
+        &self,
+        target: &Target<'_>,
+        dir: &Path,
+        oid: &str,
+        ended: &SessionEnded,
+        held: &HeldSession,
+    ) -> Pr {
+        let names = (self.names)();
+        let public = |s: &str| private::without(s, held, &names);
+        let title = public(&words::pr_title(target.title, ended.asked.as_deref()));
+        let asked = ended.asked.as_deref().map(public);
+        let said = ended.said.as_deref().map(public);
+        // A create that failed may have lost to a PR GitHub had not listed
+        // yet: one more look before saying it did not open.
+        self.create(target, &title, &body(asked.as_deref(), said.as_deref()))
+            .or_else(|| open_of(&self.listed(target.repo, target.branch)?, dir, oid))
+            .map_or_else(
+                || Pr::Failed(not_opened(target.title)),
+                |url| Pr::Opened { url },
+            )
     }
 }
 
@@ -156,16 +202,89 @@ struct Listed {
     url: String,
     is_cross_repository: bool,
     head_ref_oid: String,
+    /// `OPEN`, `MERGED` or `CLOSED`.
+    state: String,
 }
 
-/// The link of the first PR in `json` from this repository whose head
-/// `ours_head` takes.
-fn ours(json: &[u8], ours_head: impl Fn(&str) -> bool) -> Option<String> {
-    let listed: Vec<Listed> = serde_json::from_slice(json).ok()?;
-    listed
-        .into_iter()
-        .find(|p| !p.is_cross_repository && ours_head(&p.head_ref_oid))
+/// The link of the PR among `prs` that is open, and whose head is `oid`, the
+/// branch's commit in `dir`, or one before it: not one whose head is a
+/// commit this branch never had.
+fn open_of(prs: &[Listed], dir: &Path, oid: &str) -> Option<String> {
+    prs.iter()
+        .find(|p| p.state == "OPEN" && had(dir, &p.head_ref_oid, oid))
         .and_then(|p| link(p.url.as_bytes()))
+}
+
+/// Where the PR of the branch at `oid` in `dir` stands among `prs`. One open
+/// at a commit this branch never had may be someone's push to it: that is
+/// not known, rather than none.
+fn standing(prs: &[Listed], dir: &Path, oid: &str) -> Stands {
+    if let Some(url) = open_of(prs, dir, oid) {
+        return Stands::Open { url };
+    }
+    if prs.iter().any(|p| p.state == "OPEN") {
+        return Stands::Unknown;
+    }
+    prs.iter()
+        .find(|p| p.state == "MERGED" && p.head_ref_oid == oid)
+        .and_then(|p| link(p.url.as_bytes()))
+        .map_or(Stands::None, |url| Stands::Merged { url })
+}
+
+/// The most characters of what was asked, and of what the agent said, a
+/// PR's body has.
+const MAX_BODY_PART: usize = 6000;
+
+/// What the PR says: what was asked, quoted, and what the agent said it did,
+/// each already without what is private. Empty when neither is known.
+fn body(asked: Option<&str>, said: Option<&str>) -> String {
+    let part = |s: Option<&str>| s.map(public_text).filter(|s| !s.is_empty());
+    let quoted = |s: String| s.lines().map(|l| format!("> {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n");
+    let asked = part(asked).map(|a| format!("**Asked**\n\n{}", quoted(a)));
+    let said = part(said).map(|s| format!("**What the agent says it did**\n\n{s}"));
+    asked.into_iter().chain(said).collect::<Vec<_>>().join("\n\n")
+}
+
+/// `s` as a PR may say it: its lines, without control or invisible
+/// characters, held to [`MAX_BODY_PART`]; and outside code, no `@name` that
+/// would notify someone, and no comment a reader would not see.
+fn public_text(s: &str) -> String {
+    let refused = |c: char| c != '\n' && (c.is_control() || gruntas_client::device_chain::refused_in_name(c));
+    let kept: String = s.replace("\r\n", "\n").replace('\t', "    ").chars().filter(|c| !refused(*c)).collect();
+    let kept = kept.trim();
+    let kept = if kept.chars().count() > MAX_BODY_PART { kept.chars().take(MAX_BODY_PART - 1).chain(['…']).collect() } else { kept.to_string() };
+    let mut fenced = false;
+    let line = |l: &str| {
+        let fence = l.trim_start().starts_with("```");
+        fenced ^= fence;
+        if fence || fenced { l.to_string() } else { quiet_line(l) }
+    };
+    kept.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// One line outside a code block, for `public_text`: an invisible space
+/// after an `@` that starts a name, and a comment's opening shown.
+fn quiet_line(l: &str) -> String {
+    let mut out = String::with_capacity(l.len());
+    // Every other part is a code span; the last one is not when its
+    // backtick has no other.
+    let parts: Vec<&str> = l.split('`').collect();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push('`');
+        }
+        if i % 2 == 1 && i + 1 < parts.len() {
+            out.push_str(part);
+        } else {
+            out.push_str(&part.replace('@', "@\u{200b}").replace("<!--", "&lt;!--"));
+        }
+    }
+    out
+}
+
+/// The commit `dir`'s worktree was made at, when gruntas made it.
+fn made_at(dir: &Path) -> Option<String> {
+    crate::worktree::manage::read_record(dir.parent()?, dir.file_name()?.to_str()?).map(|r| r.base)
 }
 
 /// Whether `head` is `oid`, or a commit before it, by `dir`'s own objects:
@@ -205,10 +324,21 @@ impl PrOpener for GhPrOpener {
         if ahead == 0 {
             return Pr::NoChanges;
         }
-        if !push(dir, url, &oid, branch) {
-            return Pr::Failed(not_pushed(&title));
+        let github = origin.repo.as_deref().zip(origin.host.as_deref());
+        let signed_in = github.is_some_and(|(_, host)| self.signed_in(host));
+        // Looked at before the push, which moves an open one's head.
+        let prs = github
+            .filter(|_| signed_in)
+            .and_then(|(repo, _)| self.listed(repo, branch))
+            .unwrap_or_default();
+        let open = open_of(&prs, dir, &oid);
+        if open.is_none() && prs.iter().any(|p| p.state != "OPEN" && p.head_ref_oid == oid) {
+            return Pr::NoChanges;
         }
-        let (Some(repo), Some(host)) = (origin.repo.as_deref(), origin.host.as_deref()) else {
+        let Some(moved) = push(dir, url, &oid, branch) else {
+            return Pr::Failed(not_pushed(&title));
+        };
+        let Some((repo, _)) = github else {
             return Pr::Failed(not_github(&title));
         };
         let target = Target {
@@ -217,24 +347,38 @@ impl PrOpener for GhPrOpener {
             base: default,
             title: &title,
         };
-        if !self.signed_in(host) {
-            return Pr::NoSignIn {
+        match open {
+            _ if !signed_in => Pr::NoSignIn {
                 branch: branch.into(),
                 command: target.command(),
-            };
+            },
+            Some(url) if moved => Pr::Updated { url },
+            Some(_) => Pr::NoChanges,
+            None => self.opened(&target, dir, &oid, ended, held),
         }
-        if let Some(url) = self.existing(&target, dir, &oid) {
-            return Pr::Opened { url };
+    }
+
+    fn stands(&self, held: &HeldSession) -> Stands {
+        let dir = Path::new(&held.worktree);
+        if held.worktree.is_empty() || !dir.is_dir() {
+            return Stands::Unknown;
         }
-        // A create that failed may have lost to a PR GitHub had not listed
-        // yet: one more look before saying it did not open.
-        match self
-            .create(&target)
-            .or_else(|| self.existing(&target, dir, &oid))
-        {
-            Some(url) => Pr::Opened { url },
-            None => Pr::Failed(not_opened(&title)),
+        let Some(oid) = local_branch(dir, &held.branch) else {
+            return Stands::Unknown;
+        };
+        // Nothing was ever committed there, so there is no PR to ask about.
+        if made_at(dir).as_ref() == Some(&oid) {
+            return Stands::None;
         }
+        let origin = OriginRepo::read(dir);
+        let (Some(repo), Some(host)) = (origin.repo, origin.host) else {
+            return Stands::None;
+        };
+        if !self.signed_in(&host) {
+            return Stands::Unknown;
+        }
+        self.listed(&repo, &held.branch)
+            .map_or(Stands::Unknown, |prs| standing(&prs, dir, &oid))
     }
 }
 
@@ -246,17 +390,23 @@ struct Target<'a> {
     title: &'a str,
 }
 
-impl<'a> Target<'a> {
+impl Target<'_> {
     /// `gh pr create`'s flags, each with its value: a value is a value by
     /// its place, whatever it starts with.
-    fn pairs(&self) -> [(&'static str, &'a str); 5] {
+    fn saying<'b>(&'b self, title: &'b str, body: &'b str) -> [(&'static str, &'b str); 5] {
         [
             ("--repo", self.repo),
             ("--head", self.branch),
             ("--base", self.base),
-            ("--title", self.title),
-            ("--body", ""),
+            ("--title", title),
+            ("--body", body),
         ]
+    }
+
+    /// The same for a person to run: the session's own title, and no body, as
+    /// it is one line of a message.
+    fn pairs(&self) -> [(&'static str, &str); 5] {
+        self.saying(self.title, "")
     }
 
     /// The one command a person runs to open it: `gh pr create`, each value
@@ -412,12 +562,12 @@ fn dirty(dir: &Path) -> bool {
 /// `origin`'s: an explicit refspec without `+`, so never forced and never
 /// another branch, and the commit `gh`'s PR is matched against. To the URL
 /// read, not to `origin`, so no `pushurl` or `receivepack` of the
-/// remote's applies; no `ext::` transport, signed push or submodule.
-fn push(dir: &Path, url: &str, oid: &str, branch: &str) -> bool {
+/// remote's applies; no `ext::` transport, signed push or submodule. Whether
+/// it moved that branch, which one already there does not; none when it
+/// failed.
+fn push(dir: &Path, url: &str, oid: &str, branch: &str) -> Option<bool> {
     let spec = format!("{oid}:refs/heads/{branch}");
-    let Ok(mut c) = gruntas_api::git::command(dir) else {
-        return false;
-    };
+    let mut c = gruntas_api::git::command(dir).ok()?;
     quiet(&mut c);
     c.args([
         "-c",
@@ -429,15 +579,21 @@ fn push(dir: &Path, url: &str, oid: &str, branch: &str) -> bool {
         "-c",
         "submodule.recurse=false",
         "push",
-        "--quiet",
+        "--porcelain",
         "--no-verify",
         "--",
         url,
         &spec,
     ])
-    .stdout(Stdio::null())
     .stderr(Stdio::null());
-    c.status().is_ok_and(|s| s.success())
+    let o = c.output().ok().filter(|o| o.status.success())?;
+    // `<flag>\t<from>:<to>\t<what>`: a space for one moved on, `*` for a new
+    // one, `=` for one that was there already.
+    let to = format!(":refs/heads/{branch}");
+    Some(String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+        let mut f = l.split('\t');
+        matches!(f.next(), Some(" " | "*")) && f.next().is_some_and(|r| r.ends_with(&to))
+    }))
 }
 
 /// git and its credential helpers asking nobody.
@@ -500,7 +656,7 @@ fn attach(title: &str) -> String {
 pub fn not_pushed(title: &str) -> Refusal {
     refusal(
         code::NOT_PUSHED,
-        format!("{title} is done, and its branch did not push"),
+        format!("{title} finished, and its branch did not push"),
         "Pick it up again",
         attach(title),
     )

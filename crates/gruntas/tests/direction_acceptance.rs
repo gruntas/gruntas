@@ -999,8 +999,9 @@ impl Chat {
         self.bot.held.lock().unwrap().push(gruntas_client::chat::ChatUpdate { id, at: "2026-12-19T12:00:00Z".into(), input });
     }
 
-    /// One pass of the desk, and the one route line it said or edited,
-    /// within 2 s (D19).
+    /// One pass of the desk, and the one route line it said, within 2 s
+    /// (D19): a new message, or, with nothing to press, an edit. The line
+    /// before it may lose its buttons, and no edit has any (OC11).
     fn pass(&self) -> Line {
         use gruntas_client::chat::{Button, ChatSend};
         let at = std::time::Instant::now();
@@ -1012,12 +1013,14 @@ impl Chat {
             ChatSend::Edit { text, .. } => !text.contains(" need you · "),
             _ => false,
         }).collect();
-        assert_eq!(sent.len(), 1, "one route line: {sent:?}");
-        let b = |bs: &[Button]| bs.iter().map(|b| match b {
+        let new: Vec<&ChatSend> = sent.iter().filter(|s| matches!(s, ChatSend::Message { .. })).collect();
+        assert!(new.len() <= 1 && sent.len() - new.len() <= 1, "one route line: {sent:?}");
+        assert!(!sent.iter().any(|s| matches!(s, ChatSend::Edit { buttons, .. } if !buttons.is_empty())), "buttons nobody sees: {sent:?}");
+        let b =|bs: &[Button]| bs.iter().map(|b| match b {
             Button::Press { text, reference } => (text.clone(), reference.clone()),
             Button::FaceId { text, .. } => (text.clone(), "faceid".into()),
         }).collect();
-        let line = match &sent[0] {
+        let line = match new.first().copied().unwrap_or(&sent[0]) {
             ChatSend::Message { id, text, buttons, .. } => Line { id: id.clone(), text: text.clone(), buttons: b(buttons) },
             ChatSend::Edit { of, text, buttons, .. } => Line { id: of.clone(), text: text.clone(), buttons: b(buttons) },
             _ => unreachable!(),
@@ -1036,7 +1039,7 @@ impl Chat {
         let reference = line.buttons.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no {label} on {line:?}")).1.clone();
         self.hold(gruntas_client::chat::ChatInput::Button { to: 900, reference, item: gruntas_client::chat::ChatItem::Decision { decision: line.id.clone() } });
         let next = self.pass();
-        assert_eq!(next.id, line.id, "the same message, edited: {next:?}");
+        assert_eq!(next.id != line.id, !next.buttons.is_empty(), "what can be pressed is a message of its own: {next:?}");
         next
     }
 
@@ -1046,7 +1049,7 @@ impl Chat {
         let _ = label;
         self.hold(gruntas_client::chat::ChatInput::Button { to: 900, reference, item: gruntas_client::chat::ChatItem::Decision { decision: line.id.clone() } });
         let next = self.pass();
-        assert_eq!(next.id, line.id, "the same message, edited: {next:?}");
+        assert_eq!(next.id != line.id, !next.buttons.is_empty(), "what can be pressed is a message of its own: {next:?}");
         next
     }
 }

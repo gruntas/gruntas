@@ -6,9 +6,12 @@
 //! CLI language, naming the session by its title and never by its id
 //! (D7, D19):
 //!
-//! - **Done**: with the PR's link; with no changes, so no PR; with no `gh`
-//!   sign-in, the branch pushed and the one command that opens the PR, alone
-//!   on its own line; or with the PR failed, its line and its fix.
+//! - **PR ready**, with its link, while the session's PR is open, whatever
+//!   this turn did: never done.
+//! - **Done**: with no changes, so no PR; or with its PR merged.
+//! - **Still to deliver**: with no `gh` sign-in, the branch pushed and the
+//!   one command that opens the PR, alone on its own line; or with the PR
+//!   failed, its line and its fix.
 //! - **Failed**: why, in one line, and the one fix: pick it up again.
 //! - **Crashed**: the catalog's line (`failure::crashed`), its work kept.
 //! - **Resumed**: its turn was cut short (a restart, a crash, a hang) and
@@ -47,7 +50,7 @@ use crate::daemon::lasting;
 use crate::daemon::registry::write_private_synced;
 use gruntas_client::chat::{ChatItem, ChatSend, Label};
 use gruntas_client::direction::failure;
-use gruntas_client::direction::{End, HeldSession, HeldSessions, Origin, Outcome, Outcomes, Pr};
+use gruntas_client::direction::{telegram, End, HeldSession, HeldSessions, Origin, Outcome, Outcomes, Pr, Stands};
 use gruntas_client::protocol::{Origin as From, OriginKind};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -68,13 +71,7 @@ pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
     let attach = || failure::crashed(&held.title).fix.command;
     Some(match outcome.ended.end {
         End::Stopped => return None,
-        End::Done => match &outcome.pr {
-            Pr::Opened { url } => format!("✓ {title} is done: {url}"),
-            Pr::NoChanges => format!("✓ {title} is done, with no changes, so no PR"),
-            Pr::NoSignIn { branch, command } => format!("✓ {title} is done. {branch} is pushed; GitHub isn't signed in here. Open the PR:\n  {command}"),
-            Pr::Failed(r) => format!("✓ {title} is done, with no PR: {}. {}:\n  {}", r.line, r.fix.label, r.fix.command),
-            Pr::NotDone | Pr::Unknown => format!("✓ {title} is done"),
-        },
+        End::Done => finished(&title, outcome),
         End::Crashed => {
             let r = failure::crashed(&held.title);
             format!("✗ {}. {}:\n  {}", r.line, r.fix.label, r.fix.command)
@@ -85,6 +82,25 @@ pub fn said(held: &HeldSession, outcome: &Outcome) -> Option<String> {
             format!("✗ {title} failed: {why}. Pick it up again:\n  {}", attach())
         }
     })
+}
+
+/// How the work titled `title` stands after a turn that finished: done only
+/// when nothing is left to deliver.
+fn finished(title: &str, outcome: &Outcome) -> String {
+    let clean = gruntas_client::lists::clean;
+    match (&outcome.pr, telegram::open_pr(outcome)) {
+        (Pr::Updated { .. }, Some(url)) => format!("✓ {title} updated its PR: {url}"),
+        (Pr::Failed(r), Some(url)) => format!("✓ {title} has its PR ready: {url}\n  Its last changes are not in it: {}. {}:\n  {}", r.line, r.fix.label, r.fix.command),
+        (_, Some(url)) => format!("✓ {title} has its PR ready: {url}"),
+        (Pr::Opened { url } | Pr::Updated { url }, None) => format!("✓ {title} has its PR ready: {}", clean(url)),
+        (Pr::NoSignIn { branch, command }, None) => format!("✓ {title} is ready. {branch} is pushed; GitHub isn't signed in here. Open the PR:\n  {command}"),
+        (Pr::Failed(r), None) => format!("✗ {title} has no PR yet: {}. {}:\n  {}", r.line, r.fix.label, r.fix.command),
+        (Pr::NoChanges, None) => match &outcome.stands {
+            Stands::Merged { url } => format!("✓ {title} is done, and its PR is merged: {}", clean(url)),
+            _ => format!("✓ {title} is done, with no changes, so no PR"),
+        },
+        (Pr::NotDone | Pr::Unknown, None) => format!("✓ {title} is finished"),
+    }
 }
 
 /// Where outcomes are said: by `held`'s origin.
@@ -99,7 +115,7 @@ pub struct Reporter {
     /// The daemon's directory, whose questions a session's end withdraws.
     questions: Option<PathBuf>,
     /// The daemon's directory, whose chat route lines a chat-started
-    /// session's outcome edits (`chat_route::outcome`).
+    /// session's outcome closes (`chat_route::outcome`).
     chats: Option<PathBuf>,
 }
 
@@ -116,11 +132,9 @@ impl Reporter {
     }
 
     /// This reporter, saying a chat-started session's outcome in the chat
-    /// (`chat_route::outcome`: Done with `[Open PR #N]`, or why not, and
-    /// `[Follow up]`): a new message, which rings, and its route line in
-    /// `dir` edited. A stop is said only on a line there is (D19: a
-    /// `stop --all` sends no message per session; the entrance that
-    /// stopped them said so).
+    /// (`chat_route::outcome`): a new message, which rings, and the buttons
+    /// of its lines in `dir` gone. A stop is no message (D19: a `stop --all`
+    /// sends none per session; the entrance that stopped them said so).
     pub fn routing_chats(mut self, dir: PathBuf) -> Reporter {
         self.chats = Some(dir);
         self
@@ -349,7 +363,7 @@ mod tests {
     }
 
     fn ended(end: End, changed: bool) -> SessionEnded {
-        SessionEnded { session: SESSION.into(), branch: fake::held_session().branch, changed, end, reason: None, id: None }
+        SessionEnded { session: SESSION.into(), branch: fake::held_session().branch, changed, end, reason: None, id: None, said: None, asked: None }
     }
 
     /// What was said, each with the origin it went back to.
@@ -379,24 +393,41 @@ mod tests {
         assert_eq!(o.pr, Pr::NotDone);
     }
 
+    /// OC11: a task with an open PR is never said to be done, whatever its
+    /// turn did; one whose PR is merged is.
+    #[test]
+    fn oc11_work_with_an_open_pr_is_not_said_to_be_done() {
+        let url = || "https://github.com/acme/shop/pull/7".to_string();
+        let say = |pr, stands| said(&fake::held_session(), &Outcome { ended: ended(End::Done, true), pr, stands }).unwrap();
+        let open = || Stands::Open { url: url() };
+        assert_eq!(say(Pr::Updated { url: url() }, open()), format!("✓ \"Fix the login test\" updated its PR: {}", url()));
+        assert_eq!(say(Pr::NoChanges, open()), format!("✓ \"Fix the login test\" has its PR ready: {}", url()));
+        for pr in [Pr::Opened { url: url() }, Pr::Updated { url: "x".into() }, Pr::Failed(failure::crashed("x")), Pr::NoSignIn { branch: "b".into(), command: "c".into() }, Pr::Unknown] {
+            for stands in [open(), Stands::Unknown] {
+                assert!(!say(pr.clone(), stands).contains("is done"), "{pr:?}");
+            }
+        }
+        assert_eq!(say(Pr::NoChanges, Stands::Merged { url: url() }), format!("✓ \"Fix the login test\" is done, and its PR is merged: {}", url()));
+    }
+
     /// D14, D15: Done carries the PR, or why there is none; failed says
     /// why; each with one fix, its command alone on its own line (D18).
     #[test]
     fn u09_done_carries_the_pr_or_why_there_is_none() {
         let h = fake::held_session();
-        let say = |end, pr| said(&h, &Outcome { ended: SessionEnded { reason: Some("the tests would not build".into()), ..ended(end, true) }, pr }).unwrap_or_default();
-        assert_eq!(say(End::Done, Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }), "✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7");
+        let say = |end, pr| said(&h, &Outcome { ended: SessionEnded { reason: Some("the tests would not build".into()), ..ended(end, true) }, pr, stands: Stands::Unknown }).unwrap_or_default();
+        assert_eq!(say(End::Done, Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }), "✓ \"Fix the login test\" has its PR ready: https://github.com/acme/shop/pull/7");
         assert_eq!(say(End::Done, Pr::NoChanges), "✓ \"Fix the login test\" is done, with no changes, so no PR");
         let no_sign_in = say(End::Done, Pr::NoSignIn { branch: h.branch.clone(), command: "gh pr create --head gruntas/fix-the-login-test --title 'Fix the login test'".into() });
         assert_eq!(no_sign_in.lines().last(), Some("  gh pr create --head gruntas/fix-the-login-test --title 'Fix the login test'"), "{no_sign_in}");
         assert!(no_sign_in.contains(&h.branch) && no_sign_in.contains("GitHub isn't signed in"), "{no_sign_in}");
         let failed_pr = say(End::Done, Pr::Failed(failure::crashed("x")));
-        assert!(failed_pr.starts_with("✓ \"Fix the login test\" is done, with no PR:"), "{failed_pr}");
+        assert!(failed_pr.starts_with("✗ \"Fix the login test\" has no PR yet:"), "{failed_pr}");
         assert_eq!(say(End::Failed, Pr::NotDone), "✗ \"Fix the login test\" failed: the tests would not build. Pick it up again:\n  gruntas sessions attach 'Fix the login test'");
         assert!(say(End::Crashed, Pr::NotDone).contains("Its work is kept"));
-        assert_eq!(said(&h, &Outcome { ended: ended(End::Stopped, true), pr: Pr::NotDone }), None, "a stop is the person's own: nothing said");
+        assert_eq!(said(&h, &Outcome { ended: ended(End::Stopped, true), pr: Pr::NotDone, stands: Stands::Unknown }), None, "a stop is the person's own: nothing said");
         // OC04: taken up again, and given up on.
-        let why = |end, why: &str| said(&h, &Outcome { ended: SessionEnded { reason: Some(why.into()), ..ended(end, false) }, pr: Pr::NotDone }).unwrap();
+        let why = |end, why: &str| said(&h, &Outcome { ended: SessionEnded { reason: Some(why.into()), ..ended(end, false) }, pr: Pr::NotDone, stands: Stands::Unknown }).unwrap();
         assert_eq!(why(End::Resumed, "gruntas restarted, so it goes on where it was"), format!("↻ \"{}\": gruntas restarted, so it goes on where it was", h.title));
         assert!(why(End::GaveUp, "It went quiet for too long again").starts_with(&format!("✗ \"{}\" failed: It went quiet for too long again. Pick it up again:", h.title)));
         for text in [no_sign_in, failed_pr] {
@@ -419,7 +450,7 @@ mod tests {
             r.apply(&Activity::Register(Registration { session_id: CALLER.to_string(), harness: PluginHarness::Claude, harness_pid: None, config_home: None, cwd: None, repository: None, transcript_path: None, attendance: None }));
             r.save(&dir).unwrap();
         }
-        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }, stands: Stands::Unknown };
         for held in [&chat, &caller, &terminal] {
             let outcomes = Reporter::new(Arc::new(FakeHeld::with(vec![held.clone()])), Arc::new(Tell { dir: dir.clone(), forward: None }));
             outcomes.report(&outcome);
@@ -433,7 +464,7 @@ mod tests {
         // The MCP caller: one line in its inbox.
         let inbox = std::fs::read_to_string(super::super::god::inbox::path(&dir, CALLER)).unwrap();
         assert_eq!(inbox.lines().count(), 1);
-        assert!(inbox.contains("is done: https://github.com/acme/shop/pull/7"), "{inbox}");
+        assert!(inbox.contains("has its PR ready: https://github.com/acme/shop/pull/7"), "{inbox}");
         // Needs you reaches the caller's inbox too; the chat and the
         // terminal hear it from the ring and `status`.
         for held in [&chat, &caller, &terminal] {
@@ -444,7 +475,7 @@ mod tests {
         assert!(inbox.contains("needs you: Merge it?"), "{inbox}");
         // The terminal: once on `status`.
         let lines = unseen(&dir);
-        assert_eq!(lines, ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"]);
+        assert_eq!(lines, ["✓ \"Fix the login test\" has its PR ready: https://github.com/acme/shop/pull/7"]);
         // The same words kept again before they were marked seen stay.
         keep(&dir, &lines[0]).unwrap();
         seen(&dir, &lines);
@@ -465,7 +496,7 @@ mod tests {
         gruntas_client::direction::QuestionHold::hold(&hold, gruntas_client::direction::HeldQuestion { session: SESSION.into(), title: h.title.clone(), request: "r1".into(), question: q });
         assert_eq!(super::super::questions::waiting(&dir, jiff::Timestamp::now()).len(), 1);
         let heard = Arc::new(Heard::default());
-        Reporter::new(sessions, heard.clone()).withdrawing(dir.clone()).report(&Outcome { ended: ended(End::Stopped, false), pr: Pr::NotDone });
+        Reporter::new(sessions, heard.clone()).withdrawing(dir.clone()).report(&Outcome { ended: ended(End::Stopped, false), pr: Pr::NotDone, stands: Stands::Unknown });
         assert!(super::super::questions::waiting(&dir, jiff::Timestamp::now()).is_empty());
         assert!(heard.0.lock().unwrap().is_empty(), "a stop says nothing");
     }
@@ -494,19 +525,19 @@ mod tests {
         let dir = dir("remote-caller");
         let h = HeldSession { entrance: Entrance::Mcp, origin: Some(Origin::Session { session: CALLER.to_string() }), ..fake::held_session() };
         let sent = Arc::new(Sent::default());
-        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }, stands: Stands::Unknown };
         Reporter::new(Arc::new(FakeHeld::with(vec![h.clone()])), Arc::new(Tell { dir: dir.clone(), forward: Some(sent.clone()) })).report(&outcome);
         needs_you(&dir, Some(&*sent), &h, "Merge it?").unwrap();
         let sent_now = sent.0.lock().unwrap().clone();
         assert_eq!(sent_now.len(), 2, "{sent_now:?}");
         assert!(sent_now.iter().all(|(to, _)| to == CALLER));
-        assert!(sent_now[0].1.contains("is done: https://github.com/acme/shop/pull/7") && sent_now[1].1.contains("needs you: Merge it?"), "{sent_now:?}");
+        assert!(sent_now[0].1.contains("has its PR ready: https://github.com/acme/shop/pull/7") && sent_now[1].1.contains("needs you: Merge it?"), "{sent_now:?}");
         assert!(unseen(&dir).is_empty(), "not kept on the running machine's status");
         assert!(!super::super::god::inbox::path(&dir, CALLER).exists(), "nor in a local inbox nobody reads");
         // Unreachable: kept here, never lost.
         let asleep = Arc::new(Sent(Mutex::default(), true));
         Reporter::new(Arc::new(FakeHeld::with(vec![h])), Arc::new(Tell { dir: dir.clone(), forward: Some(asleep) })).report(&outcome);
-        assert_eq!(unseen(&dir), ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7"]);
+        assert_eq!(unseen(&dir), ["✓ \"Fix the login test\" has its PR ready: https://github.com/acme/shop/pull/7"]);
     }
 
     /// U11: a terminal start placed on another machine (D8) has its outcome,
@@ -544,10 +575,10 @@ mod tests {
         let (studio, laptop) = (dir("typed-elsewhere-studio"), dir("typed-elsewhere-laptop"));
         let h = HeldSession { entrance: Entrance::Terminal, origin: super::super::start::held_origin(&r), ..fake::held_session() };
         let forward = Arc::new(Laptop(laptop.clone(), false));
-        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } };
+        let outcome = Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }, stands: Stands::Unknown };
         Reporter::new(Arc::new(FakeHeld::with(vec![h.clone()])), Arc::new(Tell { dir: studio.clone(), forward: Some(forward.clone()) })).report(&outcome);
         needs_you(&studio, Some(&*forward), &h, "Merge it?").unwrap();
-        assert_eq!(unseen(&laptop), ["✓ \"Fix the login test\" is done: https://github.com/acme/shop/pull/7", "? \"Fix the login test\" needs you: Merge it?"], "on the typing machine's status");
+        assert_eq!(unseen(&laptop), ["✓ \"Fix the login test\" has its PR ready: https://github.com/acme/shop/pull/7", "? \"Fix the login test\" needs you: Merge it?"], "on the typing machine's status");
         assert!(unseen(&studio).is_empty(), "not the running machine's");
         // Unreachable: kept here.
         let asleep = Arc::new(Laptop(laptop, true));
@@ -564,7 +595,7 @@ mod tests {
         let dir = dir("reply");
         let h = fake::held_session();
         let store = Arc::new(FakeHeld::with(vec![h.clone()]));
-        Reporter::new(store.clone(), Arc::new(Tell { dir: dir.clone(), forward: None })).report(&Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() } });
+        Reporter::new(store.clone(), Arc::new(Tell { dir: dir.clone(), forward: None })).report(&Outcome { ended: ended(End::Done, true), pr: Pr::Opened { url: "https://github.com/acme/shop/pull/7".into() }, stands: Stands::Unknown });
         let follow: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(follow::FILE)).unwrap()).unwrap();
         let item: ChatItem = serde_json::from_value(follow["waiting"][0]["send"]["item"].clone()).unwrap();
         let reply = ChatUpdate { id: "0190f3c2-0000-7000-8000-0000000000bb".into(), at: "2026-12-19T09:00:00Z".into(), input: ChatInput::Reply { message: 8, to: 7, text: "Also cover the logout path".into(), item: Some(item), quoted: None } };

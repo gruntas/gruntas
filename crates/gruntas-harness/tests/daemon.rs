@@ -1738,9 +1738,10 @@ mod oc02 {
         (told, state)
     }
 
+    /// OC11: with the agent's own last answer.
     #[test]
     fn oc02_a_held_turn_that_completes_is_done() {
-        assert_eq!(ends("done", claude(&fake::answer("done")), &[]), (vec![(End::Done, None)], SessionState::Idle));
+        assert_eq!(ends("done", claude(&fake::answer("Fixed it")), &[]), (vec![(End::Done, Some("Fixed it".into()))], SessionState::Idle));
         assert_eq!(ends("codex-done", codex(None, "completed", "null"), &[]), (vec![(End::Done, None)], SessionState::Idle));
     }
 

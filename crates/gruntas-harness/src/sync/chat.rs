@@ -63,8 +63,9 @@
 //! to the action first (`Host::direct`), on the assistant's machine and on
 //! any machine that routes chats (`Host::routes_chats`, which the machine
 //! enforces itself, whatever the registry hands it). A placed sentence gets
-//! its route line, edited in place; a press or a reply on one goes to it
-//! (`chat_route`). Only unplaced text goes to the assistant: run here on
+//! its route line; a press or a reply on one, and a yes or a no typed for a
+//! start just asked about, go to it (`chat_route`). Only unplaced text goes
+//! to the assistant: run here on
 //! its machine, or, on another, left with the registry for it, the chat
 //! told once that it waits. A machine that routes chats says so to the
 //! registry (`RoutesChatsFlag`, kept in `chat-routes-flag.json`); the
@@ -574,6 +575,9 @@ struct Placing {
     ask: String,
     text: String,
     message: i64,
+    /// When it was typed, for a yes or a no that may answer the start asked
+    /// about (`chat_route::word`); none for anything else.
+    word: Option<Timestamp>,
     /// Whether the assistant is this machine's; else the machine it is on,
     /// by name.
     on: bool,
@@ -586,6 +590,15 @@ impl Placing {
     /// for the assistant. Whether the registry may drop it: not when it is
     /// the assistant's on another machine.
     fn run(self, direct: super::chat_route::Direct<'_>, now: Timestamp) -> bool {
+        // A yes or a no for the start just asked about. Like a press, it acts
+        // at most once, whether or not its line could be kept.
+        if let Some(at) = self.word
+            && super::chat_route::word(&self.dir, &self.text, at, direct, now).is_some()
+        {
+            self.asks.done(&self.ask);
+            self.placed.store(true, Ordering::SeqCst);
+            return true;
+        }
         // Rules first (D5). An error once the action was handed the text is
         // not unplaced: it may have acted.
         let unplaced = super::chat_route::take(&self.dir, &self.text, self.message, direct, now).unwrap_or(false);
@@ -724,7 +737,7 @@ impl Desk {
                 Ok(chat) => match &chat.act {
                     Act::Ask { .. } if !(on || routing) || (!on && (self.waiting.lock().unwrap_or_else(|p| p.into_inner()).contains(&u.id) || super::chat_route::waits(&self.dir, &u.id, now))) => Handled::Later,
                     Act::Ask { text, quoted } => {
-                        took |= self.free_text(link, host, &mut taken, &u.id, &chat, text, quoted.as_deref(), on, placing_until, now);
+                        took |= self.free_text(link, host, &mut taken, &u, &chat, text, quoted.as_deref(), on, placing_until, now);
                         continue;
                     }
                     _ if self.takes == Takes::Gruntas => Handled::Later,
@@ -751,13 +764,13 @@ impl Desk {
         self.still_placing(host, at(now));
         // One placed from here on is said by the next pass, at once.
         self.placed.store(false, Ordering::SeqCst);
-        let _ = self.flush(link, now);
+        let _ = self.flush(link, at(now));
         if self.takes == Takes::All {
             self.asker().pass(link, host, at(now));
         }
     }
 
-    /// Free text `text` in the update `id`, at `now`: taken at most once,
+    /// Free text `text` in the update `u`, at `now`: taken at most once,
     /// and never waited for. How work is going is answered here; the rest is
     /// handed to the action first, and only what it leaves unplaced is the
     /// assistant's (D5, D16), left for the `Asker`. The action is waited for
@@ -765,7 +778,8 @@ impl Desk {
     /// by itself (`Placing`), and a later pass acknowledges the message.
     /// Whether it was taken.
     #[allow(clippy::too_many_arguments)]
-    fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, id: &str, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, until: Instant, now: Timestamp) -> bool {
+    fn free_text(&mut self, link: &dyn Link, host: &dyn Host, taken: &mut Taken, u: &ChatUpdate, chat: &chat::ChatAct, text: &str, quoted: Option<&str>, on: bool, until: Instant, now: Timestamp) -> bool {
+        let id = u.id.as_str();
         let known = match chat.admit(host.remote(), &host.name(), true) {
             Err(refusal) => Some((refusal.to_string(), on.then(|| Label { machine: host.name(), project: None, session: None, kind: "Gruntas".into() }))),
             Ok(()) => self.progress(host, text, quoted, now).map(|t| (t, None)),
@@ -796,7 +810,7 @@ impl Desk {
             return false;
         }
         let assistant = if on { None } else { host.assistant_machine() };
-        let placing = Placing { dir: self.dir.clone(), asks: self.asks.clone(), waiting: self.waiting.clone(), update: id.into(), ask: ask.clone(), text: text.into(), message: chat.message, on, assistant, placed: self.placed.clone() };
+        let placing = Placing { dir: self.dir.clone(), asks: self.asks.clone(), waiting: self.waiting.clone(), update: id.into(), ask: ask.clone(), text: text.into(), message: chat.message, word: typed_word(host, u), on, assistant, placed: self.placed.clone() };
         let done = match host.action() {
             Some(action) => {
                 let (hand, handed) = mpsc::channel();
@@ -957,6 +971,20 @@ impl Desk {
             let _ = serde_json::to_vec(&on).map(|b| crate::daemon::registry::write_private(&self.dir, FLAG, &b));
         }
     }
+}
+
+/// When the yes or no in `u` was typed, if it is a message of its own and no
+/// session of another machine waits on the person: that machine asked it in
+/// the chat, and whether since the start was asked about is not known here.
+/// What this machine asked is (`follow::newest`). None also while the
+/// sessions can't be read.
+fn typed_word(host: &dyn Host, u: &ChatUpdate) -> Option<Timestamp> {
+    let chat::ChatInput::Text { text, .. } = &u.input else { return None };
+    gruntas_client::direction::telegram::yes_or_no(text)?;
+    // Another machine's is held here with no worktree (`held_announced`).
+    let asks = |h: &HeldSession| h.state == SessionState::Waiting && h.worktree.is_empty();
+    let alone = !host.sessions_now()?.iter().any(asks);
+    u.at.parse().ok().filter(|_| alone)
 }
 
 /// Whether `held` was started by the person's chat message `message`.

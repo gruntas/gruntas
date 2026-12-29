@@ -18,10 +18,12 @@
 //! **As a session ends**, in this order: the daemon builds its
 //! [`SessionEnded`]; when [`SessionEnded::wants_pr`], it calls
 //! [`PrOpener::open`] (U10), which pushes the branch and opens the PR and
-//! returns its [`Pr`]; otherwise the `Pr` is [`SessionEnded::no_pr`]. It
-//! then calls [`Outcomes::report`] (U09) with the [`Outcome`], both
-//! together, which says Done (with the PR, or why there is none), needs
-//! you, or failed back where the work was asked (D14, D15).
+//! returns its [`Pr`]; otherwise the `Pr` is [`SessionEnded::no_pr`]. An end
+//! that opened and updated none then asks where the branch's PR stands
+//! ([`PrOpener::stands`]), so one still open is said whatever this turn did.
+//! It then calls [`Outcomes::report`] (U09) with the [`Outcome`], all
+//! together, which says the PR is ready, done, needs you, or failed back
+//! where the work was asked (D14, D15).
 //!
 //! The pi gate's handshake is `direction::pi_gate`; the announcement field
 //! is `presence::Announcement::routes_chats`.
@@ -255,6 +257,11 @@ pub struct Work {
     /// the next message runs says it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// The sentence that started it, as it was typed: what its PR says was
+    /// asked. Kept for as long as it is held; none from a record older than
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
 }
 
 impl Work {
@@ -264,9 +271,9 @@ impl Work {
         self.resumed.is_some_and(|c| c != Cut::Restart)
     }
 
-    /// Nothing left to take up.
+    /// Nothing left to take up. What was asked is kept.
     pub fn clear(&mut self) {
-        *self = Work::default();
+        *self = Work { asked: self.asked.take(), ..Work::default() };
     }
 }
 
@@ -663,6 +670,15 @@ pub struct SessionEnded {
     /// shown. None from a side older than it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The agent's own last answer, when its turn finished: what it says it
+    /// did, less what is private to its machine (gruntas-harness's
+    /// `private`). None when it said nothing, and from a side older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// The sentence that started the session (`Work::asked`), as typed: for
+    /// its PR, which leaves out what is private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
 }
 
 impl SessionEnded {
@@ -684,9 +700,12 @@ impl SessionEnded {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "pr", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Pr {
-    /// Opened, titled with the session's title: `[Open PR]`'s link.
+    /// Opened now, titled with the session's title.
     Opened { url: String },
-    /// Done with nothing changed: no PR.
+    /// Open already, and the turn's new commits were pushed to it.
+    Updated { url: String },
+    /// Done with nothing new to deliver: none opened and none updated. One
+    /// may still be open (`Outcome::stands`).
     NoChanges,
     /// It did not end done: none opened; its branch and worktree are kept.
     NotDone,
@@ -700,12 +719,39 @@ pub enum Pr {
     Unknown,
 }
 
+/// Where the PR of a session's branch stands as its end is told, whatever
+/// that turn did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "is", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Stands {
+    /// It has none open, and none merged with all of its work.
+    None,
+    /// Open: the work is ready, and not done.
+    Open { url: String },
+    /// Merged, with all of the branch's work.
+    Merged { url: String },
+    /// It could not be asked: the last known counts. So from a side older
+    /// than it, and for one a newer side added.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl Stands {
+    pub fn unknown(&self) -> bool {
+        *self == Stands::Unknown
+    }
+}
+
 /// A session's end and its PR, as outcomes report it (D14).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
     pub ended: SessionEnded,
+    /// What came of the PR this time.
     pub pr: Pr,
+    #[serde(default, skip_serializing_if = "Stands::unknown")]
+    pub stands: Stands,
 }
 
 /// The PR (U10): called first as a session ends, when
@@ -716,6 +762,12 @@ pub struct Outcome {
 /// `open` returns that PR, never a second one.
 pub trait PrOpener: Send + Sync {
     fn open(&self, ended: &SessionEnded, held: &HeldSession) -> Pr;
+    /// Where the PR of `held`'s branch stands, looked at only when `open`
+    /// opened and updated none, and never for a stop. Changes nothing.
+    fn stands(&self, held: &HeldSession) -> Stands {
+        let _ = held;
+        Stands::Unknown
+    }
 }
 
 /// Outcomes (U09): called second, with the PR's result, and says the

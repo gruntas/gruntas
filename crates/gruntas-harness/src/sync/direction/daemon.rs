@@ -88,6 +88,12 @@ fn holder_among(others: Vec<Candidate>, session: &str) -> Option<(gruntas_client
     Some((gruntas_client::e2e::DeviceId::parse(&o.announcement.device)?, o.announcement.name))
 }
 
+/// What the announcements in `all` name that no PR and no chat may: each
+/// machine, and each account by the name it was given here (`claude:work`).
+fn private_names(all: impl Iterator<Item = Announcement>) -> Vec<String> {
+    all.flat_map(|a| std::iter::once(a.name).chain(a.instances.into_iter().map(|i| i.name).filter(|n| n.contains(':')))).collect()
+}
+
 /// The bridge's keys, as `outcomes::Ask` seals with them.
 fn keys(c: Arc<Config>) -> crate::sync::announce::Keys {
     Box::new(move |fresh| match c.announce.as_ref() {
@@ -208,7 +214,8 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     install_held(everywhere);
     let policy = Arc::new(crate::start_settings::policy(&home, here.clone(), clone_here));
     let dial_home = home.clone();
-    let c7 = c.clone();
+    let (c7, c8) = (c.clone(), c.clone());
+    let names: crate::private::Names = Arc::new(move || private_names(std::iter::once(last()).chain(others(&c8).into_iter().map(|o| o.announcement))));
     let (action, path) = build(Parts {
         here,
         others: Box::new(move || others_held(&c7)),
@@ -218,7 +225,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
         engine,
         place,
         ask_first: Box::new(move || crate::start_settings::dial(&dial_home) == crate::start_settings::Dial::Ask),
-        on_end: end_hook(Arc::new(crate::pr::GhPrOpener::default()), outcomes, worktree_changed),
+        on_end: end_hook(Arc::new(crate::pr::GhPrOpener::new().hiding(names.clone())), outcomes, worktree_changed, names),
     });
     super::install_path(path.clone());
     let approve = Approve { socket: c.socket.clone(), version: c.version.clone(), path: path.clone() };
@@ -262,5 +269,14 @@ mod tests {
         };
         assert_eq!(holder_among(vec![machine(1, "theirs", true)], "s1"), None, "a teammate's machine is never the holder");
         assert_eq!(holder_among(vec![machine(1, "theirs", true), machine(2, "laptop", false)], "s1").map(|h| h.1), Some("laptop".into()));
+    }
+
+    /// OC11: every machine is a name no PR says, and so is an account by the
+    /// name it was given; a harness's own name is a word like any other.
+    #[test]
+    fn oc11_private_names_are_the_machines_and_the_named_accounts() {
+        let instance = |name: &str| gruntas_client::presence::AnnouncedInstance { name: name.into(), kind: "claude".into(), ready: true, state: "ready".into(), fix: None, models: Vec::new(), limit: None, login: None, windows: Vec::new() };
+        let a = Announcement { name: "studio".into(), instances: vec![instance("claude"), instance("claude:work")], ..Default::default() };
+        assert_eq!(private_names([a, Announcement { name: "laptop".into(), ..Default::default() }].into_iter()), ["studio", "claude:work", "laptop"]);
     }
 }

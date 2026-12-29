@@ -489,7 +489,9 @@ impl Ringer for Chats {
 /// marked reversible one Face ID button, a failed list its title and the
 /// failed task's note; each labelled with machine, project and kind, in the
 /// ring's class. A registry without the chat gets the content-free ring
-/// (the tests above).
+/// (the tests above). OC11: a ring is then the newest thing said in the
+/// chat, so a "yes" typed next is no answer to a start asked about before
+/// it.
 #[test]
 fn tc03_a_ring_carries_its_content_and_buttons() {
     use gruntas_client::chat::{Button, ChatSend};
@@ -510,7 +512,10 @@ fn tc03_a_ring_carries_its_content_and_buttons() {
     look_at(d, &mut w, &[], None, t2);
 
     let chats = Chats::default();
+    super::super::follow::sent(d, "a-start-asked-about", t2).unwrap();
     flush(d, &chats, "studio", &me(), plus(t2, 5)).unwrap();
+    let (newest, at) = super::super::follow::newest(d).unwrap();
+    assert!(newest != "a-start-asked-about" && at == plus(t2, 5), "{newest}");
     let sent = chats.0.borrow();
     let line = |m: &ChatSend| match m {
         ChatSend::Message { label, .. } => label.as_ref().unwrap().line(),

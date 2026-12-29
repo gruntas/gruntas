@@ -9,10 +9,11 @@ use gruntas_client::direction::hooks::End;
 /// The fake `gh`: signed in when `signed-in` is beside it; `pr list` lists
 /// what `fork` holds (a fork's PR of the same branch name), then the PR
 /// `pr create` last opened, its head the branch's on the bare `origin`, or
-/// what `stale` holds (GitHub not yet moved to the push); with `raced`
-/// beside it `pr create` fails as another opened the PR first; every call
-/// is logged to `gh.log` with the directory it ran in to `cwd`, and each
-/// title `pr create` was given to `titles`.
+/// what `stale` holds (GitHub not yet moved to the push), its state `OPEN`
+/// or what `state` holds; with `raced` beside it `pr create` fails as
+/// another opened the PR first; every call is logged to `gh.log` with the
+/// directory it ran in to `cwd`, and each title `pr create` was given to
+/// `titles`, its body to `body`.
 const FAKE_GH: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 printf '%s\n' "$*" >> "$d/gh.log"
@@ -26,11 +27,16 @@ case "$1 $2" in
     if [ -f "$d/pr" ]; then
       if [ -f "$d/stale" ]; then oid=$(cat "$d/stale")
       else oid=$(git --git-dir="$(cat "$d/bare")" rev-parse "refs/heads/$h"); fi
-      printf '%s{"url":"%s","isCrossRepository":false,"headRefOid":"%s"}' "$sep" "$(cat "$d/pr")" "$oid"
+      state=OPEN; [ -f "$d/state" ] && state=$(cat "$d/state")
+      printf '%s{"url":"%s","isCrossRepository":false,"headRefOid":"%s","state":"%s"}' "$sep" "$(cat "$d/pr")" "$oid" "$state"
     fi
     printf ']\n' ;;
   "pr create")
-    while [ $# -gt 0 ]; do [ "$1" = --title ] && printf '%s\n' "$2" >> "$d/titles"; shift; done
+    while [ $# -gt 0 ]; do
+      [ "$1" = --title ] && printf '%s\n' "$2" >> "$d/titles"
+      [ "$1" = --body ] && printf '%s' "$2" > "$d/body"
+      shift
+    done
     echo "https://github.com/gruntas/gruntas/pull/7" > "$d/pr"
     if [ -f "$d/raced" ]; then echo "a pull request already exists" >&2; exit 1; fi
     echo "Creating pull request for gruntas/fix-the-login-test into main"
@@ -196,6 +202,8 @@ fn done(changed: bool) -> SessionEnded {
         end: End::Done,
         reason: None,
         id: None,
+        said: None,
+        asked: None,
     }
 }
 
@@ -233,7 +241,9 @@ fn u10_a_done_session_with_changes_opens_a_pr_titled_by_d7() {
     w.commit("c.txt");
     assert_eq!(
         opener.open(&done(true), &h),
-        first,
+        Pr::Updated {
+            url: "https://github.com/gruntas/gruntas/pull/7".into()
+        },
         "the same PR, never a second"
     );
     assert_eq!(w.titles().len(), 1, "one PR per branch");
@@ -516,7 +526,7 @@ fn d15_a_forks_pr_of_the_same_branch_is_not_the_sessions() {
     std::fs::write(
         w.gh_dir.join("fork"),
         format!(
-            r#"{{"url":"https://github.com/evil/gruntas/pull/9","isCrossRepository":true,"headRefOid":"{head}"}},{{"url":"https://github.com/gruntas/gruntas/pull/8","isCrossRepository":false,"headRefOid":"{}"}}"#,
+            r#"{{"url":"https://github.com/evil/gruntas/pull/9","isCrossRepository":true,"headRefOid":"{head}","state":"OPEN"}},{{"url":"https://github.com/gruntas/gruntas/pull/8","isCrossRepository":false,"headRefOid":"{}","state":"OPEN"}}"#,
             "0".repeat(40)
         ),
     )
@@ -530,9 +540,101 @@ fn d15_a_forks_pr_of_the_same_branch_is_not_the_sessions() {
     assert_eq!(w.titles().len(), 1, "its own PR was opened");
     let log = w.gh_log();
     assert!(
-        log.contains("--limit 100 --json url,isCrossRepository,headRefOid"),
+        log.contains("--limit 100 --json url,isCrossRepository,headRefOid,state"),
         "{log}"
     );
+    // Whether that one of this repository's is a push by someone else to the
+    // session's branch is not known: never read as no PR.
+    std::fs::remove_file(w.gh_dir.join("pr")).unwrap();
+    assert_eq!(w.opener().stands(&w.held()), Stands::Unknown);
+}
+
+const PR7: &str = "https://github.com/gruntas/gruntas/pull/7";
+
+/// OC11: a later turn that committed nothing says where the PR stands, and
+/// pushes and opens nothing: open, merged, or closed. Work merged, or closed
+/// by the person, is not offered again; more of it is.
+#[test]
+fn oc11_a_turn_with_nothing_new_finds_where_its_pr_stands() {
+    has_git();
+    let w = World::new("stands", true);
+    let (opener, h) = (w.opener(), w.held());
+    w.commit("b.txt");
+    assert_eq!(opener.stands(&h), Stands::None, "never opened");
+    assert_eq!(opener.open(&done(true), &h), Pr::Opened { url: PR7.into() });
+    // As the daemon runs it: nothing on the branch has reached a remote it
+    // fetched since, so the turn reads as changed.
+    let end = |changed| {
+        let o = fake::end_session(&done(changed), &h, &opener, &fake::FakeOutcomes::default());
+        (o.pr, o.stands)
+    };
+    for changed in [true, false] {
+        assert_eq!(end(changed), (Pr::NoChanges, Stands::Open { url: PR7.into() }));
+    }
+    for (state, stands) in [("MERGED", Stands::Merged { url: PR7.into() }), ("CLOSED", Stands::None)] {
+        std::fs::write(w.gh_dir.join("state"), state).unwrap();
+        // GitHub deletes a merged branch.
+        std::fs::write(w.gh_dir.join("stale"), w.head()).unwrap();
+        let _ = git_read(&w.bare, &["update-ref", "-d", &format!("refs/heads/{}", h.branch)]);
+        for changed in [true, false] {
+            assert_eq!(end(changed), (Pr::NoChanges, stands.clone()), "{state}");
+        }
+        assert_eq!(w.on_origin(&h.branch), None, "{state}: not pushed again");
+    }
+    assert_eq!(w.titles().len(), 1, "never offered a second time");
+    // The work on it so far is not all of it any more.
+    w.commit("c.txt");
+    assert_eq!(opener.stands(&h), Stands::None);
+    std::fs::remove_file(w.gh_dir.join("pr")).unwrap();
+    assert_eq!(opener.open(&done(true), &h), Pr::Opened { url: PR7.into() });
+    // Signed out, nobody could say.
+    std::fs::remove_file(w.gh_dir.join("signed-in")).unwrap();
+    assert_eq!(opener.stands(&h), Stands::Unknown);
+}
+
+/// OC11: the PR says what was asked and what the agent said it did, under a
+/// title of whole words, with nothing private in either, and notifies
+/// nobody.
+#[test]
+fn oc11_the_pr_says_what_was_asked_and_done_and_nothing_private() {
+    has_git();
+    let w = World::new("body", true);
+    w.commit("b.txt");
+    let asked = "new work: make every write of the session store on studio go through one lock, ask @maya\nand see /Users/maya/notes.md";
+    let h = HeldSession {
+        title: words::title(asked, None),
+        ..w.held()
+    };
+    let said = format!(
+        "Every write goes through one lock, in {}/src/store.rs.\n\n```\n@Lock on maya-laptop\n```\nRun by claude:work for chat 1234567890. <!-- hi -->",
+        h.worktree
+    );
+    let ended = SessionEnded {
+        said: Some(said),
+        asked: Some(asked.into()),
+        ..done(true)
+    };
+    let names: crate::private::Names = std::sync::Arc::new(|| vec!["maya-laptop".into(), "claude:work".into()]);
+    let opener = w.opener().hiding(names);
+    assert_eq!(opener.open(&ended, &h), Pr::Opened { url: PR7.into() });
+    assert_eq!(
+        w.titles(),
+        ["Make every write of the session store on […] go through one lock, ask"]
+    );
+    let body = std::fs::read_to_string(w.gh_dir.join("body")).unwrap();
+    assert_eq!(
+        body,
+        "**Asked**\n\n> new work: make every write of the session store on […] go through one lock, ask @\u{200b}maya\n> and see […]\n\n**What the agent says it did**\n\nEvery write goes through one lock, in src/store.rs.\n\n```\n@Lock on […]\n```\nRun by […] for chat […]. &lt;!-- hi -->"
+    );
+}
+
+/// The body with half of it, or neither, known; and held to a length.
+#[test]
+fn oc11_a_body_says_what_is_known() {
+    assert_eq!(body(None, Some(" ")), "");
+    assert_eq!(body(Some("fix it"), None), "**Asked**\n\n> fix it");
+    assert!(body(None, Some(&"é".repeat(9000))).ends_with("é…"));
+    assert_eq!(quiet_line("`@a` @b and `@c"), "`@a` @\u{200b}b and `@\u{200b}c");
 }
 
 /// `gh` never runs in the session's worktree: from a directory that is no
@@ -664,7 +766,10 @@ fn d14_a_continued_sessions_pr_with_a_stale_head_is_still_its_own() {
     let before = w.head();
     w.commit("c.txt");
     std::fs::write(w.gh_dir.join("stale"), &before).unwrap();
-    assert_eq!(opener.open(&done(true), &h), pr7);
+    assert_eq!(
+        opener.open(&done(true), &h),
+        Pr::Updated { url: PR7.into() }
+    );
     assert_eq!(
         w.on_origin(&h.branch),
         Some(w.head()),

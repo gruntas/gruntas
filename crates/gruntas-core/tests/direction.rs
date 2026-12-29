@@ -5,7 +5,7 @@
 
 use gruntas_core::device_chain::{Action as ChainAction, Chain, Entry, Kind, SignedEntry, Subject};
 use gruntas_core::direction::failure::{self, Failure};
-use gruntas_core::direction::hooks::{End, Outcome, Pr, Route, SessionEnded};
+use gruntas_core::direction::hooks::{End, Outcome, Pr, Route, SessionEnded, Stands};
 use gruntas_core::direction::{fake, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, RoutesChatsFlag, StartedBy, Undo};
 use gruntas_core::e2e::{DeviceId, DeviceKey, SigningKey};
 use gruntas_core::host_command::{self, HostAnswer, HostCommand};
@@ -105,7 +105,7 @@ fn decisions() -> Vec<Decision> {
 /// The hook shapes that cross a process or a machine: routes, an outcome
 /// with each PR result, a held session, and the registry's flag.
 fn hooks() -> serde_json::Value {
-    let ended = SessionEnded { session: SESSION.into(), branch: "gruntas/fix-the-login-test".into(), changed: true, end: End::Done, reason: None, id: None };
+    let ended = SessionEnded { session: SESSION.into(), branch: "gruntas/fix-the-login-test".into(), changed: true, end: End::Done, reason: None, id: None, said: None, asked: None };
     serde_json::json!({
         "routes": [
             Route::Start { project: "gruntas".into(), title: "Fix the login test".into(), harness: Some(Harness::Pi) },
@@ -115,11 +115,13 @@ fn hooks() -> serde_json::Value {
             Route::Withdraw { session: SESSION.into(), message: fake::MESSAGE.into() },
         ],
         "outcomes": [
-            Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/1".into() } },
-            Outcome { ended: ended.clone(), pr: Pr::NoSignIn { branch: ended.branch.clone(), command: "gh pr create --head 'gruntas/fix-the-login-test' --title 'Fix the login test'".into() } },
-            Outcome { ended: SessionEnded { end: End::Stopped, ..ended.clone() }, pr: Pr::NotDone },
-            Outcome { ended: SessionEnded { changed: false, ..ended.clone() }, pr: Pr::NoChanges },
-            Outcome { ended: ended.clone(), pr: Pr::Failed(gruntas_core::direction::Refusal { code: "push_refused".into(), line: "origin refused the push".into(), fix: gruntas_core::direction::Fix { label: "In its worktree, run".into(), command: "git push origin 'gruntas/fix-the-login-test'".into() } }) },
+            Outcome { ended: ended.clone(), pr: Pr::Opened { url: "https://github.com/gruntas/gruntas/pull/1".into() }, stands: Stands::Unknown },
+            Outcome { ended: ended.clone(), pr: Pr::NoSignIn { branch: ended.branch.clone(), command: "gh pr create --head 'gruntas/fix-the-login-test' --title 'Fix the login test'".into() }, stands: Stands::Unknown },
+            Outcome { ended: SessionEnded { end: End::Stopped, ..ended.clone() }, pr: Pr::NotDone, stands: Stands::Unknown },
+            Outcome { ended: SessionEnded { changed: false, ..ended.clone() }, pr: Pr::NoChanges, stands: Stands::Unknown },
+            Outcome { ended: ended.clone(), pr: Pr::Failed(gruntas_core::direction::Refusal { code: "push_refused".into(), line: "origin refused the push".into(), fix: gruntas_core::direction::Fix { label: "In its worktree, run".into(), command: "git push origin 'gruntas/fix-the-login-test'".into() } }), stands: Stands::Unknown },
+            Outcome { ended: SessionEnded { said: Some("Added a changelog entry".into()), asked: Some("fix the login test in gruntas".into()), ..ended.clone() }, pr: Pr::Updated { url: "https://github.com/gruntas/gruntas/pull/1".into() }, stands: Stands::Open { url: "https://github.com/gruntas/gruntas/pull/1".into() } },
+            Outcome { ended: SessionEnded { changed: false, ..ended }, pr: Pr::NoChanges, stands: Stands::Merged { url: "https://github.com/gruntas/gruntas/pull/1".into() } },
         ],
         "heldSession": fake::held_session(),
         "routesChatsFlag": RoutesChatsFlag { account: "usr_1".into(), routes: true },
@@ -197,6 +199,8 @@ fn d1_a_newer_sides_shapes_read_on_an_older_one() {
     assert_eq!(a.kind, AskKind::Unknown);
     let pr: Pr = serde_json::from_str(r#"{"pr":"draft","url":"x"}"#).unwrap();
     assert_eq!(pr, Pr::Unknown);
+    let stands: Stands = serde_json::from_str(r#"{"is":"queued","url":"x"}"#).unwrap();
+    assert_eq!(stands, Stands::Unknown);
     let e: End = serde_json::from_str(r#""timedOut""#).unwrap();
     assert_eq!(e, End::Unknown);
     let route: Route = serde_json::from_str(r#"{"to":"continue","session":"s"}"#).unwrap();

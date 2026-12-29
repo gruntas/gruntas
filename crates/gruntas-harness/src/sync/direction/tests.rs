@@ -94,6 +94,46 @@ fn a_session_ends_when_its_record_says_so() {
     assert_eq!(*told.lock().unwrap(), [End::Done, End::Stopped]);
 }
 
+/// OC11: a turn's end carries what its agent said last and what the session
+/// was started on; the next one never says it again; and what goes on to the
+/// PR and the chat is without what is private.
+#[test]
+fn oc11_an_end_carries_what_the_agent_said_and_what_was_asked() {
+    use gruntas_client::direction::hooks::Work;
+    use gruntas_client::direction::SessionState::*;
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let t = told.clone();
+    let here = Arc::new(FakeHeld::default());
+    let store = Ending { store: here.clone(), on_end: Arc::new(move |e: SessionEnded, _| t.lock().unwrap().push((e.end, e.said, e.asked))) };
+    let h = HeldSession { session: "oc11-said".into(), ..fake::held_session() };
+    store.hold("", h.clone(), Work { asked: Some("fix it".into()), next: Some("x".into()), ..Work::default() });
+    let turn = |said: &str| {
+        store.put(h.clone());
+        said_last(&h.session, said);
+        store.change(&h.session, &mut |_, w| w.clear());
+        store.put(HeldSession { state: Idle, ..h.clone() });
+    };
+    said_last(&h.session, "an earlier turn's");
+    turn(&format!("{}the end", "x".repeat(MAX_ANSWER)));
+    turn("");
+    let told = told.lock().unwrap();
+    let asked = Some("fix it".to_string());
+    assert!(matches!(&told[0], (End::Done, Some(s), a) if *a == asked && s.ends_with("the end") && s.chars().count() == MAX_ANSWER), "{told:?}");
+    assert_eq!(told[1], (End::Done, None, asked));
+
+    let (send, got) = std::sync::mpsc::channel();
+    struct Heard(Mutex<std::sync::mpsc::Sender<Option<String>>>);
+    impl Outcomes for Heard {
+        fn report(&self, o: &gruntas_client::direction::Outcome) {
+            self.0.lock().unwrap().send(o.ended.said.clone()).unwrap();
+        }
+    }
+    let hook = end_hook(Arc::new(fake::FakePrOpener::opened()), Arc::new(Heard(Mutex::new(send))), |_| true, Arc::new(|| vec!["laptop".into()]));
+    let ended = SessionEnded { session: h.session.clone(), branch: h.branch.clone(), changed: false, end: End::Done, reason: None, id: None, said: Some(format!("Ran {}/x.sh on laptop", h.worktree)), asked: None };
+    hook(ended, h);
+    assert_eq!(got.recv().unwrap().as_deref(), Some("Ran x.sh on […]"));
+}
+
 /// When a turn ended is written with its end, kept while it stays idle, and
 /// gone once it runs again: a chat's focus lasts 15 minutes past it (D5).
 #[test]

@@ -338,15 +338,17 @@ impl QuestionHold for FakeHold {
     }
 }
 
-/// The PR, answering `pr` to every end it is handed, and keeping each.
+/// The PR, answering `pr` to every end it is handed, and keeping each; one
+/// asked where its PR stands says `stands`.
 pub struct FakePrOpener {
     pub pr: Pr,
+    pub stands: Stands,
     pub asked: Mutex<Vec<(SessionEnded, HeldSession)>>,
 }
 
 impl FakePrOpener {
     pub fn new(pr: Pr) -> FakePrOpener {
-        FakePrOpener { pr, asked: Mutex::new(Vec::new()) }
+        FakePrOpener { pr, stands: Stands::None, asked: Mutex::new(Vec::new()) }
     }
 
     /// A PR opened at a fixed link.
@@ -359,6 +361,9 @@ impl PrOpener for FakePrOpener {
     fn open(&self, ended: &SessionEnded, held: &HeldSession) -> Pr {
         self.asked.lock().unwrap().push((ended.clone(), held.clone()));
         self.pr.clone()
+    }
+    fn stands(&self, _: &HeldSession) -> Stands {
+        self.stands.clone()
     }
 }
 
@@ -496,7 +501,7 @@ mod tests {
     #[test]
     fn a_session_ends_pr_first_then_outcomes() {
         let held = held_session();
-        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end, reason: None, id: None };
+        let ended = |end, changed| SessionEnded { session: SESSION.into(), branch: held.branch.clone(), changed, end, reason: None, id: None, said: None, asked: None };
         let (pr, outcomes) = (FakePrOpener::opened(), FakeOutcomes::default());
         let done = end_session(&ended(End::Done, true), &held, &pr, &outcomes);
         assert!(matches!(done.pr, Pr::Opened { .. }));

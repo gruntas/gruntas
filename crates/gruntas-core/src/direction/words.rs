@@ -9,12 +9,19 @@
 //!
 //! **Titles (D7).** A title is the person's own sentence, minus the project
 //! phrase routing matched in it (by its byte range), capitalised, at most [`MAX_TITLE`]
-//! characters, cut on a word. It is never rewritten: no word is changed,
-//! added or reordered. That one string is used in status, the route line,
-//! Telegram, attach and the PR title: [`title`].
+//! characters, cut on a word. Only what opens it to say it is new work
+//! ("new work:") goes. It is never rewritten: no word is changed, added or
+//! reordered. That one string is used in status, the route line, Telegram,
+//! and attach: [`title`]. A PR's title is the same one, carried on to more
+//! of the sentence's whole words where it was cut: [`pr_title`].
 
 /// The most characters a title has (D7).
 pub const MAX_TITLE: usize = 40;
+/// The most characters a PR's title has: what GitHub shows of one in a list.
+pub const MAX_PR_TITLE: usize = 72;
+/// The most of a PR's title that is one long word (a link): GitHub takes no
+/// title over 256.
+const MAX_PR_WORD: usize = 200;
 
 /// The words that mean a session in any input (D6), singular and plural.
 pub const SESSION_WORDS: [&str; 8] = ["session", "sessions", "work", "works", "task", "tasks", "agent", "agents"];
@@ -90,9 +97,11 @@ pub fn content_words(sentence: &str) -> Vec<String> {
 ///    a removed lead (`,` `.` `;` `:` `!` `?` `)` `-`), or at the end of
 ///    what precedes a removed tail (`,` `;` `:` `-` `(`). The sentence's
 ///    own edges stay.
-/// 4. Its first letter is capitalised, when it has a one-letter capital
+/// 4. What opens it only to say it is new work goes: "new work:", "new
+///    task -", "a separate session:" ([`unlabelled`]).
+/// 5. Its first letter is capitalised, when it has a one-letter capital
 ///    (`ß` stays `ß`).
-/// 5. It is cut to at most [`MAX_TITLE`] characters on a word, never
+/// 6. It is cut to at most [`MAX_TITLE`] characters on a word, never
 ///    splitting a combining mark from its letter or an emoji sequence;
 ///    the separators the cut leaves at the end (`,` `;` `:` `-` `(`) go
 ///    with it. When the whole words that fit leave no letter or digit
@@ -108,11 +117,68 @@ pub fn title(sentence: &str, project_span: Option<std::ops::Range<usize>>) -> St
     let whole = || clean(sentence);
     let less = project_span.filter(|r| removable(sentence, r)).map(|r| joined(clean(&sentence[..r.start]), clean(&sentence[r.end..])));
     let base = less.filter(|s| s.chars().any(char::is_alphanumeric)).unwrap_or_else(whole);
-    let t = cut(&capitalised(&base), MAX_TITLE);
+    let base = unlabelled(&base);
+    let t = cut(&capitalised(base), MAX_TITLE);
     match base.find(char::is_alphanumeric) {
         Some(at) if !t.chars().any(char::is_alphanumeric) => cut(&capitalised(&base[at..]), MAX_TITLE),
         _ => t,
     }
+}
+
+/// What a sentence says of itself before it says the work ([`unlabelled`]):
+/// the words that make a session word new work.
+const NEW: [&str; 3] = ["new", "separate", "another"];
+/// Words that may stand before those: "start a new session: …".
+const BEFORE_NEW: [&str; 7] = ["please", "pls", "ok", "okay", "start", "a", "some"];
+const DASHES: [char; 3] = ['-', '\u{2013}', '\u{2014}'];
+
+/// `s` less what opens it only to say it is new work: "new work: fix it",
+/// "New task - fix it" and "new: fix it" are "fix it". Only where a colon, a
+/// comma or a dash on its own sets it off ("new session handling" stays
+/// whole), and after "new" alone only a colon does. "Separate" may be the
+/// work itself ("separate: header, footer", "separate work: home, office"),
+/// so it goes only with a word that is never what is separated. All of `s`
+/// when nothing to read is left after it.
+fn unlabelled(s: &str) -> &str {
+    // The next word, and what follows it.
+    fn word(s: &str) -> (String, &str) {
+        let s = s.trim_start();
+        let (w, rest) = s.split_at(s.find(|c: char| !c.is_alphabetic()).unwrap_or(s.len()));
+        (w.to_lowercase(), rest)
+    }
+    let (mut w, mut rest) = word(s);
+    while BEFORE_NEW.contains(&w.as_str()) {
+        (w, rest) = word(rest);
+    }
+    if !NEW.contains(&w.as_str()) {
+        return s;
+    }
+    let (kind, past) = word(rest);
+    let named = is_session_word(&kind) && (w.as_str(), kind.as_str()) != ("separate", "work");
+    if named {
+        rest = past;
+    }
+    let mark = rest.trim_start();
+    let work = match mark.chars().next() {
+        Some(':') if named || w == "new" => &mark[1..],
+        Some(',') if named => &mark[1..],
+        // A dash inside a word ("new-session") sets nothing off.
+        Some(c) if named && DASHES.contains(&c) && mark.len() < rest.len() => mark.trim_start_matches(DASHES),
+        _ => return s,
+    };
+    if work.chars().any(char::is_alphanumeric) { work.trim_start() } else { s }
+}
+
+/// The title of the PR of a session titled `title`, started on `asked`: that
+/// title, and where it was cut, more of the sentence, on whole words, at
+/// most [`MAX_PR_TITLE`] characters. A first word longer than that (a link)
+/// stays whole.
+pub fn pr_title(title: &str, asked: Option<&str>) -> String {
+    let short = clean(title);
+    let full = asked.map(clean).map(|a| capitalised(unlabelled(&a))).filter(|f| f.starts_with(&short));
+    let Some(full) = full else { return short };
+    let first = full.split(' ').next().unwrap_or_default();
+    if first.chars().count() > MAX_PR_TITLE { cut(first, MAX_PR_WORD) } else { cut(&full, MAX_PR_TITLE) }
 }
 
 /// `left` and `right`, the two sides of a removed range, joined: an
@@ -321,6 +387,39 @@ mod tests {
         assert_eq!(t("fix it (in gruntas)", "in gruntas"), "Fix it");
         // The sentence's own brackets stay.
         assert_eq!(t("fix the bug (the flaky one) in gruntas", "in gruntas"), "Fix the bug (the flaky one)");
+    }
+
+    /// OC11: what opens a sentence only to say it is new work is no part of
+    /// its title; the same words saying what the work is are.
+    #[test]
+    fn oc11_a_title_drops_what_only_says_it_is_new_work() {
+        for s in ["new work: fix the login test", "New work : fix the login test", "new task - fix the login test", "new session \u{2014} fix the login test", "new: fix the login test", "please start a new session: fix the login test", "a separate task: fix the login test", "new work, fix the login test", "another agent: fix the login test"] {
+            assert_eq!(title(s, None), "Fix the login test", "{s}");
+        }
+        assert_eq!(t("new work in gruntas: fix the login test", "in gruntas"), "Fix the login test");
+        assert_eq!(t("in gruntas, new work: fix the login test", "in gruntas"), "Fix the login test");
+        for s in ["New session handling for the login", "New, faster cache", "Separate: header, footer", "Separate work: home, office", "Separate - header, footer", "New - header","New-tab button is broken", "Work: hours are wrong", "A new look for the hero", "New work", "New work:", "Fix new work: it hangs"] {
+            assert_eq!(title(s, None), s, "{s}");
+        }
+    }
+
+    /// OC11: a PR's title is whole words: the session's, and where that was
+    /// cut, more of what was asked.
+    #[test]
+    fn oc11_a_prs_title_is_whole_words() {
+        let asked = "new work: refactor the session store so every write goes through one lock, and say so in the docs of each of its callers";
+        let short = title(asked, None);
+        assert_eq!(short, "Refactor the session store so every");
+        assert_eq!(pr_title(&short, Some(asked)), "Refactor the session store so every write goes through one lock, and say");
+        assert_eq!(pr_title("Fix the login test", Some("fix the login test")), "Fix the login test");
+        // The project phrase went from the middle: the title as it is.
+        assert_eq!(pr_title("Fix the bug, then ship it", Some("fix the bug in gruntas, then ship it")), "Fix the bug, then ship it");
+        assert_eq!(pr_title("Fix the login test", None), "Fix the login test");
+        // One word longer than a title is cut in the title, never here.
+        let link = format!("https://example.com/{}", "a".repeat(70));
+        let asked = format!("{link} is broken");
+        assert!(title(&asked, None).chars().count() == MAX_TITLE);
+        assert_eq!(pr_title(&title(&asked, None), Some(&asked)), format!("H{}", &link[1..]));
     }
 
     /// D7: only the range routing matched goes, and only on word

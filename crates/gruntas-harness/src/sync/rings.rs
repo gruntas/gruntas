@@ -492,6 +492,11 @@ pub fn flush(dir: &Path, to: &dyn Ringer, name: &str, me: &DeviceId, now: Timest
     let mut failed: Option<(String, String)> = None;
 
     for w in &due {
+        // The newest thing in the chat from here on, which a "yes" typed next
+        // may be about: also one whose sending was not answered for.
+        if let Err(e) = super::follow::sent(dir, &w.nonce, now) {
+            eprintln!("gruntas: that a ring is the newest message in the chat was not kept: {e}");
+        }
         // With content, through the chat; a registry that has none gets
         // the ring as it was.
         if let Some(spoken) = &w.spoken {

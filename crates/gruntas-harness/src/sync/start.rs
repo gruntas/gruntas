@@ -540,7 +540,7 @@ impl Inner {
     /// focus from now on, before anything of it runs.
     fn accept(&self, request: &Request, held: HeldSession, plan: &Plan) {
         let session = held.session.clone();
-        self.held.hold("", held, Work { start: Some(plan.clone()), ..Work::default() });
+        self.held.hold("", held, Work { start: Some(plan.clone()), asked: Some(plan.sentence.clone()), ..Work::default() });
         if let Some(r) = &self.routing {
             r.accepted(request, &session);
         }
@@ -710,7 +710,7 @@ impl Inner {
             state: if stopped { SessionState::Ended } else { SessionState::Running },
             chat_turn: false,
         };
-        let work = Work { resumed: self.held.work(&plan.held_as).resumed, ..Work::default() };
+        let work = Work { resumed: self.held.work(&plan.held_as).resumed, asked: Some(plan.sentence.clone()), ..Work::default() };
         // Held under its harness's id from now on; anything said to it while
         // it waited stays unread until this first turn ends.
         // Never without a record, nor the focus without one: the new takes
@@ -950,7 +950,7 @@ impl Inner {
         };
         held.chat_turn = limits || any_chat(q);
         (held.state, held.ended_ms) = (SessionState::Running, None);
-        self.held.hold(&held.session, held.clone(), Work { next: kept.clone(), ..Work::default() });
+        self.held.hold(&held.session, held.clone(), Work { next: kept.clone(), asked: work.asked.clone(), ..Work::default() });
         if limits {
             st.chat_running.insert(held.session.clone());
         } else {

@@ -39,7 +39,7 @@
 //! wants one, then outcomes (U09) with the PR's result.
 
 use super::failure::{Fix, Refusal};
-use super::hooks::{Action, HeldSessions, Outcome, Outcomes, PrOpener, Route, Routed, Router, SessionEnded, StartedBy, Starter};
+use super::hooks::{Action, End, HeldSessions, Outcome, Outcomes, Pr, PrOpener, Route, Routed, Router, SessionEnded, Stands, StartedBy, Starter};
 use super::{choice, AskKind, Asked, Choice, Decision, HeldSession, Not, Request, SessionState, Undo};
 
 /// The code of a start the person said no to at Ask first's question.
@@ -178,11 +178,17 @@ fn unfit(why: &str) -> Refusal {
 }
 
 /// A session's end as the daemon runs it (`hooks`, "As a session ends"):
-/// the PR first when the end wants one (U10), then outcomes (U09) with its
-/// result.
-pub fn end_session(ended: &SessionEnded, held: &HeldSession, pr: &dyn PrOpener, outcomes: &dyn Outcomes) -> Outcome {
-    let pr = if ended.wants_pr() { pr.open(ended, held) } else { ended.no_pr() };
-    let outcome = Outcome { ended: ended.clone(), pr };
+/// the PR first when the end wants one (U10), or else where the one it has
+/// stands, then outcomes (U09) with both. That a session was taken up again
+/// is no end, and a stop says nothing of a PR: neither asks.
+pub fn end_session(ended: &SessionEnded, held: &HeldSession, opener: &dyn PrOpener, outcomes: &dyn Outcomes) -> Outcome {
+    let pr = if ended.wants_pr() { opener.open(ended, held) } else { ended.no_pr() };
+    let stands = match &pr {
+        Pr::Opened { url } | Pr::Updated { url } => Stands::Open { url: url.clone() },
+        _ if matches!(ended.end, End::Resumed | End::Stopped) => Stands::Unknown,
+        _ => opener.stands(held),
+    };
+    let outcome = Outcome { ended: ended.clone(), pr, stands };
     outcomes.report(&outcome);
     outcome
 }

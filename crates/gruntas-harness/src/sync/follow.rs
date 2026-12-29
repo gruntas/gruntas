@@ -118,6 +118,16 @@ struct State {
     asked: Vec<String>,
     #[serde(default)]
     waiting: Vec<Waiting>,
+    /// The newest message this machine sent the chat (`newest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newest: Option<Newest>,
+}
+
+/// A message sent, by its id, and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Newest {
+    id: String,
+    at: String,
 }
 
 fn load(dir: &Path) -> std::io::Result<State> {
@@ -473,6 +483,24 @@ fn outcome(machine: &str, tasks: &[Task], p: &Pending, held: bool) -> Option<Cha
     ))
 }
 
+/// The message `id` is being sent to the chat at `now`, past this outbox (a
+/// ring): it is the newest.
+pub fn sent(dir: &Path, id: &str, now: Timestamp) -> std::io::Result<()> {
+    with(dir, |s| s.newest = Some(Newest { id: id.to_string(), at: now.to_string() }))
+}
+
+/// The newest thing this machine said in the chat, and when it was sent:
+/// what a word typed now can be about. None while a message still waits to
+/// be sent, as the person has not seen what this machine said last.
+pub fn newest(dir: &Path) -> Option<(String, Timestamp)> {
+    let s = load(dir).ok()?;
+    if s.waiting.iter().any(|w| matches!(w.send, ChatSend::Message { .. })) {
+        return None;
+    }
+    let n = s.newest?;
+    Some((n.id, at(&n.at)?))
+}
+
 /// What waits, sent as `to` takes it, in order: one `Later` stops the rest
 /// for this time; one refused as malformed goes (said in host.log). The
 /// failure, if any.
@@ -482,7 +510,7 @@ pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String>
         let _held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
         load(dir).map_err(|e| e.to_string())?.waiting
     };
-    let mut gone = 0;
+    let (mut gone, mut said) = (0, None);
     let mut failed = None;
     for w in &due {
         if !at(&w.queued).is_some_and(|t| now < t + KEPT) {
@@ -490,7 +518,16 @@ pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String>
             continue;
         }
         match to.send(&w.send) {
-            Ok(()) => gone += 1,
+            Ok(()) => {
+                gone += 1;
+                // The count of sessions, sent to be pinned, says nothing a
+                // word could be about.
+                if let ChatSend::Message { id, .. } = &w.send
+                    && !due.iter().any(|p| matches!(&p.send, ChatSend::Pin { of } if of == id))
+                {
+                    said = Some(Newest { id: id.clone(), at: now.to_string() });
+                }
+            }
             Err(Unsent::Final(e)) => {
                 gone += 1;
                 eprintln!(
@@ -513,6 +550,7 @@ pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String>
         with(dir, |s| {
             let sent: Vec<&Waiting> = due.iter().take(gone).collect();
             s.waiting.retain(|w| !sent.contains(&w));
+            s.newest = said.or(s.newest.take());
         })
         .map_err(|e| format!("{FILE} could not be written: {e}"))?;
     }

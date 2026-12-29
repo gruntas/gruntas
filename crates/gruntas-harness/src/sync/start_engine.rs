@@ -766,7 +766,11 @@ fn run_turn(m: Arc<Machine>, cwd: PathBuf, switch: Option<ModelRef>, (harness, c
                     }
                     done = &mut run => {
                         match (&session, done) {
-                            (Some(s), done) => events.turn_ended(s, over(harness, take_asked(s), || spent(&m, harness), done)),
+                            (Some(s), done) => {
+                                // Before its end is told, which carries it.
+                                super::direction::said_last(s, done.as_ref().ok().and_then(Option::as_ref).map_or("", |r| &r.result));
+                                events.turn_ended(s, over(harness, take_asked(s), || spent(&m, harness), done));
+                            }
                             (None, Err(e)) => drop(tx.send(Err(engine_refusal(e)))),
                             (None, Ok(_)) => drop(tx.send(Err(host_refusal("not_started", "The session ended before its turn started. Send it again")))),
                         }

@@ -272,6 +272,32 @@ fn reason_of(session: &str) -> Option<String> {
     Some(r.remove(i).1)
 }
 
+/// The most of an agent's answer kept for its end, in characters.
+const MAX_ANSWER: usize = 8000;
+
+static ANSWERS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// What `session`'s agent said last in the turn that just ran, `text` (its
+/// end, when it is long): carried by its end, when that turn is what ends
+/// next (`SessionEnded::said`). Nothing said forgets the turn before.
+pub fn said_last(session: &str, text: &str) {
+    let mut a = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    a.retain(|(s, _)| s != session);
+    if text.trim().is_empty() {
+        return;
+    }
+    let over = text.chars().count().saturating_sub(MAX_ANSWER);
+    a.push((session.to_string(), text.chars().skip(over).collect()));
+    let over = a.len().saturating_sub(64);
+    a.drain(..over);
+}
+
+fn answer_of(session: &str) -> Option<String> {
+    let mut a = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = a.iter().position(|(s, _)| s == session)?;
+    Some(a.remove(i).1)
+}
+
 /// What runs as a session ends: its end, and its record as it ended.
 pub type OnEnd = Arc<dyn Fn(SessionEnded, HeldSession) + Send + Sync>;
 
@@ -295,7 +321,10 @@ impl Ending {
         self.store.put(held.clone());
         let Some(end) = end else { return };
         let (end, reason) = how.unwrap_or_else(|| (end, (end == End::Failed).then(|| reason_of(&held.session)).flatten()));
-        (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason, id: Some(gruntas_store::new_id()) }, held);
+        // Taken however it ended: no later end is told it.
+        let said = answer_of(&held.session).filter(|_| end == End::Done);
+        let asked = self.store.work(&held.session).asked;
+        (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason, id: Some(gruntas_store::new_id()), said, asked }, held);
     }
 }
 
@@ -332,24 +361,27 @@ impl HeldSessions for Ending {
         })
     }
     fn tell(&self, held: &HeldSession, end: End, reason: Option<String>) {
-        (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason, id: Some(gruntas_store::new_id()) }, held.clone());
+        (self.on_end)(SessionEnded { session: held.session.clone(), branch: held.branch.clone(), changed: false, end, reason, id: Some(gruntas_store::new_id()), said: None, asked: None }, held.clone());
     }
 }
 
 /// The end hook the daemon runs: on a thread of its own (the start path
 /// writes under its lock, and a push takes seconds), whether the worktree
 /// changed anything is read, then the PR first, then outcomes
-/// (`action::end_session`). That a session was taken up again is no end,
-/// and is said before this returns: before the end of the turn that did.
-pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(&HeldSession) -> bool) -> OnEnd {
+/// (`action::end_session`). What the agent said goes on without what is
+/// private to the person's machines (`crate::private`, over `names`). That a
+/// session was taken up again is no end, and is said before this returns:
+/// before the end of the turn that did.
+pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(&HeldSession) -> bool, names: crate::private::Names) -> OnEnd {
     Arc::new(move |ended, held| {
-        let (pr, outcomes) = (pr.clone(), outcomes.clone());
+        let (pr, outcomes, names) = (pr.clone(), outcomes.clone(), names.clone());
         if ended.end == End::Resumed {
             action::end_session(&ended, &held, &*pr, &*outcomes);
             return;
         }
         std::thread::spawn(move || {
-            let ended = SessionEnded { changed: ended.end == End::Done && changed(&held), ..ended };
+            let said = ended.said.as_deref().map(|s| crate::private::without(s, &held, &names()));
+            let ended = SessionEnded { changed: ended.end == End::Done && changed(&held), said, ..ended };
             action::end_session(&ended, &held, &*pr, &*outcomes);
         });
     })

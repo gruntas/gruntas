@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Each end told, with why.
+/// Each end told, with why, or what its agent said.
 pub type Told = Vec<(End, Option<String>)>;
 
 pub struct Held {
@@ -39,7 +39,7 @@ impl Held {
     pub fn quiet_for(quiet: Duration, store: Arc<dyn HeldSessions>, socket: PathBuf, sessions: PathBuf) -> Held {
         let told = Arc::<Mutex<Told>>::default();
         let t = told.clone();
-        let store: Arc<dyn HeldSessions> = Arc::new(Ending { store, on_end: Arc::new(move |e, _| t.lock().unwrap().push((e.end, e.reason))) });
+        let store: Arc<dyn HeldSessions> = Arc::new(Ending { store, on_end: Arc::new(move |e, _| t.lock().unwrap().push((e.end, e.reason.or(e.said)))) });
         let machine = Machine {
             name: "studio".into(),
             socket,
