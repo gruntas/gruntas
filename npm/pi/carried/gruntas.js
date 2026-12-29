@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:b6f63cacaa8fde0b0ca1a17e831985d705f1d6b3a9f745e2dcf85844b4a5a258 body sha256:ab5df835488c696e5ee617e64e927ab19b773b179a60fe7b31e5679fb7185b1b. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:28d616c8ca5c0b7f0e13b5f2935d94d331d2e4c8b4406be8e07b69182acbcc2f body sha256:6400eca94bb39387a3c8fd1b79b8651beb064834ea82d438d9f6f76d151d9a03. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -25063,6 +25063,32 @@ var CATALOG = [
   {
     "id": "claude-opus-5-5",
     "name": "Claude Opus 5.5",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 4,
+      "output": 20,
+      "cacheRead": 0.2,
+      "cacheWrite": 5
+    },
+    "contextWindow": 1e6,
+    "maxTokens": 128e3,
+    "thinkingLevelMap": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
+    }
+  },
+  {
+    "id": "claude-opus-5-6",
+    "name": "Claude Opus 5.6",
     "reasoning": true,
     "input": [
       "text",

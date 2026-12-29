@@ -156,8 +156,8 @@ fn only_claude_signed_in_a_bare_sonnet_and_no_model_at_all_run_on_claude_asking_
     assert_eq!(b.status_checks(), vec![b.repo()], "{}", b.fake_log());
 
     b.clear_log();
-    assert_eq!(b.ran_on(&["--trust"], &[]), "claude/claude-opus-5-5", "no --model and no defaultModel: the first ready instance's default");
-    assert!(b.turns()[0].contains("--model claude-opus-5-5"), "{}", b.fake_log());
+    assert_eq!(b.ran_on(&["--trust"], &[]), "claude/claude-opus-5-6", "no --model and no defaultModel: the first ready instance's default");
+    assert!(b.turns()[0].contains("--model claude-opus-5-6"), "{}", b.fake_log());
 
     // Untrusted and headless: routing asks the vendor in gruntas's own
     // directory, never the repository, and the turn is refused before

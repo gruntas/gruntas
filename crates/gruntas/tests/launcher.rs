@@ -427,7 +427,7 @@ fn walkdir(dir: &std::path::Path) -> Vec<PathBuf> {
 /// account `--account` names (`GRUNTAS_PI_ACCOUNT`, which the extension
 /// starts the session on), marked as launched (`GRUNTAS_PI_LAUNCHED=<pi's
 /// pid>`, so an installed `@gruntas/pi` loader stands aside), on
-/// `gruntas/<the account's default model>` unless the person named one, and
+/// `gruntas/<the default model>` unless the person named one, and
 /// with no sandbox: `--no-sandbox` changes nothing.
 #[test]
 fn pi_attended_execs_pi_with_the_carried_extension_account_and_model() {
@@ -456,6 +456,26 @@ fn pi_attended_execs_pi_with_the_carried_extension_account_and_model() {
     assert!(!b.started("pi").0.iter().any(|a| a == "--model"), "--models is the person's choice too");
     let help = b.gruntas(&["help", "run"]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("gruntas run <claude|codex|pi>"));
+}
+
+/// pi starts on the model `defaultModel` names, whichever Claude account it
+/// names it on, and on gruntas's own default when that is no Claude model.
+#[test]
+fn pi_starts_on_the_configured_default_model_when_it_is_a_claude_one() {
+    let b = Sandbox::new("runpi-default");
+    b.fake("pi");
+    let config = b.home().join("config.json");
+    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let own = gruntas_harness::instances::DEFAULT_MODEL;
+    for (default, model) in [("claude:work/claude-sonnet-5-5", "claude-sonnet-5-5"), ("claude-haiku-5-5", "claude-haiku-5-5"), ("claude/opus", "opus"), ("codex:team/gpt-5.5", own), ("gpt-5.5", own), ("some/router-model", own)] {
+        let mut c = written.clone();
+        c["defaultModel"] = default.into();
+        std::fs::write(&config, c.to_string()).unwrap();
+        let o = b.gruntas(&["run", "pi"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let (args, _) = b.started("pi");
+        assert!(args.windows(2).any(|w| w == ["--model".to_string(), format!("gruntas/{model}")]), "{default}: {args:?}");
+    }
 }
 
 /// R-RUNPI-7: pi gets the carried skill with `--skill`, unless the

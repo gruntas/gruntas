@@ -40,7 +40,7 @@ pub const DEFAULT_INSTANCE: &str = "anthropic";
 /// The model a new session runs on when neither the command line, the
 /// session nor the config names one, on the one Claude instance ready here
 /// (`default_model_of`).
-pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
 pub const ANTHROPIC_API_URL: &str = "https://api.anthropic.com";
 pub const OPENAI_API_URL: &str = "https://api.openai.com/v1";
 pub const XAI_API_URL: &str = "https://api.x.ai/v1";
@@ -805,6 +805,20 @@ impl Registry {
                 Ok(ModelRef { instance: api.into(), model: s })
             }
         }
+    }
+
+    /// The model `defaultModel` names, without its account, when it is a
+    /// Claude one: an alias (`opus`) or a `claude-` id, on a Claude account
+    /// if it names an account. None for any other, which pi's turns, always
+    /// on a Claude Code account, cannot run.
+    pub fn default_claude_model(&self) -> Option<String> {
+        let model = match self.read_model(self.default_model.as_deref()?).ok()? {
+            Asked::Exact(m) if line_of_kind(self.instances.get(&m.instance)?.kind) != Some(Line::Claude) => return None,
+            Asked::Exact(m) => m.model,
+            Asked::Bare(m) => m,
+        }
+        .to_ascii_lowercase();
+        (ALIASES.contains(&model.as_str()) || model.starts_with("claude-")).then_some(model)
     }
 
     /// The instances that could run a bare `model` — with none, any model —

@@ -129,8 +129,8 @@ fn r_inst_2_connect_a_claude_subscription_by_name_into_its_own_directory_and_a_f
     // repository gruntas runs in, whose settings nobody trusted.
     assert_eq!(b.logins(&format!("login-cwd {}", b.data().join("readiness").display())), 1);
     // The first connection is the default model.
-    assert_eq!(c["data"]["default_model"], "claude:work/claude-opus-5-5");
-    assert_eq!(b.config()["defaultModel"], "claude:work/claude-opus-5-5");
+    assert_eq!(c["data"]["default_model"], "claude:work/claude-opus-5-6");
+    assert_eq!(b.config()["defaultModel"], "claude:work/claude-opus-5-6");
     assert_eq!(b.state("claude:work"), "ready");
 
     // A sign-in given up on writes nothing: config.json is as it was, and
@@ -170,11 +170,11 @@ fn r_inst_2_connecting_again_renews_the_account_and_only_a_name_adds_another() {
     // `--name work` of the API-key method is another instance, not a clash.
     let key = b.json(&["connect", "anthropic", "--method", "api-key", "--name", "work", "--json"], &[]);
     assert_eq!((key["data"]["instance"].as_str(), key["data"]["api_key_env"].as_str()), (Some("anthropic:work"), Some("ANTHROPIC_WORK_API_KEY")));
-    assert_eq!(b.config()["defaultModel"], "claude:work/claude-opus-5-5", "later connections leave the default alone");
+    assert_eq!(b.config()["defaultModel"], "claude:work/claude-opus-5-6", "later connections leave the default alone");
     // … unless asked.
     let made = b.json(&["connect", "anthropic", "--method", "api-key", "--name", "work", "--default", "--json"], &[]);
-    assert_eq!(made["data"]["default_model"], "anthropic:work/claude-opus-5-5");
-    assert_eq!(b.config()["defaultModel"], "anthropic:work/claude-opus-5-5");
+    assert_eq!(made["data"]["default_model"], "anthropic:work/claude-opus-5-6");
+    assert_eq!(b.config()["defaultModel"], "anthropic:work/claude-opus-5-6");
 }
 
 #[test]
@@ -360,9 +360,9 @@ fn disconnect_signs_each_kind_out_its_own_way_and_keeps_the_definition_unless_re
     assert!(b.config()["instances"].get("anthropic:work").is_some());
 
     // --remove takes the definition too, and the default model it ran on.
-    assert_eq!(b.config()["defaultModel"], "claude:work/claude-opus-5-5");
+    assert_eq!(b.config()["defaultModel"], "claude:work/claude-opus-5-6");
     let d = b.json(&["disconnect", "claude:work", "--remove", "--json"], &[]);
-    assert_eq!((d["data"]["removed_definition"].as_bool(), d["data"]["cleared_default"].as_str()), (Some(true), Some("claude:work/claude-opus-5-5")));
+    assert_eq!((d["data"]["removed_definition"].as_bool(), d["data"]["cleared_default"].as_str()), (Some(true), Some("claude:work/claude-opus-5-6")));
     assert!(b.config()["instances"].get("claude:work").is_none() && b.config().get("defaultModel").is_none());
     assert!(!b.status().iter().any(|r| r["instance"] == "claude:work"));
 }
@@ -553,7 +553,7 @@ fn r_nat_2_an_anthropic_key_and_a_gateway_become_claude_code_accounts() {
     assert_eq!((c["data"]["kind"].as_str(), c["data"]["key_source"].as_str()), (Some("claude-code"), Some("stored")), "{c}");
     assert_eq!(c["data"]["definition"], json!({"kind": "claude-code", "configDir": dir.display().to_string(), "apiKeyEnv": "ANTHROPIC_API_KEY"}));
     assert_eq!(b.credentials()["keys"]["anthropic"], json!({"literal": KEY}));
-    assert_eq!(b.config()["defaultModel"], "anthropic/claude-opus-5-5");
+    assert_eq!(b.config()["defaultModel"], "anthropic/claude-opus-5-6");
     assert_eq!(b.logins("argv auth login"), 0, "a key needs no login");
 
     // An Anthropic-compatible gateway: Claude Code with its base URL, the
