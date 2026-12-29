@@ -1002,7 +1002,7 @@ fn a_bare_model_goes_to_the_one_ready_instance() {
     w.instances.retain(|(n, _)| n == "claude:work");
     let host = w.host();
     let (r, _) = rt.block_on(run(&host, prompt(None, "hello", None)));
-    assert_eq!((r.status, r.model.to_string()), (TurnStatus::Completed, "claude:work/claude-opus-5-5".to_string()), "{:?}", r.error);
+    assert_eq!((r.status, r.model.to_string()), (TurnStatus::Completed, "claude:work/claude-opus-5-6".to_string()), "{:?}", r.error);
     let data = log::sessions_dir(&w.env()).unwrap().parent().unwrap().to_path_buf();
     assert_eq!(status_cwds(&w.fake_log("claude-work")), [data.join("readiness"), w.root.join("repo")], "{}", w.fake_log("claude-work"));
     // Its repository trusted already, the router asks there, and the

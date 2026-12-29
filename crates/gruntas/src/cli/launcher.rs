@@ -275,7 +275,8 @@ fn gruntas_bin(daemon: &std::path::Path, gruntas: &std::path::Path) -> std::io::
 /// `gruntas run pi`: pi attended, as gruntas's exec, with the extension and
 /// skill this binary carries (`super::pi`), on the Claude Code account
 /// `--account` names, else where the extension starts on its own (the
-/// account it used last). pi has no sandbox and gruntas adds none, so
+/// account it used last), and on `defaultModel` when that is a Claude model
+/// and the person picked none. pi has no sandbox and gruntas adds none, so
 /// `--no-sandbox` changes nothing; pi rolls a session over inside the
 /// extension, so gruntas has nothing to do after it starts.
 fn pi(ctx: &mut Ctx, asked: Asked) -> Result<i32, Error> {
@@ -290,10 +291,7 @@ fn pi(ctx: &mut Ctx, asked: Asked) -> Result<i32, Error> {
     };
     let model = match launch::pi_model_picked(&asked.rest) {
         true => None,
-        false => {
-            let on = instance.or_else(|| launch::account(&registry, Harness::Claude, Harness::Claude.name()).ok());
-            Some(on.and_then(|i| registry.model_on(i, None, &|_| Vec::new()).ok()).unwrap_or_else(|| gruntas_harness::instances::DEFAULT_MODEL.into()))
-        }
+        false => Some(registry.default_claude_model().unwrap_or_else(|| gruntas_harness::instances::DEFAULT_MODEL.into())),
     };
     let dir = super::pi::dir(ctx.io.env).ok_or_else(|| crate::output::errors::no_home("the pi extension"))?;
     let carried = super::pi::install(&dir).map_err(|e| fail("write_failed", format!("the pi extension could not be written to {}: {e}", dir.display())))?;
