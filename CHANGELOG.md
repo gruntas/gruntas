@@ -23,6 +23,21 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.37] - 2026-12-29
+
+### Fixed
+
+- **A machine is no longer woken by every other machine's status.** Its
+  long wait for commands from your other devices now asks only for what it
+  acts on, commands, answers and lists, so a busy fleet of agents no longer
+  makes every machine ask the registry again each time any session's
+  status changes.
+
+- **A machine whose agents did nothing new says so far less often.** Its
+  whole status board and its counts were sent again every ten seconds. A
+  change still goes within five seconds; a board where nothing changed
+  goes once a minute, and unchanged counts every few minutes.
+
 ## [2026.12.36] - 2026-12-29
 
 ### Changed
