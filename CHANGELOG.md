@@ -23,6 +23,14 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.38] - 2026-12-29
+
+### Changed
+
+- **The README says the chat sandbox works only on Linux.** Sessions
+  started from a chat in a project authorized with `gruntas trust --chat`
+  run their commands in a sandbox that only Linux has.
+
 ## [2026.12.37] - 2026-12-29
 
 ### Fixed

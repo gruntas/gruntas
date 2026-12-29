@@ -59,7 +59,7 @@ gruntas push screenshot.png          # a link to paste where people will read it
 
 Accounts are Claude or ChatGPT subscriptions, or API keys: Anthropic-compatible keys run in Claude Code, OpenAI-compatible ones (OpenAI, xAI, OpenRouter) in Codex.
 
-A repository's own hooks and MCP servers run only once you trust it (`gruntas trust`). `gruntas run`, `status` and `machines` need Linux or macOS. Builds ship for Linux and macOS (amd64, arm64) and Windows (amd64); CI and containers get the lean build, which only publishes.
+A repository's own hooks and MCP servers run only once you trust it (`gruntas trust`). `gruntas run`, `status` and `machines` need Linux or macOS. The sandbox for sessions started from a chat (`gruntas trust --chat`) works only on Linux. Builds ship for Linux and macOS (amd64, arm64) and Windows (amd64); CI and containers get the lean build, which only publishes.
 
 ## Learn more
 
