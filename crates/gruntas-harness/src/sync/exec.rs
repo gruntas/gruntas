@@ -111,7 +111,7 @@ pub fn tail(output: &[u8]) -> String {
 /// `s` with ANSI escape sequences dropped, a carriage return read as the
 /// line it starts again, and every other control character but a newline
 /// and a tab dropped.
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

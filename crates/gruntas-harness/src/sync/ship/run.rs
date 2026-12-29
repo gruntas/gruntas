@@ -166,9 +166,9 @@ impl Run {
         }
     }
 
-    /// Nothing of it kept, once how it ended was said.
+    /// Nothing of it kept, once how it ended was said. What it left running,
+    /// like a server it restarted, goes on, as from a terminal.
     pub fn clear(&self) {
-        self.stop();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -215,6 +215,18 @@ mod tests {
         assert_eq!(killed.look(), Look::Running);
         killed.stop();
         assert_eq!(until(&killed, |l| l != Look::Running), Look::Gone);
+
+        // What it leaves running still has its output open as it is let go.
+        let left = Run::of(&home, "c");
+        left.start("sleep 30 & echo $! > left", &home).unwrap();
+        assert_eq!(until(&left, |l| l != Look::Running), Look::Ended(0));
+        assert!(left.held());
+        left.clear();
+        std::thread::sleep(Duration::from_millis(300));
+        let pid: i32 = std::fs::read_to_string(home.join("left")).unwrap().trim().parse().unwrap();
+        // SAFETY: a signal to the process this test started; it touches no
+        // memory.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0, "it was still running");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

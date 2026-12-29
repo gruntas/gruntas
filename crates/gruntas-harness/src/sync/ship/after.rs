@@ -54,7 +54,8 @@ type Named = Vec<(PathBuf, Vec<String>)>;
 /// What this process does for the runs under way.
 #[derive(Default)]
 pub(super) struct Under {
-    /// The clones' steps as they were last told to the chat.
+    /// The clones' steps as they were last told to the chat: none while the
+    /// repository of one is not known, as its `origin` may be set later.
     offered: Mutex<Option<Named>>,
     runs: Mutex<HashMap<String, Here>>,
 }
@@ -112,10 +113,10 @@ fn last_lines(output: &[u8]) -> String {
 }
 
 /// The workflow run an output names: the last link to one that is alone on
-/// its line, on the repository's own GitHub.
+/// its line, on the repository's own GitHub, in all that is read back of it.
 fn named(output: &[u8], repo: &str) -> Option<(String, u64)> {
     let host = |r: &str| r.split('/').next().map(str::to_ascii_lowercase);
-    exec::tail(output).lines().rev().filter_map(|l| run_of(l.trim())).find(|(r, _)| host(r) == host(repo))
+    exec::plain(&String::from_utf8_lossy(output)).lines().rev().filter_map(|l| run_of(l.trim())).find(|(r, _)| host(r) == host(repo))
 }
 
 /// `new` a line each within `room` characters, under `title`; those that do
@@ -182,39 +183,49 @@ impl Shipper {
             return Ok(());
         }
         let offers: Vec<Offer> = set.iter().filter_map(|(root, steps)| Some(Offer { repo: repository(root)?, root: root.display().to_string(), steps: steps.clone() })).collect();
+        let whole = offers.len() == set.len();
         with(&self.dir, now, |s| s.offers = offers)?;
-        *last = Some(set);
+        *last = whole.then_some(set);
         Ok(())
     }
 
-    /// The steps set for `repo` in a clone the person trusts here, read where
-    /// they were set.
-    fn steps_of(&self, repo: &str) -> Option<(PathBuf, Vec<ship_checks::Step>)> {
-        let offers = read(&self.dir).ok()?.offers;
-        let roots = offers.iter().filter(|o| o.repo == repo).map(|o| PathBuf::from(&o.root));
-        roots.filter(|r| (self.trusted)(r)).map(|r| (r.clone(), self.checks.steps(&r))).find(|(_, s)| !s.is_empty())
+    /// The steps set for `repo` in the clones the person trusts here, each
+    /// with its clone, read where they were set. One set in two clones is the
+    /// first's.
+    fn steps_of(&self, repo: &str) -> Vec<(PathBuf, ship_checks::Step)> {
+        let offers = read(&self.dir).map(|s| s.offers).unwrap_or_default();
+        let roots = offers.iter().filter(|o| o.repo == repo).map(|o| PathBuf::from(&o.root)).filter(|r| (self.trusted)(r));
+        let mut out: Vec<(PathBuf, ship_checks::Step)> = Vec::new();
+        for (root, step) in roots.flat_map(|r| self.checks.steps(&r).into_iter().map(move |s| (r.clone(), s))) {
+            if !out.iter().any(|(_, s)| s.name == step.name) {
+                out.push((root, step));
+            }
+        }
+        out
     }
 
     fn step_of(&self, repo: &str, name: &str) -> Option<(PathBuf, String)> {
-        let (root, steps) = self.steps_of(repo)?;
-        steps.into_iter().find(|s| s.name == name).map(|s| (root, s.command))
+        self.steps_of(repo).into_iter().find(|(_, s)| s.name == name).map(|(root, s)| (root, s.command))
     }
 
-    /// A button for each step of `repo`; none after a merge into another
-    /// branch than its default one, `base`, which no step runs on.
+    /// A button for each step of `repo`, as many as a message has; none after
+    /// a merge into another branch than its default one, `base`, which no step
+    /// runs on.
     pub(super) fn step_buttons(&self, repo: &str, base: Option<&str>) -> Vec<(Press, String)> {
-        let Some((_, steps)) = self.steps_of(repo) else { return Vec::new() };
+        let steps = self.steps_of(repo);
+        if steps.is_empty() {
+            return Vec::new();
+        }
         // Not known, they are offered: each asks first, and names its commit.
         if base.is_some_and(|b| self.gh.default_branch(repo).is_ok_and(|d| d != b)) {
             return Vec::new();
         }
-        steps.into_iter().map(|s| (Press::Step(s.name.clone()), step_title(&s.name))).collect()
+        steps.into_iter().take(MAX_BUTTONS).map(|(_, s)| (Press::Step(s.name.clone()), step_title(&s.name))).collect()
     }
 
     /// When each step of `repo` last ended well, a line each.
     pub(super) fn stood(&self, repo: &str, state: &State) -> Vec<String> {
-        let Some((_, steps)) = self.steps_of(repo) else { return Vec::new() };
-        let line = |s: ship_checks::Step| {
+        let line = |(_, s): (PathBuf, ship_checks::Step)| {
             let title = step_title(&s.name);
             if state.steps.iter().any(|r| r.repo == repo && r.name == s.name && r.under_way()) {
                 return format!("{title} is under way");
@@ -224,7 +235,7 @@ impl Shipper {
                 None => format!("{title} has not ended well from here yet"),
             }
         };
-        steps.into_iter().map(line).collect()
+        self.steps_of(repo).into_iter().map(line).collect()
     }
 
     // ---- what was asked ----
@@ -247,7 +258,7 @@ impl Shipper {
         if let Some(session) = w.session.as_ref().filter(|s| !w.which().names() || self.is_named(w, &state, s)) {
             return self.repository_in(w, name, session, now);
         }
-        let known = |r: &str| self.steps_of(r).is_some_and(|(_, s)| s.iter().any(|s| s.name == name));
+        let known = |r: &str| self.step_of(r, name).is_some();
         let mut having: Vec<&str> = state.offers.iter().map(|o| o.repo.as_str()).filter(|r| known(r)).filter(|r| self.names_it(w, &state, r)).collect();
         having.sort_unstable();
         having.dedup();
@@ -363,7 +374,10 @@ impl Shipper {
             Ok(f) => f,
             Err(e) => {
                 let host = repo.split('/').next().unwrap_or_default();
-                let (why, fix) = unread(&e, host);
+                let (why, fix) = match e {
+                    Unread::NotFound => ("GitHub doesn't show that repository to this machine's sign-in".into(), Fix::Again),
+                    e => unread(&e, host),
+                };
                 // Its words end in the button it is pressed by.
                 let why = why.replace("press Ship", &format!("press {}", step_title(name)));
                 let command = if let Fix::Command(c) = fix { format!("\n{c}") } else { String::new() };

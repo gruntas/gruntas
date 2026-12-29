@@ -320,7 +320,7 @@ fn oc13_the_steps_after_a_merge_are_set_listed_and_removed_at_a_terminal() {
     };
     let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-step", "deploy=make deploy"], false);
     assert!(ok && flat(&screen).contains("This repository is not trusted here yet"), "{screen}");
-    for say in ["the chat offers deploy", "make deploy", "as you, outside any sandbox", "your keys, logins and files", "stopped after 2 hours", "gruntas trust --ship-step deploy=off"] {
+    for say in ["the chat offers deploy", "make deploy", "as you, outside any sandbox", "your keys, logins and files", "stopped after 2 hours", "leaves running as it ends, like a server it restarted, goes on", "gruntas trust --ship-step deploy=off"] {
         assert!(flat(&screen).contains(say), "{say:?}: {screen}");
     }
     assert!(b.piped(&["trust"], false).status.success());

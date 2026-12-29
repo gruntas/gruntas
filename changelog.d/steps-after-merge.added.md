@@ -10,5 +10,6 @@
   (`--ship-step deploy='make deploy'`, say). This machine runs it on the
   approved commit of the default branch, in a clean checkout, as you and
   outside any sandbox. A step that starts a GitHub workflow can print the
-  run's link, and the chat then says when that run ends. `--ship-step
+  run's link, and the chat then says when that run ends. What a step leaves
+  running, like a server it restarted, goes on after it. `--ship-step
   deploy=off` takes it back, and `gruntas trust --list` shows them.

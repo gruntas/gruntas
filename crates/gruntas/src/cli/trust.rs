@@ -139,7 +139,8 @@ fn ship_step(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let _ = writeln!(out, "Once a pull request of {shown} is merged, the chat offers {name}. Each time you approve it, with Face ID or at a terminal, this machine runs:");
     let _ = writeln!(out, "  {command}");
     let _ = writeln!(out, "It runs the approved commit of the default branch as you, outside any sandbox: it reaches your keys, logins and files. It is stopped after 2 hours.");
-    let _ = writeln!(out, "If it starts a GitHub workflow, have it print the run's link on a line of its own, and the chat says when that run ends.");
+    let _ = writeln!(out, "What it leaves running as it ends, like a server it restarted, goes on. Its checkout is removed, so run a server from elsewhere, with its output in a file of its own.");
+    let _ = writeln!(out, "If it starts a GitHub workflow, have it print the run's link on a line of its own, near the end of its output, and the chat says when that run ends.");
     let _ = writeln!(out, "To take it back, gruntas trust --ship-step {name}=off.");
     if !trusted {
         let _ = writeln!(out, "This repository is not trusted here yet, so the chat does not offer it. To trust it, run gruntas trust there.");

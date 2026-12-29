@@ -562,3 +562,89 @@ fn oc13_a_step_two_repositories_have_asks_which() {
     w.typed("deploy it");
     assert!(text(&w.one()).contains("Run deploy for gruntas/gruntas at commit "));
 }
+
+/// OC13: what a step leaves running, as one that restarts a server does, goes
+/// on once its end was said, however it ended.
+#[test]
+fn oc13_what_a_step_leaves_running_goes_on() {
+    let w = World::new("steps-leaves");
+    w.pass();
+    w.merged();
+    for (code, end) in [(0, "Deploy done"), (3, "Deploy failed")] {
+        w.set_step("deploy", &format!("nohup sleep 30 & echo $! > '{}'; exit {code}", w.at("server").display()));
+        w.answer(&w.ask_for("deploy"), "a");
+        w.until(end);
+        assert!(!w.base.join("home/ships/runs").read_dir().unwrap().any(|_| true), "nothing of it is kept");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let server: i32 = w.read("server").trim().parse().unwrap();
+        assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0, "{end}: the server was still running");
+    }
+}
+
+/// OC13: the link of a workflow's run is found with many lines after it.
+#[test]
+fn oc13_a_workflows_link_is_found_far_from_the_end() {
+    let w = World::new("steps-link");
+    let link = "https://github.com/gruntas/gruntas/actions/runs/42";
+    w.set_step("release", &format!("printf '\\033[32m{link}\\033[0m\\n'; seq 150"));
+    w.pass();
+    w.merged();
+    w.answer(&w.ask_for("release"), "a");
+    w.until("Release started");
+    w.quiet();
+    w.write("run", r#"{"status":"completed","conclusion":"success"}"#);
+    w.later(20);
+    assert!(text(w.until("Release done").last().unwrap()).ends_with(link));
+}
+
+/// OC13: the steps set in two clones of one repository are all offered, and
+/// each runs; one the person no longer trusts offers none of its own.
+#[test]
+fn oc13_the_steps_of_two_clones_are_all_offered() {
+    let mut w = World::new("steps-clones");
+    let second = w.base.join("second");
+    git(&w.base, &["clone", "-q", &w.base.join("origin.git").display().to_string(), "second"]);
+    git(&second, &["remote", "set-url", "origin", MAIN]);
+    git(&second, &["config", &format!("url.{}.insteadOf", w.base.join("origin.git").display()), MAIN]);
+    w.set_step("release", &mark(&w, "released"));
+    let deploy = mark(&w, "deployed");
+    ShipChecks::new(&w.base.join("home")).set_step(&second, "deploy", &deploy, AtTerminal::confirm(true, true, false).unwrap()).unwrap();
+    w.pass();
+    assert_eq!(labels(&w.merged()), ["Release", "Deploy"]);
+    for (name, end, kept) in [("deploy", "Deploy done", "deployed"), ("release", "Release done", "released")] {
+        w.answer(&w.ask_for(name), "a");
+        w.until(end);
+        assert_eq!(w.read(kept).lines().count(), 1, "{name}");
+    }
+    w.shipper.trusted = Box::new(|r| !r.ends_with("second"));
+    w.typed("deploy it");
+    let m = w.one();
+    assert!(text(&m).starts_with("No step called deploy is set") && labels(&m) == ["Release"], "{m:?}");
+}
+
+/// OC13: a step set before its clone has an `origin` is known once it has
+/// one, with no restart.
+#[test]
+fn oc13_a_step_set_before_the_origin_is_known_after_it() {
+    let w = World::new("steps-origin");
+    let clone = w.base.join("clone");
+    git(&clone, &["remote", "rename", "origin", "later"]);
+    w.set_step("deploy", &mark(&w, "deployed"));
+    w.pass();
+    git(&clone, &["remote", "rename", "later", "origin"]);
+    w.pass();
+    assert_eq!(labels(&w.merged()), ["Deploy"]);
+}
+
+/// OC13: a repository GitHub doesn't show is called one, and not a PR.
+#[test]
+fn oc13_a_repository_github_does_not_show_is_called_one() {
+    let w = World::new("steps-hidden");
+    w.set_step("deploy", &mark(&w, "deployed"));
+    w.pass();
+    let merged = w.merged();
+    w.write("hidden", "");
+    w.press(&merged, "Deploy");
+    let m = w.one();
+    assert!(text(&m).ends_with("Not asked: GitHub doesn't show that repository to this machine's sign-in") && labels(&m) == ["Deploy"], "{m:?}");
+}

@@ -38,7 +38,7 @@ const MAIN: &str = "https://github.com/gruntas/gruntas.git";
 /// The fake `gh`. Beside it: `bare`, the repository GitHub has; `state`,
 /// `base`, `mergeable` and `view` (more fields of the PR); `protection` and
 /// `rules`, the base's; `statuses/<commit>` and `runs/<commit>`; `down`, when
-/// GitHub can't be reached; `lost`, when it merges and its answer is lost;
+/// GitHub can't be reached; `hidden`, when it doesn't show the repository; `lost`, when it merges and its answer is lost;
 /// `default`, the default branch; `run`, how a workflow's run stands.
 /// Every call is kept in `gh.log`, and each merge in `merges`.
 const GH: &str = r#"#!/bin/sh
@@ -49,6 +49,7 @@ message() { g log -1 --format=%B "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk '{ pr
 commit() { printf '{"sha":"%s","parents":[%s],"commit":{"message":"%s"}}' "$1" "$(g log -1 --format=%P "$1" | tr ' ' '\n' | sed 's/\(..*\)/{"sha":"\1"}/' | paste -sd, -)" "$(message "$1")"; }
 or() { if [ -f "$d/$1" ]; then cat "$d/$1"; else printf '%s' "$2"; fi; }
 if [ -f "$d/down" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
+if [ -f "$d/hidden" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
 branch=$(cat "$d/branch")
 head=$(g rev-parse "refs/heads/$branch" 2>/dev/null)
 base=$(or base main)
