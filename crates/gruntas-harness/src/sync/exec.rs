@@ -58,6 +58,9 @@ const RENEW_EVERY: Duration = Duration::from_secs(40);
 pub struct Ran {
     /// How it ended, on the first line, then its output's last lines.
     pub summary: String,
+    /// Why it never ran, when it did not: no slot came free, or it could not
+    /// be started.
+    pub not_started: Option<String>,
     pub peak_memory_bytes: Option<u64>,
     pub took: Duration,
 }
@@ -153,8 +156,12 @@ fn plain(s: &str) -> String {
 /// peak memory and its time. `origin` names the repository, which a heavy
 /// command's learned size is kept under (FL16).
 pub fn run(command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, home: Option<&Path>, origin: &str) -> Ran {
+    run_within(MAX_RUN, command, dir, builds, home, origin)
+}
+
+fn run_within(most: Duration, command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, home: Option<&Path>, origin: &str) -> Ran {
     let began = Instant::now();
-    let deadline = began + MAX_RUN;
+    let deadline = began + most;
     let mut env: Vec<(String, String)> = builds.map(|b| b.share.clone()).unwrap_or_default();
     env.push(("GRUNTAS_RUN".into(), "1".into()));
     let kind = home.and_then(|_| crate::sizes::command_kind(origin, command, &crate::builds::BuildsConfig::default().heavy_list()));
@@ -176,6 +183,7 @@ pub fn run(command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, ho
         },
         None => None,
     };
+    let no_slot = ended.is_some().then(|| format!("no build slot with enough free memory came free in {} h", most.as_secs() / 3600));
     let _booked = home.map(|h| crate::sizes::Running::book(h, size));
     let started = Instant::now();
     let (ended, output, measured) = match ended {
@@ -199,10 +207,11 @@ pub fn run(command: &str, dir: &Path, builds: Option<&crate::builds::Builds>, ho
         let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let _ = crate::sizes::record(home, kind, crate::sizes::Run { peak, cores, duration_ms: took.as_millis() as u64, status, capped, at_ms });
     }
+    let not_started = no_slot.or_else(|| if let Ended::NotStarted(why) = &ended { Some(why.clone()) } else { None });
     let mut out = waited.into_bytes();
     out.extend(output);
     let summary = format!("{}\n{}", ended_line(&ended), tail(&out));
-    Ran { summary: summary.trim_end().to_string(), peak_memory_bytes: measured.map(|(peak, _)| peak).filter(|p| *p > 0), took: began.elapsed() }
+    Ran { summary: summary.trim_end().to_string(), not_started, peak_memory_bytes: measured.map(|(peak, _)| peak).filter(|p| *p > 0), took: began.elapsed() }
 }
 
 /// Why `globs` are not artifacts a call may list; none when they are.
@@ -584,6 +593,23 @@ mod tests {
 
     /// FL25: the answer's first line says how the command ended, and the
     /// exit code reads back from it; a command killed has none.
+    /// OC12: a command no slot came free for never ran, and says so; one that
+    /// ran did, however it ended.
+    #[test]
+    fn oc12_a_command_that_got_no_slot_never_ran() {
+        let tmp = std::env::temp_dir().join(format!("gruntas-exec-slot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pool = crate::slots::Pool::new(tmp.join("run"), "build-slots", 1);
+        let held = pool.try_take().unwrap().expect("the one slot");
+        let builds = crate::builds::Builds { pool: Some(pool), ..Default::default() };
+        let ran = run_within(Duration::ZERO, "touch ran", &tmp, Some(&builds), None, "o");
+        assert!(ran.not_started.as_ref().is_some_and(|w| w.contains("no build slot")) && !tmp.join("ran").exists(), "{ran:?}");
+        drop(held);
+        assert_eq!(run_within(MAX_RUN, "exit 3", &tmp, None, None, "o").not_started, None);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn fl25_the_answer_names_the_exit_code() {
         assert_eq!(exit_code(&format!("{}\nok", ended_line(&Ended::Exited(3)))), Some(3));

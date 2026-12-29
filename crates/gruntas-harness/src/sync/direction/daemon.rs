@@ -253,7 +253,7 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
 fn shipper(c: &Arc<Config>, dir: &std::path::Path, home: &std::path::Path, held: Arc<dyn HeldSessions>) -> Shipper {
     let (c, at) = (c.clone(), home.to_path_buf());
     let run = move |job: &crate::sync::ship::check::Job| {
-        let o = c.announce.as_ref().ok_or("this machine does not announce itself")?;
+        let o = c.announce.as_ref().ok_or_else(|| crate::sync::ship::check::Unpassed::NotRun("this machine does not announce itself".into()))?;
         // Kept awake while it runs, as a task's command is (FL10).
         let _awake = o.awake.then(|| crate::awake::Awake::system().hold());
         let (registry, _) = (o.instances)();

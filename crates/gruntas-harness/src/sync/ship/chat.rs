@@ -163,7 +163,7 @@ fn answered(dir: &Path, m: &super::Said, message: i64, text: &str, direct: Direc
     match &m.session {
         Some(session) => replied(dir, session, message, text, now).unwrap_or_else(|| chat_route::to_session(dir, session, message, text, direct, now)),
         // "Which one?": "the login test one", "42".
-        None => match ship::asks(text).filter(Which::names).or_else(|| ship::asks(&format!("ship #{}", text.trim().trim_start_matches('#')))).or_else(|| ship::asks(&format!("ship the {text} pr"))) {
+        None => match ship::picks(text) {
             Some(which) => keep(dir, want(gruntas_store::new_id(), message, (WantKind::Ship, which), None, Vec::new()), now),
             None => plain(dir, "Press the one to ship, or reply with its number", now),
         },

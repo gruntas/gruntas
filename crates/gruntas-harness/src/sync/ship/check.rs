@@ -34,6 +34,15 @@ pub struct Job {
     pub command: String,
 }
 
+/// Why a check did not pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unpassed {
+    /// The command never ran, and why: nothing is known of the code.
+    NotRun(String),
+    /// It ran and did not pass: how it ended, with its output's last lines.
+    Failed(String),
+}
+
 /// The approved commit checked out: its worktree, gone when this is dropped.
 pub struct Checkout {
     bare: PathBuf,
@@ -47,8 +56,8 @@ impl Drop for Checkout {
     }
 }
 
-/// git in `dir`, asking nobody: its output when it succeeded, else what it
-/// said last.
+/// git in `dir`, asking nobody: its output when it succeeded, else the first
+/// thing it said was wrong: what follows that is advice.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut c = gruntas_api::git::command(dir).map_err(|e| e.to_string())?;
     crate::pr::quiet(&mut c);
@@ -57,7 +66,9 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string());
     }
     let said = String::from_utf8_lossy(&o.stderr);
-    Err(gruntas_client::lists::clean(said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("git failed")))
+    let aside = |l: &str| l.is_empty() || ["warning:", "hint:", "**"].iter().any(|p| l.to_lowercase().starts_with(p));
+    let why = said.lines().map(str::trim).find(|l| !aside(l)).unwrap_or("git failed");
+    Err(gruntas_client::lists::clean(why.trim_start_matches("fatal: ")))
 }
 
 /// One fetch into gruntas's repositories at a time.
@@ -91,7 +102,9 @@ impl Job {
         }
         fetch.extend(["-c", "protocol.ext.allow=never", "-c", "submodule.recurse=false", "fetch", "--quiet", "--no-write-fetch-head", "--"].map(String::from));
         fetch.extend([from, self.oid.clone(), format!("+refs/heads/{0}:refs/remotes/origin/{0}", self.base)]);
-        git(&bare, &fetch.iter().map(String::as_str).collect::<Vec<_>>())?;
+        // Its address may hold a sign-in, and this may be said in the chat.
+        let from = &fetch[fetch.len() - 3];
+        git(&bare, &fetch.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| format!("the approved commit could not be fetched: {}", e.replace(from.as_str(), &self.repo)))?;
         let out = Checkout { at: dir.join(&self.ship), bare };
         // What a run cut short left.
         let _ = std::fs::remove_dir_all(&out.at);
@@ -103,14 +116,17 @@ impl Job {
         Ok(out)
     }
 
-    /// The command run on the approved commit, in a build slot of `builds`:
-    /// `Err` is why it did not pass, with its output's last lines.
-    pub fn run(&self, home: &Path, builds: &crate::builds::Builds) -> Result<(), String> {
-        let at = self.checkout(home).map_err(|e| format!("could not be started: {e}"))?;
+    /// The command run on the approved commit, in a build slot of `builds`.
+    pub fn run(&self, home: &Path, builds: &crate::builds::Builds) -> Result<(), Unpassed> {
+        let at = self.checkout(home).map_err(Unpassed::NotRun)?;
         let ran = crate::sync::exec::run(&self.command, &at.at, Some(builds), Some(home), &self.repo);
-        match crate::sync::exec::exit_code(&ran.summary) {
-            Some(0) => Ok(()),
-            _ => Err(ran.summary),
+        match (ran.not_started, crate::sync::exec::exit_code(&ran.summary)) {
+            (Some(why), _) => Err(Unpassed::NotRun(why)),
+            (None, Some(0)) => Ok(()),
+            // The shell's own word for a program it did not find, or could
+            // not run, said on the last line.
+            (None, Some(126 | 127)) => Err(Unpassed::NotRun(ran.summary.lines().last().unwrap_or_default().to_string())),
+            (None, _) => Err(Unpassed::Failed(ran.summary)),
         }
     }
 }

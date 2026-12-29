@@ -6,12 +6,13 @@
 //! `asked` opens the decision, `approved` makes sure of the checks,
 //! `merging` merges. Each reads the PR from GitHub again first, and each
 //! ends in one of three ways: the ship goes on, it is asked about afresh
-//! (`ask`), or it is over and the chat is told once (`refuse`, `merged`).
+//! (`ask`), or it is over and the chat is told once (`refuse`, `merged`; and
+//! `unknown`, when GitHub never said whether it merged).
 
-use super::check::Job;
+use super::check::{Job, Unpassed};
 use super::{adopt, is_ship, read, with, Checked, Pr, Said, Ship, Stage, State, Want, WantKind, KIND, LATELY, LINE, LIST_PREFIX, NO, YES};
 use crate::daemon::lists::{Claim, Store};
-use crate::pr::merge::{judge, Gh, PrRef, Reported, Rules, Standing, Unread, View};
+use crate::pr::merge::{self, judge, Gh, PrRef, Reported, Rules, Standing, Unread, View};
 use crate::ship_checks::ShipChecks;
 use crate::sync::{follow, rings};
 use gruntas_client::chat::{Button, ChatItem, ChatSend, MAX_BUTTONS, MAX_SHORT};
@@ -39,7 +40,8 @@ pub struct Pace {
     /// answering, not having worked out whether the PR merges, or not
     /// showing yet a check just posted.
     pub settle: SignedDuration,
-    /// How long an approved ship waits for its checks at all.
+    /// How long an approved ship waits for its checks at all, and is looked
+    /// at when it isn't known whether it was merged.
     pub most: SignedDuration,
 }
 
@@ -61,7 +63,7 @@ const MOST_ASKED: usize = 20;
 const DETAIL: usize = 2500;
 
 /// Runs a check: `Err` is why it did not pass.
-pub type Run = Arc<dyn Fn(&Job) -> Result<(), String> + Send + Sync>;
+pub type Run = Arc<dyn Fn(&Job) -> Result<(), Unpassed> + Send + Sync>;
 /// The trusted clone of a project on this machine.
 pub type CloneOf = Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
@@ -75,7 +77,7 @@ pub struct Shipper {
     pub clone_of: CloneOf,
     pub run: Run,
     pub pace: Pace,
-    running: Mutex<HashMap<String, mpsc::Receiver<Result<(), String>>>>,
+    running: Mutex<HashMap<String, mpsc::Receiver<Result<(), Unpassed>>>>,
 }
 
 /// The one thing that fixes what stopped a ship.
@@ -138,6 +140,17 @@ fn unread(e: &Unread, host: &str) -> (String, Fix) {
     }
 }
 
+/// `unread`'s why alone, for a ship that goes on by itself.
+fn away(e: &Unread, host: &str) -> String {
+    match e {
+        Unread::NoSignIn => format!("GitHub isn't signed in on its machine. To sign in there: gh auth login --hostname {host}"),
+        e => unread(e, host).0,
+    }
+}
+
+/// Why it isn't known, when GitHub said yes.
+const TOOK: &str = "GitHub took the merge and doesn't show it";
+
 impl Shipper {
     pub fn new(dir: PathBuf, held: Arc<dyn HeldSessions>, gh: Gh, checks: ShipChecks, clone_of: CloneOf, run: Run) -> Shipper {
         Shipper { dir, held, gh, checks, clone_of, run, pace: Pace::default(), running: Mutex::default() }
@@ -156,14 +169,18 @@ impl Shipper {
             with(&self.dir, now, |s| s.wants.retain(|x| x.id != w.id))?;
         }
         for ship in read(&self.dir)?.ships {
+            // A check's end is seen on every tick; GitHub is asked no more
+            // often for it.
+            let ship = self.check_over(ship, now)?;
             let next = match ship.stage {
                 Stage::Asked => self.asked(&ship, now)?,
-                _ if ship.next.as_deref().and_then(t).is_some_and(|n| now < n) && !self.checked_now(&ship.id) => Next::On,
+                _ if ship.next.as_deref().and_then(t).is_some_and(|n| now < n) => Next::On,
                 Stage::Approved => self.approved(&ship, now)?,
                 Stage::Merging => self.merging(&ship, now)?,
             };
             if matches!(next, Next::Over) {
                 with(&self.dir, now, |s| s.ships.retain(|x| x.id != ship.id))?;
+                self.running().remove(&ship.id);
             }
         }
         Ok(())
@@ -373,7 +390,10 @@ impl Shipper {
             next: None,
             told_waiting: false,
             held_up: None,
+            missing: None,
             checked: None,
+            took: false,
+            told_unknown: false,
         };
         // Kept before it is asked: an answer always finds what it approves.
         with(&self.dir, now, |s| {
@@ -461,20 +481,26 @@ impl Shipper {
     #[allow(clippy::type_complexity)]
     fn look(&self, ship: &Ship, now: Timestamp) -> std::io::Result<Result<(HeldSession, PrRef, View, Rules), Next>> {
         let Some(held) = self.held.get(&ship.session) else {
-            self.say(&ship.id, "Not shipped: its session is no longer kept here. Its PR is still open on GitHub", None, &[], None, now)?;
+            let text = match ship.stage {
+                Stage::Merging => format!("GitHub was asked to merge it, and its session is no longer kept here to say whether it did. Look at the PR:\n{}", ship.url),
+                _ => "Not shipped: its session is no longer kept here. Its PR is still open on GitHub".into(),
+            };
+            self.say(&ship.id, &text, None, &[], None, now)?;
             return Ok(Err(Next::Over));
         };
         let Some(pr) = PrRef::parse(&ship.url) else { return Ok(Err(Next::Over)) };
-        let (view, rules) = match self.gh.view(&pr).and_then(|v| self.gh.rules(&pr, &v.base_ref_name).map(|r| (v, r))) {
+        let view = match self.gh.view(&pr) {
+            Ok(v) if v.state == "MERGED" => return self.merged(&ship.id, &held, &ship.url, &pr, &v, now).map(|()| Err(Next::Over)),
+            v => v,
+        };
+        let (view, rules) = match view.and_then(|v| self.gh.rules(&pr, &v.base_ref_name).map(|r| (v, r))) {
             Ok(read) => read,
+            Err(e) if ship.stage == Stage::Merging => return self.unknown(ship, &held, &pr, &away(&e, &pr.host), now).map(Err),
             Err(e) => {
                 let (why, fix) = unread(&e, &pr.host);
                 return self.hold_up(ship, &held, &why, fix, now).map(Err);
             }
         };
-        if view.state == "MERGED" {
-            return self.merged(&ship.id, &held, &ship.url, &pr, &view, now).map(|()| Err(Next::Over));
-        }
         if let Some(why) = never(&held, &view, &rules) {
             return self.refuse(&ship.id, &held, &why, Fix::Again, now).map(|()| Err(Next::Over));
         }
@@ -501,9 +527,15 @@ impl Shipper {
                 return self.hold_up(ship, &held, &why, fix, now);
             }
         };
-        match judge(&rules.required, &checks) {
+        let standing = judge(&rules.required, &checks);
+        // What it left running on GitHub, if anything, it finishes no more.
+        if let (Standing::Running(_), Some(output)) = (&standing, ship.checked.as_ref().and_then(|c| c.failed.as_ref())) {
+            let unmet: Vec<String> = rules.required.iter().filter(|n| !checks.iter().any(|c| c.name == **n && c.state == merge::State::Passed)).cloned().collect();
+            return self.failed_here(ship, &held, &pr, &unmet, output, now);
+        }
+        match standing {
             Standing::Passing => self.mergeable(ship, &held, &pr, &view, now),
-            Standing::Running(n) => self.wait(ship, &held, &n, now),
+            Standing::Running(n) => self.wait(ship, &held, &n, None, now),
             Standing::Failed(f) => {
                 let which: Vec<String> = f.iter().map(|f| f.name.clone()).collect();
                 let fix = Fix::Session(failure(&pr, ship, &which, &links(&f)));
@@ -517,39 +549,34 @@ impl Shipper {
     /// approved commit, once, when they set one.
     fn missing(&self, ship: &Ship, held: &HeldSession, pr: &PrRef, missing: &[String], now: Timestamp) -> std::io::Result<Next> {
         let which = names(missing);
+        let from = ship.missing.clone().unwrap_or_else(|| now.to_string());
         let Some((clone, command)) = self.command(held) else {
-            // Its checks may not have been reported yet: a while first.
-            if since(ship.approved.as_ref(), now) < self.pace.settle {
-                return self.wait(ship, held, missing, now);
+            // Its checks may not have been reported yet: a while first, from
+            // when no other ran.
+            if since(Some(&from), now) < self.pace.settle {
+                return self.wait(ship, held, missing, Some(from), now);
             }
             let why = format!("{which} hasn't run. Set the command that runs it, at a terminal in its clone, then press Ship:");
             return self.refuse(&ship.id, held, &why, Fix::Command("gruntas trust --ship-check '<command>'".into()), now).map(|()| Next::Over);
         };
-        let checked = match &ship.checked {
-            Some(c) => c.clone(),
-            None => match self.check(ship, pr, clone, command) {
-                None => return self.wait(ship, held, missing, now),
-                Some(r) => {
-                    let c = Checked { at: now.to_string(), failed: r.err() };
-                    with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| x.checked = Some(c.clone())))?;
-                    self.running().remove(&ship.id);
-                    // What it posted is read at once.
-                    if c.failed.is_none() {
-                        return self.again(ship, SignedDuration::ZERO, now);
-                    }
-                    c
-                }
-            },
+        let Some(checked) = &ship.checked else {
+            self.check(ship, pr, clone, command);
+            return self.wait(ship, held, missing, Some(from), now);
         };
-        match &checked.failed {
-            Some(output) => {
-                let fix = Fix::Session(failure(pr, ship, missing, output));
-                self.refuse(&ship.id, held, &format!("{which} didn't pass when it ran here"), fix, now).map(|()| Next::Over)
-            }
-            // It passed, and GitHub does not show its status yet.
-            None if since(Some(&checked.at), now) < self.pace.settle => self.again(ship, self.pace.look, now),
-            None => self.refuse(&ship.id, held, &format!("the check command passed here, and {which} still isn't on GitHub. It has to post that status itself"), Fix::Again, now).map(|()| Next::Over),
+        match (&checked.failed, &checked.not_run) {
+            (Some(output), _) => self.failed_here(ship, held, pr, missing, output, now),
+            (None, Some(why)) => self.refuse(&ship.id, held, &format!("{which} didn't run here: {}", cut(&crate::redact::redacted(why), 300)), Fix::Again, now).map(|()| Next::Over),
+            // It passed, and GitHub does not show its status yet, or not yet
+            // that of a check that waited for the others.
+            (None, None) if since(Some(&checked.at), now).min(since(Some(&from), now)) < self.pace.settle => self.wait(ship, held, missing, Some(from), now),
+            (None, None) => self.refuse(&ship.id, held, &format!("the check command passed here, and {which} still isn't on GitHub. It has to post that status itself"), Fix::Again, now).map(|()| Next::Over),
         }
+    }
+
+    /// The check command ran here and did not pass, for the checks `which`.
+    fn failed_here(&self, ship: &Ship, held: &HeldSession, pr: &PrRef, which: &[String], output: &str, now: Timestamp) -> std::io::Result<Next> {
+        let fix = Fix::Session(failure(pr, ship, which, output));
+        self.refuse(&ship.id, held, &format!("{} didn't pass when it ran here", names(which)), fix, now).map(|()| Next::Over)
     }
 
     /// The person's check command for `held`'s project here, with its clone.
@@ -558,26 +585,35 @@ impl Shipper {
         self.checks.command(&clone).map(|c| (clone, c))
     }
 
-    fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, mpsc::Receiver<Result<(), String>>>> {
+    fn running(&self) -> std::sync::MutexGuard<'_, HashMap<String, mpsc::Receiver<Result<(), Unpassed>>>> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether `ship`'s check runs here: looked at on every tick, so its end
-    /// is seen at once.
-    fn checked_now(&self, ship: &str) -> bool {
-        self.running().contains_key(ship)
+    /// `ship` with how its check ended, kept, once it has: what it posted is
+    /// then read at once.
+    fn check_over(&self, mut ship: Ship, now: Timestamp) -> std::io::Result<Ship> {
+        let ended = match self.running().get(&ship.id).map(|r| r.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return Ok(ship),
+            Some(Ok(done)) => done,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Err(Unpassed::NotRun("the check ended without a word".into())),
+        };
+        let (failed, not_run) = match ended {
+            Ok(()) => (None, None),
+            Err(Unpassed::Failed(output)) => (Some(output), None),
+            Err(Unpassed::NotRun(why)) => (None, Some(why)),
+        };
+        (ship.checked, ship.next) = (Some(Checked { at: now.to_string(), failed, not_run }), None);
+        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.checked, x.next) = (ship.checked.clone(), None)))?;
+        self.running().remove(&ship.id);
+        Ok(ship)
     }
 
-    /// `ship`'s check, started when it is not running: how it ended, once it
-    /// has. A daemon that starts again finds none running, and starts it.
-    fn check(&self, ship: &Ship, pr: &PrRef, clone: PathBuf, command: String) -> Option<Result<(), String>> {
+    /// `ship`'s check, started when it is not running. A daemon that starts
+    /// again finds none running, and starts it.
+    fn check(&self, ship: &Ship, pr: &PrRef, clone: PathBuf, command: String) {
         let mut running = self.running();
-        if let Some(r) = running.get(&ship.id) {
-            return match r.try_recv() {
-                Ok(done) => Some(done),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err("the check ended without a word".into())),
-            };
+        if running.contains_key(&ship.id) {
+            return;
         }
         let job = Job { ship: ship.id.clone(), clone, repo: pr.repo(), oid: ship.head.clone(), base: ship.base.clone(), command };
         let (done, ended) = mpsc::channel();
@@ -585,13 +621,9 @@ impl Shipper {
         let begun = std::thread::Builder::new().name("ship-check".into()).spawn(move || {
             let _ = done.send(run(&job));
         });
-        match begun {
-            Ok(_) => {
-                running.insert(ship.id.clone(), ended);
-                None
-            }
-            // No thread to be had now: the next look tries again.
-            Err(_) => None,
+        // No thread to be had now: the next look tries again.
+        if begun.is_ok() {
+            running.insert(ship.id.clone(), ended);
         }
     }
 
@@ -602,8 +634,9 @@ impl Shipper {
             "CLEAN" | "UNSTABLE" | "HAS_HOOKS" => {
                 // Written before GitHub is asked: from here on a daemon that
                 // starts again looks at the PR first.
-                with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.stage, x.held_up) = (Stage::Merging, None)))?;
-                self.merging(ship, now)
+                let ship = Ship { stage: Stage::Merging, held_up: None, ..ship.clone() };
+                with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| *x = ship.clone()))?;
+                self.merging(&ship, now)
             }
             "DIRTY" => self.refuse(&ship.id, held, &format!("it conflicts with {onto}"), Fix::Session(format!("Pull request #{} conflicts with {onto}, so gruntas can't merge it. Merge {onto} into your branch, resolve the conflicts and commit.", pr.number)), now).map(|()| Next::Over),
             "BEHIND" => self.refuse(&ship.id, held, &format!("{onto} moved on, and it only takes a branch that is up to date"), Fix::Session(format!("Pull request #{} is behind {onto}, which takes only an up-to-date branch. Merge {onto} into your branch and commit.", pr.number)), now).map(|()| Next::Over),
@@ -618,12 +651,20 @@ impl Shipper {
     }
 
     /// GitHub asked to merge the approved commit, once it is known not to
-    /// have: after a restart in the middle, the merge may have happened.
+    /// have: after a restart in the middle, the merge may have happened. It is
+    /// "not shipped" only once GitHub shows the PR unmerged (`unknown`).
     fn merging(&self, ship: &Ship, now: Timestamp) -> std::io::Result<Next> {
         let (held, pr, _, rules) = match self.look(ship, now)? {
             Ok(read) => read,
             Err(next) => return Ok(next),
         };
+        if ship.took {
+            return self.unknown(ship, &held, &pr, TOOK, now);
+        }
+        // Too long after the approval to merge it unasked.
+        if ship.told_unknown {
+            return self.refuse(&ship.id, &held, "GitHub answers again, and hasn't merged it", Fix::Again, now).map(|()| Next::Over);
+        }
         let Some(method) = rules.method else {
             return self.refuse(&ship.id, &held, &format!("GitHub allows no way to merge into {}", cut(&ship.base, 60)), Fix::Again, now).map(|()| Next::Over);
         };
@@ -636,13 +677,38 @@ impl Shipper {
             }
             (Ok(v), Err(_)) if v.head_ref_oid != ship.head => self.again(ship, SignedDuration::ZERO, now),
             (Ok(_), Err(Unread::Later(why))) => self.refuse(&ship.id, &held, &format!("GitHub didn't merge it: {}", cut(&why, 160)), Fix::Again, now).map(|()| Next::Over),
-            (_, Err(e)) => {
+            (Ok(_), Err(e)) => {
                 let (why, fix) = unread(&e, &pr.host);
                 self.hold_up(ship, &held, &why, fix, now)
             }
+            (Err(e), Err(_)) => self.unknown(ship, &held, &pr, &away(&e, &pr.host), now),
             // It took the merge, and does not show it yet.
-            _ => self.hold_up(ship, &held, "GitHub took the merge and doesn't show it. Look at the PR", Fix::Again, now),
+            (_, Ok(())) => {
+                let ship = Ship { took: true, ..ship.clone() };
+                with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| x.took = true))?;
+                self.unknown(&ship, &held, &pr, TOOK, now)
+            }
         }
+    }
+
+    /// `ship`'s merge was asked for, and `why` it isn't known whether it was
+    /// done: said once, past `Pace::settle`, and looked at until it is known,
+    /// for `Pace::most`.
+    fn unknown(&self, ship: &Ship, held: &HeldSession, pr: &PrRef, why: &str, now: Timestamp) -> std::io::Result<Next> {
+        let from = ship.held_up.clone().unwrap_or_else(|| now.to_string());
+        let waited = since(Some(&from), now);
+        let head = head(Stands::Shipping, held);
+        if waited >= self.pace.most {
+            let text = format!("{head}\nIt still isn't known whether PR #{} was merged, and gruntas no longer looks. {why}. Look at the PR:\n{}", pr.number, ship.url);
+            return self.say(&ship.id, &text, Some(&held.session), &[(Press::Ship, "Ship".into())], None, now).map(|()| Next::Over);
+        }
+        let tell = waited >= self.pace.settle;
+        if tell && !ship.told_unknown {
+            let text = format!("{head}\nIt isn't known yet whether PR #{} was merged. {why}. You'll hear here once it is known\n{}", pr.number, ship.url);
+            self.say(&format!("unknown:{}", ship.id), &text, Some(&held.session), &[], None, now)?;
+        }
+        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.held_up, x.told_unknown) = (Some(from.clone()), x.told_unknown || tell)))?;
+        self.again(ship, self.pace.look, now)
     }
 
     // ---- what is said ----
@@ -654,18 +720,19 @@ impl Shipper {
     }
 
     /// `ship` held up by `why`, which may pass by itself: looked at again
-    /// for `Pace::settle`, then said.
+    /// for `Pace::settle`, and while its check runs here, then said.
     fn hold_up(&self, ship: &Ship, held: &HeldSession, why: &str, fix: Fix, now: Timestamp) -> std::io::Result<Next> {
         let from = ship.held_up.clone().unwrap_or_else(|| now.to_string());
-        if since(Some(&from), now) >= self.pace.settle {
+        if since(Some(&from), now) >= self.pace.settle && !self.running().contains_key(&ship.id) {
             return self.refuse(&ship.id, held, why, fix, now).map(|()| Next::Over);
         }
         with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| x.held_up = Some(from.clone())))?;
         self.again(ship, self.pace.look, now)
     }
 
-    /// `ship` waits for the checks `on`: said once, past `Pace::quiet`.
-    fn wait(&self, ship: &Ship, held: &HeldSession, on: &[String], now: Timestamp) -> std::io::Result<Next> {
+    /// `ship` waits for the checks `on`, `missing` since then when they are:
+    /// said once, past `Pace::quiet`.
+    fn wait(&self, ship: &Ship, held: &HeldSession, on: &[String], missing: Option<String>, now: Timestamp) -> std::io::Result<Next> {
         let waited = since(ship.approved.as_ref(), now);
         if waited >= self.pace.most {
             return self.refuse(&ship.id, held, &format!("{} still hasn't finished", names(on)), Fix::Again, now).map(|()| Next::Over);
@@ -674,7 +741,7 @@ impl Shipper {
             let text = format!("{}\nWaiting for {}. You'll hear here once it is merged, or why not", head(Stands::Shipping, held), names(on));
             self.say(&format!("waiting:{}", ship.id), &text, Some(&held.session), &[], None, now)?;
         }
-        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.told_waiting, x.held_up) = (x.told_waiting || waited >= self.pace.quiet, None)))?;
+        with(&self.dir, now, |s| s.ships.iter_mut().filter(|x| x.id == ship.id).for_each(|x| (x.told_waiting, x.held_up, x.missing) = (x.told_waiting || waited >= self.pace.quiet, None, missing.clone())))?;
         self.again(ship, self.pace.look, now)
     }
 

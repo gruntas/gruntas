@@ -22,14 +22,16 @@
 //!
 //! **The checks** (`pr::merge::judge`): passing, it merges; running, it
 //! waits, and says so once past a minute; failed, it says which, with one
-//! button that sends the failure to the session; missing, the check command
-//! the person set for the repository on this machine runs on the approved
-//! commit (`check`, `crate::ship_checks`), once.
+//! button that sends the failure to the session; missing, once no other runs,
+//! the check command the person set for the repository on this machine runs on
+//! the approved commit (`check`, `crate::ship_checks`), once. A command that
+//! never ran says why to the person, and nothing to the session.
 //!
 //! **Kept** in `FILE`, past a reboot (`lasting`): what was asked, each ship
 //! and how far it got (`Stage`). A daemon that starts again goes on from
 //! there. `Merging` is written before GitHub is asked to merge, so after it
-//! the PR is looked at first: a merge is never done twice. What is said has
+//! the PR is looked at first: a merge is never done twice, and none is said
+//! not to have happened before GitHub shows that. What is said has
 //! an id made of what it is about, so what is said again after a crash is
 //! shown once.
 //!
@@ -113,6 +115,9 @@ struct Checked {
     /// Why it did not pass, with its output's end; none when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
+    /// Why it never ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    not_run: Option<String>,
 }
 
 /// One ship: what the person was asked to approve, and how far it got.
@@ -144,8 +149,17 @@ struct Ship {
     /// answering, or not having worked out whether the PR merges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_up: Option<String>,
+    /// Since when a required check is missing and no other runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    missing: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checked: Option<Checked>,
+    /// GitHub said it took the merge: it is not asked for again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    took: bool,
+    /// The chat was told it isn't known yet whether it was merged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    told_unknown: bool,
 }
 
 /// What the chat asked, until it is answered.

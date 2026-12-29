@@ -21,7 +21,7 @@ use gruntas_harness::ship_checks::ShipChecks;
 use gruntas_harness::sync::chat::{self, Desk, Handled, Host, Link, Machine};
 use gruntas_harness::sync::outcomes::{Reporter, Tell};
 use gruntas_harness::sync::rings::{self, Unsent};
-use gruntas_harness::sync::ship::check::Job;
+use gruntas_harness::sync::ship::check::{Job, Unpassed};
 use gruntas_harness::sync::ship::flow::Shipper;
 use gruntas_harness::sync::{lists, ship};
 use jiff::{SignedDuration, Timestamp};
@@ -618,7 +618,7 @@ fn oc12_the_check_waits_for_a_build_slot() {
     let held = pool.try_take().unwrap().expect("the one slot");
     let job = Job { ship: "s1".into(), clone: w.base.join("clone"), repo: "github.com/gruntas/gruntas".into(), oid: w.head(), base: "main".into(), command: format!("touch '{}'", ran.display()) };
     let other = Job { repo: "github.com/someone/else".into(), ..job.clone() };
-    assert!(other.run(&w.base.join("home"), &Builds::default()).unwrap_err().contains("another repository"));
+    assert!(matches!(other.run(&w.base.join("home"), &Builds::default()), Err(Unpassed::NotRun(why)) if why.contains("another repository")));
     let (home, builds) = (w.base.join("home"), Builds { pool: Some(pool), ..Builds::default() });
     let run = std::thread::spawn(move || job.run(&home, &builds));
     std::thread::sleep(std::time::Duration::from_secs(3));
@@ -668,6 +668,115 @@ fn oc12_a_check_that_does_not_pass_here_merges_nothing() {
     assert!(w.merges().is_empty());
 }
 
+/// OC12: a required check that waits for the others is reported only once
+/// they are over: until then it is waited for, however long, and the person's
+/// command does not run beside them; it is missing a while after.
+#[test]
+fn oc12_a_check_that_waits_for_the_others_is_waited_for() {
+    let w = World::new("gate");
+    let runs = |of: &str| w.write(&format!("runs/{}", w.head()), of);
+    w.write("protection", r#"{"contexts":["gate"],"checks":[]}"#);
+    runs(r#"[{"name":"test","status":"in_progress"}]"#);
+    let card = w.ask();
+    w.answer(&card, "a");
+    assert!(w.messages().is_empty());
+    w.later(201);
+    let waits = w.one();
+    assert!(text(&waits).contains("Waiting for test"), "{waits:?}");
+    w.later(3600);
+    assert!(w.messages().is_empty(), "it still runs");
+    runs(r#"[{"name":"test","status":"completed","conclusion":"success"}]"#);
+    for _ in 0..2 {
+        w.later(80);
+        assert!(w.messages().is_empty(), "gate may be reported yet");
+    }
+    runs(r#"[{"name":"test","status":"completed","conclusion":"success"},{"name":"gate","status":"completed","conclusion":"success"}]"#);
+    w.later(20);
+    assert!(text(&w.one()).starts_with("Merged · "));
+
+    let w = World::new("gate-command");
+    let runs = |of: &str| w.write(&format!("runs/{}", w.head()), of);
+    runs(r#"[{"name":"test","status":"in_progress"}]"#);
+    w.set_check(&format!("touch '{}'; exit 3", w.at("ran").display()));
+    let card = w.ask();
+    w.answer(&card, "a");
+    for _ in 0..20 {
+        w.pass();
+        w.later(1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!w.at("ran").exists(), "not beside the CI still going");
+    runs("[]");
+    w.later(20);
+    assert!(text(&w.until_said()[0]).contains("didn't pass when it ran here"));
+    assert!(w.at("ran").exists());
+}
+
+/// OC12: a command that never ran says why to the person, with [Ship], and
+/// asks nothing of the session: no fault of the code is known.
+#[test]
+fn oc12_a_check_that_never_ran_is_not_a_failure() {
+    let w = World::new("not-run");
+    let clone = w.base.join("clone");
+    w.set_check(&format!("touch '{}'", w.at("ran").display()));
+    git(&clone, &["config", "--remove-section", &format!("url.{}", w.base.join("origin.git").display())]);
+    git(&clone, &["config", "url./nowhere/person:secret@origin.git.insteadOf", MAIN]);
+    let card = w.ask();
+    w.answer(&card, "a");
+    let said = w.until_said().remove(0);
+    assert!(text(&said).contains("Not shipped: signoff didn't run here: the approved commit could not be fetched: ") && text(&said).contains("does not appear to be a git repository"), "{said:?}");
+    assert!(!text(&said).contains("person:secret"), "{said:?}");
+    assert_eq!(labels(&said), ["Ship"]);
+    assert!(!w.at("ran").exists());
+
+    git(&clone, &["config", "--remove-section", "url./nowhere/person:secret@origin.git"]);
+    git(&clone, &["config", &format!("url.{}.insteadOf", w.base.join("origin.git").display()), MAIN]);
+    w.set_check("no-such-program-here signoff");
+    w.later(120);
+    let card = w.ask();
+    w.answer(&card, "a");
+    let said = w.until_said().remove(0);
+    assert!(text(&said).contains("signoff didn't run here: ") && text(&said).contains("no-such-program-here"), "{said:?}");
+    assert_eq!(labels(&said), ["Ship"]);
+    assert!(w.merges().is_empty() && w.chat.asked.lock().unwrap().is_empty());
+}
+
+/// OC12: while the command runs here GitHub is asked at its own pace, and its
+/// being away ends nothing; a command that left its status running and did not
+/// pass is said at once.
+#[test]
+fn oc12_github_is_asked_at_its_own_pace_while_the_check_runs() {
+    let w = World::new("pace");
+    let post = |state: &str| format!(r#"printf '[{{"context":"signoff","state":"{state}"}}]' > "{}/statuses/$(git rev-parse HEAD)""#, w.at("").display());
+    let until_go = format!("while [ ! -f '{}' ]; do sleep 0.05; done", w.at("go").display());
+    w.set_check(&format!("{until_go}; {}", post("success")));
+    let card = w.ask();
+    w.answer(&card, "a");
+    w.pass();
+    let calls = || w.read("gh.log").lines().count();
+    let before = calls();
+    for _ in 0..10 {
+        w.later(1);
+        assert!(w.pass().is_empty());
+    }
+    assert_eq!(calls(), before, "10 ticks within one look");
+    w.write("down", "");
+    for _ in 0..3 {
+        w.later(100);
+        assert!(w.messages().iter().all(|m| text(m).contains("Waiting for signoff")));
+    }
+    std::fs::remove_file(w.at("down")).unwrap();
+    w.write("go", "");
+    assert!(text(w.until_said().last().unwrap()).starts_with("Merged · "));
+
+    let w = World::new("left-running");
+    w.set_check(&format!(r#"printf '[{{"context":"signoff","state":"pending"}}]' > "{}/statuses/$(git rev-parse HEAD)"; exit 3"#, w.at("").display()));
+    let card = w.ask();
+    w.answer(&card, "a");
+    let said = w.until_said().remove(0);
+    assert!(text(&said).ends_with("Not shipped: signoff didn't pass when it ran here"), "{said:?}");
+}
+
 /// OC12: with two PRs it asks which; a press, or a reply with a number, asks
 /// to approve that one. One GitHub has closed is no longer in question.
 #[test]
@@ -689,6 +798,10 @@ fn oc12_with_two_prs_it_asks_which() {
     w.press(&which, "#8 Calmer hero · gruntas");
     assert!(text(&w.one()).contains("Ship PR #8"));
     w.reply(&which, "7");
+    assert!(text(&w.one()).contains("Ship PR #7"));
+    // Or with its name, as one says it.
+    w.later(120);
+    w.reply(&which, "the login test one");
     assert!(text(&w.one()).contains("Ship PR #7"));
     // Named on the other one's own message, it is the one named.
     w.later(120);
@@ -741,6 +854,92 @@ fn oc12_a_ship_cut_short_goes_on_and_is_never_done_twice() {
     w.later(60);
     assert!(w.pass().is_empty());
     assert_eq!(w.merges().len(), 1, "never twice");
+}
+
+/// OC12: once a merge was asked for, "Not shipped" is said only when GitHub
+/// shows the PR unmerged. Until then it isn't known, which is said once, and
+/// it is looked at until it is; it is never merged late unasked.
+#[test]
+fn oc12_a_merge_asked_for_is_never_said_not_shipped_before_it_is_known() {
+    let done = r#"echo MERGED > "$d/state""#;
+    let unknown = |m: &ChatSend| text(m).contains("It isn't known yet whether PR #7 was merged") && labels(m).is_empty();
+    // It merged, its answer is lost, and GitHub is away past `settle`.
+    let mut w = World::new("unknown");
+    w.signoff("success");
+    let card = w.ask();
+    std::fs::write(w.at("gh"), GH.replace(done, &format!(r#"{done}; touch "$d/down""#))).unwrap();
+    w.write("lost", "");
+    w.answer(&card, "a");
+    assert!(w.messages().is_empty());
+    w.restarted();
+    w.later(200);
+    let m = w.one();
+    assert!(unknown(&m) && text(&m).starts_with("Shipping · ") && text(&m).contains(PR), "{m:?}");
+    w.restarted();
+    for _ in 0..3 {
+        w.later(600);
+        assert!(w.messages().is_empty(), "said once");
+    }
+    std::fs::remove_file(w.at("down")).unwrap();
+    // The PR alone says it, whatever else GitHub can't.
+    w.write("rules", "unreadable");
+    w.later(20);
+    assert!(text(&w.one()).starts_with("Merged · "));
+    w.later(60);
+    assert!(w.pass().is_empty());
+    assert_eq!(w.merges().len(), 1);
+
+    // GitHub took it, and doesn't show it: not asked again. What held it up
+    // before that is over, and shortens no wait.
+    let w = World::new("took");
+    w.signoff("success");
+    let card = w.ask();
+    std::fs::write(w.at("gh"), GH.replace(done, ":")).unwrap();
+    w.write("mergeable", "UNKNOWN");
+    w.answer(&card, "a");
+    assert!(w.messages().is_empty());
+    w.later(170);
+    w.write("mergeable", "CLEAN");
+    assert!(w.messages().is_empty());
+    w.later(20);
+    assert!(w.messages().is_empty(), "20 seconds after the merge");
+    w.later(180);
+    let m = w.one();
+    assert!(unknown(&m) && text(&m).contains("GitHub took the merge"), "{m:?}");
+    assert_eq!(w.merges().len(), 1, "asked for once");
+    w.later(12 * 3600);
+    let m = w.one();
+    assert!(text(&m).contains("It still isn't known whether PR #7 was merged") && labels(&m) == ["Ship"], "{m:?}");
+    w.later(60);
+    assert!(w.pass().is_empty());
+
+    // It did not merge: said once GitHub shows that, and not merged so late.
+    let w = World::new("unmerged");
+    w.signoff("success");
+    let card = w.ask();
+    std::fs::write(w.at("gh"), GH.replace(r#"    printf '%s %s %s\n' "$7""#, r#"    touch "$d/down"; exit 1; printf '%s %s %s\n' "$7""#)).unwrap();
+    w.answer(&card, "a");
+    assert!(w.messages().is_empty());
+    w.later(200);
+    assert!(unknown(&w.one()));
+    std::fs::write(w.at("gh"), GH).unwrap();
+    std::fs::remove_file(w.at("down")).unwrap();
+    w.later(20);
+    let m = w.one();
+    assert!(text(&m).contains("Not shipped: GitHub answers again, and hasn't merged it") && labels(&m) == ["Ship"], "{m:?}");
+    assert!(w.merges().is_empty());
+
+    // Its session goes before it is known.
+    let w = World::new("gone");
+    w.signoff("success");
+    let card = w.ask();
+    std::fs::write(w.at("gh"), GH.replace(done, &format!(r#"{done}; touch "$d/down""#))).unwrap();
+    w.answer(&card, "a");
+    assert!(w.messages().is_empty());
+    w.held.remove(SESSION);
+    w.later(20);
+    let m = w.one();
+    assert!(!text(&m).contains("Not shipped") && text(&m).contains(PR), "{m:?}");
 }
 
 /// OC12: a reboot empties the lists: the question still open is opened again

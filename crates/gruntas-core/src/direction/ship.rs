@@ -135,6 +135,15 @@ pub fn asks(text: &str) -> Option<Which> {
     which(on_target(object))
 }
 
+/// `text`, the answer to "Which one?", as the PR it names: "42", "the login
+/// test one", "login test".
+pub fn picks(text: &str) -> Option<Which> {
+    if let Some(n) = number(text.trim()) {
+        return Some(Which { number: Some(n), words: Vec::new() });
+    }
+    [text, &format!("ship {text}"), &format!("ship {text} pr")].into_iter().find_map(|t| asks(t).filter(Which::names))
+}
+
 /// `t` less where it goes ("to main", "into production"), or its "in".
 fn on_target<'a, 'w>(t: &'a [&'w str]) -> &'a [&'w str] {
     let place = |w: &str| ["main", "master", "trunk", "production", "prod", "live"].contains(&w);
@@ -236,6 +245,20 @@ mod tests {
         let login = asks("ship the login test PR").unwrap();
         assert!(login.is(Some(42), "Fix the login test", "gruntas") && !login.is(Some(42), "Checkout totals", "gruntas"));
         assert!(!asks("ship #41").unwrap().is(Some(42), "Fix the login test", "gruntas"));
+    }
+
+    /// OC12: "Which one?" takes a number or a name, however it is said.
+    #[test]
+    fn oc12_which_one_takes_a_number_or_a_name() {
+        for t in ["42", "#42", " 42 ", "ship #42", "PR 42"] {
+            assert_eq!(picks(t), Some(Which { number: Some(42), words: vec![] }), "{t}");
+        }
+        for t in ["the login test one", "The login test one.", "login test", "the login test", "the login test PR", "ship the login test one"] {
+            assert_eq!(picks(t).map(|w| w.words.join(" ")).as_deref(), Some("login test"), "{t}");
+        }
+        for t in ["", "it"] {
+            assert_eq!(picks(t), None, "{t}");
+        }
     }
 
     /// OC12: work that only uses the word stays work, as does a request with

@@ -160,16 +160,18 @@ pub struct Reported {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
     Passing,
-    /// These have not finished; none failed.
+    /// These have not finished; none that must pass failed.
     Running(Vec<String>),
     Failed(Vec<Reported>),
-    /// These are required, and nothing reported them; every other passed.
+    /// These are required, nothing reported them, and nothing runs that may
+    /// yet; every other required one passed.
     Missing(Vec<String>),
 }
 
 /// `reported`, on one commit, held to the `required` checks; to every one
 /// reported when none is required. A name reported more than once stands as
-/// its worst.
+/// its worst. One nothing reported is missing only once no check of the commit
+/// runs: GitHub reports a job that waits for others as they finish.
 pub fn judge(required: &[String], reported: &[Reported]) -> Standing {
     let held: Vec<&Reported> = reported.iter().filter(|r| required.is_empty() || required.contains(&r.name)).collect();
     let names = |of: State| -> Vec<String> {
@@ -186,7 +188,13 @@ pub fn judge(required: &[String], reported: &[Reported]) -> Standing {
         return Standing::Running(running);
     }
     let missing: Vec<String> = required.iter().filter(|n| !held.iter().any(|r| r.name == **n)).cloned().collect();
-    if missing.is_empty() { Standing::Passing } else { Standing::Missing(missing) }
+    let mut others: Vec<String> = reported.iter().filter(|r| r.state == State::Running).map(|r| r.name.clone()).collect();
+    others.dedup();
+    match (missing.is_empty(), others.is_empty()) {
+        (true, _) => Standing::Passing,
+        (false, true) => Standing::Missing(missing),
+        (false, false) => Standing::Running(others),
+    }
 }
 
 /// GitHub, asked with the `gh` on this machine.
@@ -447,6 +455,10 @@ mod tests {
         assert_eq!(on(&[reported("ci", State::Running), reported("signoff", State::Failed)]), Standing::Failed(vec![reported("signoff", State::Failed)]));
         assert_eq!(on(&[reported("ci", State::Passed), reported("ci", State::Failed), reported("signoff", State::Passed)]), Standing::Failed(vec![reported("ci", State::Failed)]), "the worst of one name");
         assert_eq!(on(&[reported("ci", State::Passed), reported("signoff", State::Passed), reported("lint", State::Failed)]), Standing::Passing);
+        assert_eq!(on(&[reported("ci", State::Passed), reported("signoff", State::Passed), reported("lint", State::Running)]), Standing::Passing);
+        // What is missing may be reported once the others are over.
+        assert_eq!(on(&[reported("ci", State::Passed), reported("lint", State::Running)]), Standing::Running(vec!["lint".into()]));
+        assert_eq!(on(&[reported("ci", State::Passed), reported("lint", State::Failed)]), Standing::Missing(vec!["signoff".into()]));
         assert_eq!(judge(&[], &[]), Standing::Passing);
         assert_eq!(judge(&[], &[reported("lint", State::Failed)]), Standing::Failed(vec![reported("lint", State::Failed)]));
     }
