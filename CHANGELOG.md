@@ -23,6 +23,24 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.38] - 2026-12-29
+
+### Changed
+
+- **A machine's heartbeat now vouches for its list of sessions.** Each
+  machine wrote that whole list again every ten seconds only to show it
+  was still current. Its signed heartbeat now says which version is
+  current, so a later release can write the list only when it changes.
+  Update every machine to this release before that one.
+
+### Fixed
+
+- **Your machines stop asking the registry what they already know.** Who
+  a key belongs to is asked once instead of every few seconds, whether the
+  assistant's record changed at most every ten seconds for the whole
+  daemon, and a person with no teammates is asked about their teammates'
+  machines once a minute.
+
 ## [2026.12.37] - 2026-12-29
 
 ### Fixed
