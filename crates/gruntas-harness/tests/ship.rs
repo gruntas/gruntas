@@ -5,6 +5,10 @@
 
 #![cfg(unix)]
 
+/// The steps after the merge (OC13).
+#[path = "ship/steps.rs"]
+mod steps;
+
 use gruntas_client::add_machine::AtTerminal;
 use gruntas_client::chat::{AssistantFlag, Button, ChatInput, ChatItem, ChatSend, ChatUpdate};
 use gruntas_client::direction::fake::{self, FakeHeld, OTHER, SESSION};
@@ -34,12 +38,15 @@ const MAIN: &str = "https://github.com/gruntas/gruntas.git";
 /// The fake `gh`. Beside it: `bare`, the repository GitHub has; `state`,
 /// `base`, `mergeable` and `view` (more fields of the PR); `protection` and
 /// `rules`, the base's; `statuses/<commit>` and `runs/<commit>`; `down`, when
-/// GitHub can't be reached; `lost`, when it merges and its answer is lost.
+/// GitHub can't be reached; `lost`, when it merges and its answer is lost;
+/// `default`, the default branch; `run`, how a workflow's run stands.
 /// Every call is kept in `gh.log`, and each merge in `merges`.
 const GH: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 printf '%s\n' "$*" >> "$d/gh.log"
-g() { git --git-dir="$(cat "$d/bare")" "$@"; }
+g() { git --git-dir="$(cat "$d/bare")" -c user.name=t -c user.email=t@example.com "$@"; }
+message() { g log -1 --format=%B "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk '{ printf "%s\\n", $0 }'; }
+commit() { printf '{"sha":"%s","parents":[%s],"commit":{"message":"%s"}}' "$1" "$(g log -1 --format=%P "$1" | tr ' ' '\n' | sed 's/\(..*\)/{"sha":"\1"}/' | paste -sd, -)" "$(message "$1")"; }
 or() { if [ -f "$d/$1" ]; then cat "$d/$1"; else printf '%s' "$2"; fi; }
 if [ -f "$d/down" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
 branch=$(cat "$d/branch")
@@ -52,12 +59,17 @@ case "$1 $2" in
   "pr view")
     commits=$(g log --reverse --format='{"oid":"%H","messageHeadline":"%s"}' "main..$head" | paste -sd, -)
     printf '{"title":"Fix the login test","state":"%s","isDraft":false,"baseRefName":"%s","headRefName":"%s","headRefOid":"%s","isCrossRepository":false,"additions":120,"deletions":8,"changedFiles":3,"mergeStateStatus":"%s","reviewDecision":"","commits":[%s]}' "$(or state OPEN)" "$base" "$branch" "$head" "$(or mergeable CLEAN)" "$commits" | sed "$(or view '')" ;;
-  "repo view") or repo '{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false,"viewerDefaultMergeMethod":"MERGE"}' ;;
+  "repo view") if [ "$5" = defaultBranchRef ]; then printf '{"defaultBranchRef":{"name":"%s"}}' "$(or default main)"; exit; fi; or repo '{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false,"viewerDefaultMergeMethod":"MERGE"}' ;;
   "api --hostname")
     sha=$(printf '%s' "$5" | sed -n 's|.*/commits/\([0-9a-f]*\)/.*|\1|p')
     case "$5" in
       */rules/branches/*) or rules '[]' ;;
-      */branches/*) printf '{"name":"%s","protection":{"enabled":true,"required_status_checks":%s}}' "$base" "$(or protection '{"contexts":["signoff"],"checks":[]}')" ;;
+      */branches/*) printf '{"name":"%s","commit":%s,"protection":{"enabled":true,"required_status_checks":%s}}' "$base" "$(commit "$(g rev-parse refs/heads/main)")" "$(or protection '{"contexts":["signoff"],"checks":[]}')" ;;
+      */compare/*)
+        two=${5##*/compare/}; from=${two%%...*}; to=${two##*...}; to=${to%%\?*}
+        if ! g merge-base --is-ancestor "$from" "$to"; then echo '{"status":"diverged","commits":[]}'; exit; fi
+        printf '{"status":"%s","commits":[%s]}' "$([ "$from" = "$to" ] && echo identical || echo ahead)" "$(for c in $(g rev-list --reverse "$from..$to"); do commit "$c"; echo; done | paste -sd, -)" ;;
+      */actions/runs/*) or run '{"status":"in_progress","conclusion":null}' ;;
       */status\?*) printf '{"statuses":%s}' "$(or "statuses/$sha" '[]')" ;;
       */check-runs\?*) printf '{"check_runs":%s}' "$(or "runs/$sha" '[]')" ;;
       *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -66,6 +78,7 @@ case "$1 $2" in
     if [ "$6" != --match-head-commit ] || [ "$7" != "$head" ]; then echo "Head branch was modified" >&2; exit 1; fi
     if [ -f "$d/refused" ]; then cat "$d/refused" >&2; exit 1; fi
     printf '%s %s %s\n' "$7" "$8" "$base" >> "$d/merges"
+    g update-ref refs/heads/main "$(g commit-tree "$head^{tree}" -p refs/heads/main -p "$head" -m "Merge pull request #7 from gruntas/x" -m "Fix the login test")"
     echo MERGED > "$d/state"
     if [ -f "$d/lost" ]; then echo "connection reset" >&2; exit 1; fi ;;
   *) exit 2 ;;
@@ -361,7 +374,9 @@ fn shipper(base: &Path, dir: &Path, held: Arc<FakeHeld>) -> Shipper {
         let home = home.clone();
         Arc::new(move |job: &Job| job.run(&home, &Default::default()))
     };
-    Shipper::new(dir.to_path_buf(), held, Gh::with_gh(base.join("gh/gh")), ShipChecks::new(&home), Box::new(move |_| Some(clone.clone())), run)
+    let mut shipper = Shipper::new(dir.to_path_buf(), held, Gh::with_gh(base.join("gh/gh")), ShipChecks::new(&home), Box::new(move |_| Some(clone.clone())), run);
+    shipper.trusted = Box::new(|_| true);
+    shipper
 }
 
 fn text(m: &ChatSend) -> &str {
@@ -616,7 +631,7 @@ fn oc12_the_check_waits_for_a_build_slot() {
     let ran = w.at("ran");
     let pool = Pool::new(w.base.join("run"), "build-slots", 1);
     let held = pool.try_take().unwrap().expect("the one slot");
-    let job = Job { ship: "s1".into(), clone: w.base.join("clone"), repo: "github.com/gruntas/gruntas".into(), oid: w.head(), base: "main".into(), command: format!("touch '{}'", ran.display()) };
+    let job = Job { ship: "s1".into(), clone: w.base.join("clone"), repo: "github.com/gruntas/gruntas".into(), oid: w.head(), base: "main".into(), command: format!("touch '{}'", ran.display()), step: false };
     let other = Job { repo: "github.com/someone/else".into(), ..job.clone() };
     assert!(matches!(other.run(&w.base.join("home"), &Builds::default()), Err(Unpassed::NotRun(why)) if why.contains("another repository")));
     let (home, builds) = (w.base.join("home"), Builds { pool: Some(pool), ..Builds::default() });

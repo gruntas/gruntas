@@ -1921,6 +1921,7 @@ fn take(me: &Arc<Commands>, c: &Config, o: &Options, host: &str, session: &str, 
 
 /// Work from the person's other devices this daemon runs: each command on
 /// its thread, and each `gruntas sync take` it started until it is reaped.
+/// And each step after a merge (`ship::after`).
 static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Set once the daemon has decided to restart onto a new release: no
 /// command starts from then (`InFlight::enter`).
@@ -1952,16 +1953,16 @@ pub fn release_restart_hold() {
 }
 
 /// One piece of work counted in `in_flight` until dropped.
-struct InFlight;
+pub(crate) struct InFlight;
 
 impl InFlight {
-    fn new() -> InFlight {
+    pub(crate) fn new() -> InFlight {
         IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         InFlight
     }
 
     /// Counted, unless the daemon is restarting.
-    fn enter() -> Option<InFlight> {
+    pub(crate) fn enter() -> Option<InFlight> {
         let flight = InFlight::new();
         (!RESTARTING.load(std::sync::atomic::Ordering::SeqCst)).then_some(flight)
     }

@@ -23,6 +23,8 @@ use serde::Deserialize;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
+pub mod after;
+
 /// How long one `gh` may take: it asks GitHub without a limit of its own.
 const GH_WITHIN: Duration = Duration::from_secs(90);
 
@@ -223,7 +225,12 @@ impl Gh {
 
     /// Every page of the API's `path` on `pr`'s host.
     fn pages<T: for<'de> Deserialize<'de>>(&self, pr: &PrRef, path: &str) -> Result<Vec<T>, Unread> {
-        let out = self.ask(&["api", "--hostname", &pr.host, "--paginate", &format!("repos/{}/{path}", pr.name)])?;
+        self.pages_of(&pr.host, &pr.name, path)
+    }
+
+    /// Every page of the API's `path` of the repository `name` on `host`.
+    fn pages_of<T: for<'de> Deserialize<'de>>(&self, host: &str, name: &str, path: &str) -> Result<Vec<T>, Unread> {
+        let out = self.ask(&["api", "--hostname", host, "--paginate", &format!("repos/{name}/{path}")])?;
         serde_json::Deserializer::from_slice(&out).into_iter::<T>().collect::<Result<_, _>>().map_err(|e| Unread::Later(format!("GitHub's answer did not read: {e}")))
     }
 
@@ -267,7 +274,7 @@ impl Gh {
 
 /// `child`'s output, once it is over; none, and `child` stopped, past
 /// `limit`.
-fn within(mut child: std::process::Child, limit: Duration) -> Option<Output> {
+pub(crate) fn within(mut child: std::process::Child, limit: Duration) -> Option<Output> {
     use std::io::Read;
     let read = |r: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {

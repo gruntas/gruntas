@@ -54,7 +54,7 @@ fn uncapped(project: &str, key: &str) -> bool {
 /// decisions it asks.
 fn reserved(key: &str) -> Option<String> {
     let own = |prefix: &str, what: &str| key.starts_with(prefix).then(|| format!("list keys starting {prefix:?} are gruntas's own, for {what}: name another"));
-    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks")).or_else(|| own(crate::sync::questions::LIST_PREFIX, "the questions its started sessions ask")).or_else(|| own(crate::sync::ship::LIST_PREFIX, "the merges it asks the person to approve"))
+    own(permission::LIST_PREFIX, "the permission prompts it holds").or_else(|| own(crate::sync::renames::LIST_PREFIX, "the changes to machine names it asks the person about")).or_else(|| own(crate::sync::task_trust::LIST, "the trust it asks the person for, for delegated tasks")).or_else(|| own(crate::sync::questions::LIST_PREFIX, "the questions its started sessions ask")).or_else(|| own(crate::sync::ship::LIST_PREFIX, "the merges, and the steps after them, it asks the person to approve"))
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,14 +229,14 @@ impl Store {
         if d.kind.as_deref() == Some(crate::sync::task_trust::KIND) && !person {
             return Err(Refusal::NotPermitted { why: "only a person trusts a repository's files for delegated tasks".into() });
         }
-        // A ship (OC12): a person's alone, and never in words, since a yes
-        // merges.
+        // A ship (OC12), or a step after it (OC13): a person's alone, and
+        // never in words, since a yes merges, or deploys.
         if crate::sync::ship::is_ship(d) {
             if !person {
-                return Err(Refusal::NotPermitted { why: "only a person approves a merge".into() });
+                return Err(Refusal::NotPermitted { why: "only a person approves a merge, or a step after it".into() });
             }
             if matches!(choice, Choice::Text(_)) {
-                return Err(Refusal::Invalid("a merge is approved or refused by one of its options, never in words".into()));
+                return Err(Refusal::Invalid("a merge, or a step after it, is approved or refused by one of its options, never in words".into()));
             }
         }
         // A permission prompt (the Telegram spec, D12): a person's, and one

@@ -249,9 +249,10 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
 
 /// What ships this machine's PRs (OC12), with the person's own `gh` and, for
 /// a check that is missing, the command they set, in the machine's build
-/// slots.
+/// slots; and what runs their steps after the merge, of the clones the person
+/// trusts (OC13).
 fn shipper(c: &Arc<Config>, dir: &std::path::Path, home: &std::path::Path, held: Arc<dyn HeldSessions>) -> Shipper {
-    let (c, at) = (c.clone(), home.to_path_buf());
+    let (c, c2, at) = (c.clone(), c.clone(), home.to_path_buf());
     let run = move |job: &crate::sync::ship::check::Job| {
         let o = c.announce.as_ref().ok_or_else(|| crate::sync::ship::check::Unpassed::NotRun("this machine does not announce itself".into()))?;
         // Kept awake while it runs, as a task's command is (FL10).
@@ -259,7 +260,10 @@ fn shipper(c: &Arc<Config>, dir: &std::path::Path, home: &std::path::Path, held:
         let (registry, _) = (o.instances)();
         job.run(&at, &registry.builds)
     };
-    Shipper::new(dir.to_path_buf(), held, crate::pr::merge::Gh::default(), ShipChecks::new(home), Box::new(clone_here), Arc::new(run))
+    let mut shipper = Shipper::new(dir.to_path_buf(), held, crate::pr::merge::Gh::default(), ShipChecks::new(home), Box::new(clone_here), Arc::new(run));
+    shipper.trusted = Box::new(|root| last().repositories.iter().any(|r| std::path::Path::new(&r.directory).canonicalize().is_ok_and(|d| d == root)));
+    shipper.awake = Box::new(move || c2.announce.as_ref().filter(|o| o.awake).map(|_| crate::awake::Awake::system().hold()));
+    shipper
 }
 
 /// How often what was asked and what is under way is looked at: what waits

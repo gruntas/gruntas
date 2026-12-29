@@ -248,7 +248,7 @@ pub(crate) fn permitted(s: &Store, d: &Decision, origin: &Origin, ancestry: &[St
         return Err(refuse("only a person trusts a repository's files for delegated tasks".into()));
     }
     if super::ship::is_ship(d) && (origin.kind != OriginKind::Person || origin.role.is_some()) {
-        return Err(refuse("only a person approves a merge".into()));
+        return Err(refuse("only a person approves a merge, or a step after it".into()));
     }
     if origin.kind == OriginKind::Agent {
         // An agent that names no session could be the one that asked.
