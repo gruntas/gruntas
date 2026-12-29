@@ -762,10 +762,11 @@ fn deliver(me: &Commands, api: &gruntas_api::Client, id: &str, (answer, record):
 }
 
 /// The directories this host offers now: the trusted repositories, less
-/// those the policy opts out.
+/// those the policy opts out, and one that does not answer: the thread that
+/// announces this machine waits for this.
 pub(crate) fn offered(c: &Config, o: &Options, policy: &super::auto::Policy) -> Vec<String> {
     let worktrees = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env);
-    o.trusted.directories().into_iter().filter(|d| not_gruntas_own(d, worktrees.as_deref()) && policy.opted_out(d, c.gruntas_home.as_deref()).is_none()).map(|d| d.display().to_string()).collect()
+    o.trusted.directories_answering().into_iter().filter(|d| not_gruntas_own(d, worktrees.as_deref()) && policy.opted_out(d, c.gruntas_home.as_deref()).is_none()).map(|d| d.display().to_string()).collect()
 }
 
 /// The directories as repositories: each one's project's canonical origin,

@@ -348,6 +348,65 @@ pub fn unrecordable(root: &Path, home: Option<&Path>) -> Option<String> {
     None
 }
 
+/// How long a trusted directory's check may take before it is left out
+/// (`Store::directories_answering`): under the time a machine is listed
+/// online past its last announcement, which waits for it.
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The directories whose check has not returned past its time: each has one
+/// thread still in it, so none is given another.
+static HELD_UP: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Those of `all` that `holds` says yes to, in order, each given `within` to
+/// answer. They are checked on a thread of their own, one after another; one
+/// that takes longer keeps that thread, and a new one goes on with the rest.
+fn answering(all: Vec<PathBuf>, within: std::time::Duration, holds: Arc<dyn Fn(&Path) -> bool + Send + Sync>) -> Vec<PathBuf> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let held_up = || HELD_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let mut left: std::collections::VecDeque<PathBuf> = {
+        let held = held_up();
+        all.into_iter().filter(|d| !held.contains(d)).collect()
+    };
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (batch, check) = (left.clone(), holds.clone());
+        let started = std::thread::Builder::new().name("gruntas-trusted".into()).spawn(move || {
+            for d in batch {
+                let ok = check(&d);
+                // Under the lock the one waiting marks it under, so it is
+                // either answered in time or unmarked here, never neither.
+                let mut held = HELD_UP.lock().unwrap_or_else(|e| e.into_inner());
+                held.remove(&d);
+                if tx.send(ok).is_err() {
+                    return;
+                }
+            }
+        });
+        if started.is_err() {
+            return out;
+        }
+        while let Some(d) = left.pop_front() {
+            let mut answer = rx.recv_timeout(within);
+            if answer == Err(RecvTimeoutError::Timeout) {
+                let mut held = held_up();
+                answer = rx.try_recv().map_err(|_| RecvTimeoutError::Timeout);
+                if answer.is_err() && held.insert(d.clone()) {
+                    eprintln!("gruntas: {} does not answer, so this machine offers no work in it until it does. If macOS asks whether gruntas may access that folder, answer it on this machine's screen", d.display());
+                }
+            }
+            match answer {
+                Ok(true) => out.push(d),
+                Ok(false) => {}
+                // Held up, or its check failed outright: the rest go on
+                // without it, on a thread of their own.
+                Err(_) => break,
+            }
+        }
+    }
+    out
+}
+
 /// The trusted-directories file.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -451,6 +510,19 @@ impl Store {
             .map(PathBuf::from)
             .filter(|d| unrecordable(d, self.home.as_deref()).is_none() && self.changes_in(&listed, d).is_empty())
             .collect()
+    }
+
+    /// `directories`, one that does not answer within `ANSWERS_WITHIN` left
+    /// out: macOS holds a read in Downloads, Documents or on the Desktop
+    /// until the person answers its prompt, which a locked screen never
+    /// shows, and a network disk that went away holds one for good. What
+    /// could not be checked is not trusted. It is asked about once in
+    /// host.log, and looked at again once that read returns.
+    pub fn directories_answering(&self) -> Vec<PathBuf> {
+        let Ok(listed) = self.read() else { return Vec::new() };
+        let all = listed.directories.iter().map(PathBuf::from).collect();
+        let store = self.clone();
+        answering(all, ANSWERS_WITHIN, Arc::new(move |d: &Path| unrecordable(d, store.home.as_deref()).is_none() && store.changes_in(&listed, d).is_empty()))
     }
 
     /// The files of `root` that can run code and are not as they were when it
@@ -908,6 +980,43 @@ mod tests {
         store.trust(&repo).unwrap();
         assert!(store.trusts(&repo));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A directory whose read is held (a macOS folder prompt nobody answers)
+    /// holds up no other: it is left out, given no second thread meanwhile,
+    /// and is back once its read returns.
+    #[test]
+    fn a_directory_that_does_not_answer_is_left_out_until_it_does() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let dirs: Vec<PathBuf> = ["/held/a", "/held/downloads", "/held/changed", "/held/b"].iter().map(PathBuf::from).collect();
+        let (answer, prompt) = std::sync::mpsc::channel::<()>();
+        let (prompt, asked) = (Arc::new(std::sync::Mutex::new(prompt)), Arc::new(AtomicUsize::new(0)));
+        let check: Arc<dyn Fn(&Path) -> bool + Send + Sync> = {
+            let asked = asked.clone();
+            Arc::new(move |d| {
+                if d.ends_with("downloads") {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    let _ = prompt.lock().unwrap().recv();
+                }
+                !d.ends_with("changed")
+            })
+        };
+        let look = || answering(dirs.clone(), Duration::from_millis(200), check.clone());
+        let others = [dirs[0].clone(), dirs[3].clone()];
+        assert_eq!(look(), others);
+        let at = Instant::now();
+        assert_eq!((look(), asked.load(Ordering::SeqCst)), (others.to_vec(), 1), "not asked again while it waits");
+        assert!(at.elapsed() < Duration::from_millis(200), "nor waited for: {:?}", at.elapsed());
+
+        // The person answers the prompt, for good.
+        drop(answer);
+        let until = Instant::now() + Duration::from_secs(10);
+        while look().len() < 3 {
+            assert!(Instant::now() < until, "it never came back");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(look(), [dirs[0].clone(), dirs[1].clone(), dirs[3].clone()]);
     }
 
     /// R-HOST-3: the directories a host announces are the listed ones trust
