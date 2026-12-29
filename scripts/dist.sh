@@ -46,9 +46,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # in containers we did not build. Darwin builds on macOS, the only place its
 # SDK is; the rest cross-compile with zig as the C toolchain for the bundled
 # SQLite and ring. Nobody runs an agent container on Windows ARM yet.
+# Intel macOS builds on an Intel runner: hosted Apple Silicon ones run short,
+# GitHub cancels a job none takes, and a release then waits for two of them.
 TARGETS="x86_64-unknown-linux-musl linux amd64 ubuntu-latest
 aarch64-unknown-linux-musl linux arm64 ubuntu-latest
-x86_64-apple-darwin darwin amd64 macos-latest
+x86_64-apple-darwin darwin amd64 macos-15-intel
 aarch64-apple-darwin darwin arm64 macos-latest
 x86_64-pc-windows-gnu windows amd64 ubuntu-latest"
 
