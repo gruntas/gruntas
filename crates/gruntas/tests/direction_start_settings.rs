@@ -135,6 +135,64 @@ fn d3_go_is_refused_off_a_terminal_and_ask_is_set_from_anywhere() {
     assert_eq!(b.get_start(), ("ask".into(), "global".into()));
 }
 
+/// OC14: how many sessions a chat starts in a day is 50 unless a person at
+/// a terminal set another number, from 1 to 500: no script, agent or
+/// repository's own config does, up or down. `gruntas trust --chat` says the
+/// number in force, and lets nothing in while it does not read.
+#[test]
+fn oc14_the_chat_s_daily_limit_is_a_person_s_at_a_terminal() {
+    let b = Sandbox::new("limit");
+    let get = |b: &Sandbox| -> (String, String) {
+        let out = b.piped(&["config", "get", "chatStarts", "--json"], false);
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", said(&out)));
+        (v["data"]["value"].as_str().unwrap().into(), v["data"]["source"].as_str().unwrap().into())
+    };
+    let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let set = |n: &'static str| ["config", "set", "chatStarts", n];
+    assert_eq!(get(&b), ("50".into(), "default".into()));
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
+    assert!(ok && flat(screen.clone()).contains("at most 50 a day from a chat"), "{screen}");
+
+    // Neither raised nor lowered by a script or an agent, a terminal or not.
+    for n in ["500", "1"] {
+        for agent in [false, true] {
+            let out = b.piped(&set(n), agent);
+            assert!(!out.status.success() && said(&out).contains("at a terminal only") && said(&out).contains(&format!("gruntas config set chatStarts {n}")), "agent={agent}: {}", said(&out));
+        }
+        let (ok, screen) = b.at_terminal(&b.repo(), &set(n), true);
+        assert!(!ok && screen.contains("at a terminal only"), "an agent at a pty: {screen}");
+    }
+    // Nor by the repository's own config.
+    std::fs::create_dir_all(b.repo().join(".gruntas")).unwrap();
+    std::fs::write(b.repo().join(".gruntas/config.json"), json!({"chatStarts": 400}).to_string()).unwrap();
+    assert_eq!(get(&b), ("50".into(), "default".into()));
+    assert!(!b.global().exists(), "nothing was written");
+
+    for bad in ["0", "501", "lots"] {
+        let (ok, screen) = b.at_terminal(&b.repo(), &set(bad), false);
+        assert!(!ok && screen.contains("1 to 500"), "{bad}: {screen}");
+    }
+    let (ok, screen) = b.at_terminal(&b.repo(), &set("120"), false);
+    println!("$ gruntas config set chatStarts 120\n{screen}");
+    assert!(ok, "{screen}");
+    assert_eq!(get(&b), ("120".into(), "global".into()));
+    assert_eq!(gruntas_harness::start_settings::limit(&b.root.join("home/.gruntas")), Ok(120), "what a start reads");
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
+    println!("$ gruntas trust --chat\n{screen}");
+    assert!(ok && flat(screen.clone()).contains("at most 120 a day from a chat"), "{screen}");
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat", "--json"], false);
+    assert!(ok && screen.split_whitespace().collect::<String>().contains(r#""chat_starts_a_day":120"#), "{screen}");
+
+    // One written by hand that is no limit: said, and nothing let in.
+    assert!(b.piped(&["trust", "--chat", "--revoke"], false).status.success());
+    std::fs::write(b.global(), json!({"chatStarts": 5000}).to_string()).unwrap();
+    let out = b.piped(&["config", "get", "chatStarts"], false);
+    assert!(!out.status.success() && said(&out).contains("1 to 500"), "{}", said(&out));
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--chat"], false);
+    assert!(!ok && flat(screen.clone()).contains("chatStarts is not a number from 1 to 500"), "{screen}");
+    assert!(b.chat_listed().is_empty());
+}
+
 /// D13 as amended on 2026-12-27: `gruntas trust --list` says when each
 /// authorization ends; one an older gruntas kept, with no date, is over,
 /// and only a person at a terminal running the same command renews it.
@@ -283,7 +341,7 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
 #[test]
 fn d13_the_policy_s_refusals_pass_the_lint() {
     use gruntas_client::direction::policy;
-    for r in [policy::no_sandbox(), policy::nested_start(), policy::uncounted()] {
+    for r in [policy::no_sandbox(), policy::nested_start(), policy::uncounted(), policy::no_limit("gruntas config set chatStarts 50"), gruntas_client::direction::failure::at_cap(120, "")] {
         let p = Problem::new(&r.code, &r.line).fix(&r.fix.label, &r.fix.command);
         let human = p.human(false).join("\n");
         assert_eq!(screen::lint_kind(&human, screen::Kind::Error), [], "{}:\n{human}", r.code);

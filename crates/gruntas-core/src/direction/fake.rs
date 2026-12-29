@@ -313,6 +313,12 @@ impl StartPolicy for FakePolicy {
         self.asked.lock().unwrap().push(ask.clone());
         self.answer.clone()
     }
+
+    fn take(&self, ask: &PolicyAsk) -> PolicyAnswer {
+        self.may(ask)
+    }
+
+    fn came_to_nothing(&self, _ask: &PolicyAsk) {}
 }
 
 /// The question hold, keeping each question it is handed, and each

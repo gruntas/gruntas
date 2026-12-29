@@ -157,7 +157,7 @@ pub trait Engine: Send + Sync {
     /// (A08), make the worktree, pick the account, tell `events` it is
     /// ready (`Events::ready`; a start stopped meanwhile runs nothing), run
     /// the first turn, inside the sandbox when `plan.confined()`. Answers
-    /// once the turn has started; `events` hears of the session from then
+    /// once the turn has started, or refuses when none did; `events` hears of the session from then
     /// on (its questions, its turns' ends).
     fn begin(&self, plan: &Plan, events: Events) -> Result<Begun, Refusal>;
     /// Run `text` as the next turn of the idle session `held`, under its
@@ -559,7 +559,22 @@ impl Inner {
         }
     }
 
+    /// The start `request` already made here, waiting or running its first
+    /// work: the same chat message, for the same work in the same project
+    /// (a delivery made again, or `[Try again]` after an answer lost).
+    fn already(&self, request: &Request, project: &str, title: &str) -> Option<Decision> {
+        request.origin.as_ref().filter(|o| matches!(o, Origin::Chat { .. }))?;
+        let same = |h: &HeldSession| h.origin == request.origin && h.project == project && h.title == title && matches!(h.state, SessionState::Queued | SessionState::Cloning | SessionState::Running);
+        let held = self.held.list().into_iter().find(same)?;
+        let notice = (held.state == SessionState::Queued).then(|| failure::queued(&held.machine));
+        Some(Decision::Started(SessionRef { notice, ..session_ref(&held) }))
+    }
+
     fn start(self: &Arc<Self>, request: &Request, project: &str, title: &str, harness: Option<Harness>) -> Decision {
+        // Asked again, it is that start: no second one runs or is counted.
+        if let Some(d) = self.already(request, project, title) {
+            return d;
+        }
         let route = Route::Start { project: project.into(), title: title.into(), harness };
         let how = match self.place.place(project, self.may_leave(request)) {
             Placement::There(machine) => {
@@ -582,12 +597,13 @@ impl Inner {
             return Decision::Refused(r);
         }
         let ask = PolicyAsk { turn: Turn::Start, project: project.into(), entrance: request.entrance.or_narrowest(), started_by: request.started_by().or_narrowest(), harness, session: None, origin: request.origin.clone(), from_here: !request.remote };
-        let profile = match self.policy.may(&ask) {
+        let profile = match self.policy.take(&ask) {
             PolicyAnswer::Refuse(r) => return Decision::Refused(r),
             PolicyAnswer::Allow(p) => p.or_narrowest(),
         };
         // A chat's limits hold only inside the OS sandbox (D13).
         if profile == Profile::Chat && !self.engine.sandbox() {
+            self.policy.came_to_nothing(&ask);
             return Decision::Refused(no_sandbox());
         }
         // A start held to a chat's limits is chat-started, whoever asked.
@@ -630,6 +646,8 @@ impl Inner {
                 match self.begin(&plan) {
                     Ok(held) => Decision::Started(session_ref(&held)),
                     Err(r) => {
+                        // No turn of it ran (`Engine::begin`).
+                        self.policy.came_to_nothing(&ask);
                         let mut st = self.lock();
                         if self.held.get(&plan.held_as).is_some_and(|h| h.state != SessionState::Ended) {
                             self.held.remove(&plan.held_as);
@@ -1742,6 +1760,90 @@ mod tests {
         assert_eq!((asked[0].turn, asked[0].entrance, asked[0].origin.clone()), (Turn::Start, Entrance::Chat, req.origin.clone()));
         assert!(asked[0].from_here, "a local request: from_here = !remote");
         assert!(w.engine.begun.lock().unwrap().is_empty(), "nothing begun");
+    }
+
+    /// A start path under the real policy, its project authorized here,
+    /// with one start left today; and its day's count, its limit in force.
+    fn counting(placement: Placement, f: impl FnOnce(&mut FakeEngine)) -> (StartPath, Arc<FakeEngine>, Arc<FakeHeld>, std::path::PathBuf) {
+        use crate::start_settings::Count;
+        use gruntas_client::direction::policy::{OptIn, Policy};
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let home = std::env::temp_dir().join(format!("gruntas-start-counts-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(gruntas_api::home::CONFIG), r#"{"chatStarts": 1}"#).unwrap();
+        let mut engine = FakeEngine::new(1);
+        f(&mut engine);
+        let (engine, held) = (Arc::new(engine), Arc::new(FakeHeld::default()));
+        let h = held.clone();
+        let policy = Policy { held: Box::new(move |s| h.get(s)), opted_in: Box::new(|_| OptIn::Yes), sandboxed: true, starts: Box::new(Count::on(&home, || "2026-12-29".into())) };
+        let path = StartPath::new(Arc::new(policy), Arc::new(FakeHold::default()), held.clone(), engine.clone(), Arc::new(FakePlace::new(placement)));
+        (path, engine, held, home)
+    }
+
+    fn from_chat(sentence: &str, message: i64) -> Request {
+        with(sentence, Entrance::Chat, |q| q.origin = Some(Origin::Chat { chat: "telegram".into(), message }))
+    }
+
+    fn at_limit(d: &Decision) -> bool {
+        matches!(d, Decision::Refused(r) if *r == failure::at_cap(1, ""))
+    }
+
+    /// OC14: a start that ran nothing (its turn did not start, or the
+    /// sandbox was gone) and is tried again is one start of the day's; once
+    /// it runs, the same message starts no second one, counted or not.
+    #[test]
+    fn oc14_a_start_tried_again_is_counted_once() {
+        let (path, engine, held, home) = counting(Placement::Here, |e| e.fail_begin = true.into());
+        let (seven, fix) = (from_chat("fix it in gruntas", 7), start_in("gruntas", "Fix it"));
+        for _ in 0..2 {
+            assert!(matches!(path.start(&seven, &fix), Decision::Refused(r) if r.code == "not_started"));
+        }
+        assert!(at_limit(&path.start(&from_chat("fix it in gruntas", 8), &fix)), "another message's is another start");
+        engine.fail_begin.store(false, std::sync::atomic::Ordering::SeqCst);
+        let Decision::Started(s) = path.start(&seven, &fix) else { panic!("tried again, it runs") };
+        assert!(matches!(path.start(&seven, &fix), Decision::Started(again) if again.session == s.session), "asked again while it runs: itself");
+        path.turn_ended(&s.session);
+        assert!(at_limit(&path.start(&seven, &fix)), "a second session of the same message is one more start");
+        assert_eq!((engine.begun.lock().unwrap().len(), held.list().len()), (1, 1));
+        let _ = std::fs::remove_dir_all(&home);
+
+        // The sandbox gone since the policy looked.
+        let (path, _, _, home) = counting(Placement::Here, |e| e.sandbox = false);
+        for _ in 0..2 {
+            assert_eq!(path.start(&seven, &fix), Decision::Refused(no_sandbox()));
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC14: a queued start is counted as it is accepted, never again as it
+    /// begins; asked again while it waits, it is that start.
+    #[test]
+    fn oc14_a_queued_start_asked_again_is_the_one_queued() {
+        let (path, engine, held, home) = counting(Placement::Queued, |e| e.room = 0.into());
+        let (seven, fix) = (from_chat("fix it in gruntas", 7), start_in("gruntas", "Fix it"));
+        let Decision::Started(first) = path.start(&seven, &fix) else { panic!("queued") };
+        let Decision::Started(again) = path.start(&seven, &fix) else { panic!("asked again") };
+        assert_eq!((again.session, again.state, again.notice.and_then(|n| n.failure())), (first.session, SessionState::Queued, Some(Failure::Queued)));
+        assert_eq!(held.list().len(), 1);
+        engine.room.store(1, std::sync::atomic::Ordering::SeqCst);
+        path.drain();
+        assert_eq!(engine.begun.lock().unwrap().len(), 1, "begun, at the limit it was counted in");
+        assert!(at_limit(&path.start(&from_chat("fix it in gruntas", 8), &fix)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC14: a chat start that can't be counted is refused, and nothing of
+    /// it is held; a terminal's needs no count.
+    #[test]
+    fn oc14_a_start_that_can_t_be_counted_is_refused() {
+        let (path, engine, held, home) = counting(Placement::Here, |_| {});
+        std::fs::write(home.join(crate::start_settings::COUNT_FILE), "nope").unwrap();
+        let fix = start_in("gruntas", "Fix it");
+        assert_eq!(path.start(&from_chat("fix it in gruntas", 7), &fix), Decision::Refused(gruntas_client::direction::policy::uncounted()));
+        assert!(engine.begun.lock().unwrap().is_empty() && held.list().is_empty());
+        assert!(matches!(path.start(&Request::new("fix it in gruntas", Entrance::Terminal), &fix), Decision::Started(_)));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

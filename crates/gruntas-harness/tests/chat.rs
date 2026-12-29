@@ -2821,7 +2821,7 @@ mod u06 {
         desk(&d).pass(&bot, &m, now());
         let sent = bot.drain();
         let (line, text, buttons) = shown(one(&sent));
-        assert_eq!(text, "You started 20 sessions from a chat today. Start it at a terminal:\ngruntas sessions new 'fix the login test in gruntas'");
+        assert_eq!(text, "This machine's limit of 50 sessions a day from a chat is reached. Start it at a terminal:\ngruntas sessions new 'fix the login test in gruntas'");
         assert_eq!(buttons, [("Try again".to_string(), "dir:again".to_string())], "one button, which runs nothing but the same chat request");
         bot.press(2, &line, "dir:again");
         desk(&d).pass(&bot, &m, now());

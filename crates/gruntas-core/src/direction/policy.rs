@@ -16,8 +16,9 @@
 //!    kept on the machine, never in the repo: `opted_in`), within the last
 //!    `failure::OPT_IN_DAYS` days: past them the start is refused with the
 //!    command that renews it (`OptIn::Expired`);
-//! 3. the person has started fewer than `failure::CHAT_STARTS_A_DAY` from a
-//!    chat today, counted here, on the machine that runs the work
+//! 3. this machine started fewer from a chat today than its limit
+//!    (`failure::CHAT_STARTS_A_DAY`, unless its person set another at a
+//!    terminal there), counted here, on the machine that runs the work
 //!    (`ChatStarts`).
 //!
 //! It runs under `Profile::Chat`: never the repo's allow profile. In a
@@ -29,10 +30,15 @@
 //! ID (the chat-first Telegram spec's D4, `sync::acts`), while a rule never
 //! answers one (`sync::rules`).
 //!
-//! **Asking counts.** An allowed chat start is counted when the policy
-//! answers it, not when the session starts: ask once per start, on the
-//! machine that runs it, after any confirm (U03, U11). A pre-check, a
-//! retry or a queued start asked again counts again, which fails closed.
+//! **Taking counts, asking doesn't.** `may` judges a start and counts
+//! nothing, so a pre-check is free. `take` judges it and counts it, before
+//! anything of it is held, on the machine that runs it, after any confirm
+//! (U03, U11); one that can't be counted is refused. A start that then ran
+//! nothing is given back (`came_to_nothing`): the same start (its chat
+//! message, in the same project) asked again that day is not counted again.
+//! What is given back is for that start only and is used once, so no more
+//! sessions run than were counted, however often a message is sent again.
+//! A start with no chat message to know it by is counted each time.
 //!
 //! **A chat turn** (a chat's message to a session not started from one)
 //! runs under the same limits (D13): `Profile::Chat`, and only on a machine
@@ -60,6 +66,7 @@
 use super::failure::{self, Fix, Refusal};
 use super::hooks::{HeldSession, PolicyAnswer, PolicyAsk, Profile, StartPolicy, StartedBy, Turn};
 use super::{Entrance, Origin, Request};
+use serde::{Deserialize, Serialize};
 
 /// The code of the refusal for a machine with no OS sandbox (D13). Not one
 /// of `failure::Failure`'s: a refusal's code is open, and an older side
@@ -98,15 +105,79 @@ pub fn chat_started(held: &HeldSession) -> bool {
     held.started_by.or_narrowest() == StartedBy::Chat || held.profile.or_narrowest() == Profile::Chat || held.chat_turn
 }
 
-/// The day's count of chat starts on this machine (D13's cap), kept by the
-/// machine that runs the work.
+/// The machine's limit on chat starts could not be read, so none is taken:
+/// a limit guessed could be higher than the one its person set. `command`
+/// sets it again.
+pub fn no_limit(command: &str) -> Refusal {
+    Refusal { code: UNCOUNTED.into(), line: "This machine's limit on sessions from a chat can't be read".into(), fix: Fix { label: "At a terminal there, run".into(), command: command.into() } }
+}
+
+/// The day's count of chat starts on this machine, and its limit (D13's
+/// cap), kept by the machine that runs the work. `start` names the start
+/// (`start_key`), when it can be known again.
 pub trait ChatStarts: Send + Sync {
-    /// Count one more chat start today, when fewer than `cap` were: `Ok`
-    /// when counted; else the refusal, `failure::at_cap` when the cap is
-    /// reached, or why the count could not be kept (the start is refused:
-    /// an uncounted start would slip past the cap).
-    /// Called once per allowed chat start, as the policy answers it.
-    fn take(&self, cap: usize) -> Result<(), Refusal>;
+    /// Whether `take` would answer `Ok` now; counts nothing.
+    fn room(&self, start: Option<&str>) -> Result<(), Refusal>;
+    /// Count one more chat start today, when fewer than the limit were:
+    /// `Ok` when counted, or when `start` was already and came to nothing;
+    /// else the refusal, `failure::at_cap` when the limit is reached, or
+    /// why the count could not be kept (the start is refused: an uncounted
+    /// start would slip past the limit).
+    fn take(&self, start: Option<&str>) -> Result<(), Refusal>;
+    /// `start`, taken, ran nothing: asked again today, it is not counted
+    /// again, once. One that can't be written stays counted.
+    fn came_to_nothing(&self, start: &str);
+}
+
+/// A day's chat starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tally {
+    pub count: usize,
+    /// The starts counted today that may be running, by `start_key`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    began: Vec<String>,
+    /// Those counted today that came to nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    nothing: Vec<String>,
+}
+
+impl Tally {
+    /// `count` starts taken, none known by name.
+    pub fn of(count: usize) -> Tally {
+        Tally { count, ..Tally::default() }
+    }
+
+    /// `start` counted, under `cap`: `ChatStarts::take`.
+    pub fn take(&mut self, cap: usize, start: Option<&str>) -> Result<(), Refusal> {
+        let again = start.and_then(|s| self.nothing.iter().position(|n| n == s));
+        // Counted already: it has its place, unless the limit is lower now.
+        if self.count >= cap && (again.is_none() || self.count > cap) {
+            return Err(failure::at_cap(cap, ""));
+        }
+        match again {
+            Some(i) => drop(self.nothing.remove(i)),
+            None => self.count += 1,
+        }
+        self.began.extend(start.map(String::from));
+        Ok(())
+    }
+
+    /// `ChatStarts::came_to_nothing`: whether it was counted today. One of
+    /// the day before is not: today's count never had it.
+    pub fn came_to_nothing(&mut self, start: &str) -> bool {
+        let Some(i) = self.began.iter().position(|n| n == start) else { return false };
+        self.nothing.push(self.began.remove(i));
+        true
+    }
+}
+
+/// What a chat start is known by when it is asked again: the chat message
+/// it came in, and its project. None for one from no chat message.
+fn start_key(ask: &PolicyAsk) -> Option<String> {
+    match &ask.origin {
+        Some(Origin::Chat { chat, message }) => Some(format!("{chat} {message} {}", ask.project)),
+        _ => None,
+    }
 }
 
 /// Whether a project takes sessions from a chat on this machine.
@@ -162,10 +233,10 @@ impl Policy<'_> {
         }
         Ok(chat)
     }
-}
 
-impl StartPolicy for Policy<'_> {
-    fn may(&self, ask: &PolicyAsk) -> PolicyAnswer {
+    /// `ask` judged, `count` asked of the day's count for a chat start
+    /// that passed everything else.
+    fn judge(&self, ask: &PolicyAsk, count: impl FnOnce(&dyn ChatStarts, Option<&str>) -> Result<(), Refusal>) -> PolicyAnswer {
         let chat = match self.chat(ask) {
             Ok(c) => c,
             Err(r) => return PolicyAnswer::Refuse(r),
@@ -193,7 +264,7 @@ impl StartPolicy for Policy<'_> {
                     OptIn::No => return PolicyAnswer::Refuse(failure::not_opted_in(&ask.project)),
                     OptIn::Expired => return PolicyAnswer::Refuse(failure::opt_in_expired(&ask.project)),
                 }
-                match self.starts.take(failure::CHAT_STARTS_A_DAY) {
+                match count(&*self.starts, start_key(ask).as_deref()) {
                     Ok(()) => PolicyAnswer::Allow(Profile::Chat),
                     Err(r) => PolicyAnswer::Refuse(r),
                 }
@@ -203,19 +274,54 @@ impl StartPolicy for Policy<'_> {
     }
 }
 
-/// A day's count held in memory: what a test, or a caller that keeps the
-/// count itself, hands the policy.
+impl StartPolicy for Policy<'_> {
+    fn may(&self, ask: &PolicyAsk) -> PolicyAnswer {
+        self.judge(ask, |starts, start| starts.room(start))
+    }
+
+    fn take(&self, ask: &PolicyAsk) -> PolicyAnswer {
+        self.judge(ask, |starts, start| starts.take(start))
+    }
+
+    fn came_to_nothing(&self, ask: &PolicyAsk) {
+        if let Some(start) = start_key(ask) {
+            self.starts.came_to_nothing(&start);
+        }
+    }
+}
+
+/// A day's count held in memory, under the default limit: what a test, or
+/// a caller that keeps the count itself, hands the policy.
 #[derive(Debug, Default)]
-pub struct Counted(pub std::sync::Mutex<usize>);
+pub struct Counted(std::sync::Mutex<Tally>);
+
+impl Counted {
+    /// With `count` starts taken today already.
+    pub fn of(count: usize) -> Counted {
+        Counted(std::sync::Mutex::new(Tally::of(count)))
+    }
+
+    /// How many it counted.
+    pub fn count(&self) -> usize {
+        self.lock().count
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Tally> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
 
 impl ChatStarts for Counted {
-    fn take(&self, cap: usize) -> Result<(), Refusal> {
-        let mut n = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if *n >= cap {
-            return Err(failure::at_cap(cap, ""));
-        }
-        *n += 1;
-        Ok(())
+    fn room(&self, start: Option<&str>) -> Result<(), Refusal> {
+        self.lock().clone().take(failure::CHAT_STARTS_A_DAY, start)
+    }
+
+    fn take(&self, start: Option<&str>) -> Result<(), Refusal> {
+        self.lock().take(failure::CHAT_STARTS_A_DAY, start)
+    }
+
+    fn came_to_nothing(&self, start: &str) {
+        self.lock().came_to_nothing(start);
     }
 }
 
@@ -227,14 +333,20 @@ mod tests {
     use crate::direction::Harness;
 
     fn policy<'a>(opted_in: bool, sandboxed: bool, today: usize, held: &'a FakeHeld) -> Policy<'a> {
-        Policy { held: Box::new(|s| held.get(s)), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed, starts: Box::new(Counted(std::sync::Mutex::new(today))) }
+        Policy { held: Box::new(|s| held.get(s)), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed, starts: Box::new(Counted::of(today)) }
     }
 
     struct Shared<'a>(&'a Counted);
 
     impl ChatStarts for Shared<'_> {
-        fn take(&self, cap: usize) -> Result<(), Refusal> {
-            self.0.take(cap)
+        fn room(&self, start: Option<&str>) -> Result<(), Refusal> {
+            self.0.room(start)
+        }
+        fn take(&self, start: Option<&str>) -> Result<(), Refusal> {
+            self.0.take(start)
+        }
+        fn came_to_nothing(&self, start: &str) {
+            self.0.came_to_nothing(start)
         }
     }
 
@@ -250,28 +362,84 @@ mod tests {
         let count = Counted::default();
         let p = Policy { starts: Box::new(Shared(&count)), ..policy(true, false, 0, &none) };
         let a = ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None);
-        assert_eq!(p.may(&a), PolicyAnswer::Refuse(no_sandbox()));
-        assert_eq!(*count.0.lock().unwrap(), 0, "not counted");
+        assert_eq!(p.take(&a), PolicyAnswer::Refuse(no_sandbox()));
+        assert_eq!(count.count(), 0, "not counted");
         // Not opted in either: the sandbox is said first, since opting in can't fix it.
         assert_eq!(policy(false, false, 0, &none).may(&a), PolicyAnswer::Refuse(no_sandbox()));
         // A terminal start there is not a chat's, and runs.
         assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
     }
 
-    /// D13: the 21st chat start of the day is refused; the first 20 run.
+    /// D13, OC14: 50 chat starts run in a day unless the person set another
+    /// number; the 51st is refused, saying the number.
     #[test]
-    fn d13_the_21st_chat_start_of_the_day_is_refused() {
+    fn d13_the_51st_chat_start_of_the_day_is_refused() {
+        assert_eq!(failure::CHAT_STARTS_A_DAY, 50);
         let none = FakeHeld::default();
         let p = policy(true, true, 0, &none);
         let a = ask(Turn::Start, Entrance::Assistant, StartedBy::Chat, None, None);
         for i in 0..failure::CHAT_STARTS_A_DAY {
-            assert_eq!(p.may(&a), PolicyAnswer::Allow(Profile::Chat), "start {}", i + 1);
+            assert_eq!(p.take(&a), PolicyAnswer::Allow(Profile::Chat), "start {}", i + 1);
         }
-        let PolicyAnswer::Refuse(r) = p.may(&a) else { panic!("the 21st runs") };
+        let PolicyAnswer::Refuse(r) = p.take(&a) else { panic!("the 51st runs") };
         assert_eq!(r.failure(), Some(failure::Failure::AtCap));
+        assert_eq!(r.line, "This machine's limit of 50 sessions a day from a chat is reached");
+        assert_eq!(p.may(&a), PolicyAnswer::Refuse(r.clone()), "a look says so too");
         assert_eq!(r.fix.command, "gruntas sessions new", "no sentence to echo");
         // A start at a terminal is never counted, nor refused by the cap.
-        assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
+        assert_eq!(p.take(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
+    }
+
+    /// OC14: looking counts nothing; a start that ran nothing, asked again,
+    /// is not counted twice, at the limit too. What it had is its own alone
+    /// and is used once, so a message sent again and again runs no more
+    /// sessions than are counted.
+    #[test]
+    fn oc14_the_same_start_is_counted_once_and_a_look_never() {
+        let none = FakeHeld::default();
+        let count = Counted::of(failure::CHAT_STARTS_A_DAY - 1);
+        let p = Policy { starts: Box::new(Shared(&count)), ..policy(true, true, 0, &none) };
+        let from = |message: i64| ask(Turn::Start, Entrance::Chat, StartedBy::Chat, Some(Origin::Chat { chat: "telegram".into(), message }), None);
+        for _ in 0..3 {
+            assert_eq!(p.may(&from(7)), PolicyAnswer::Allow(Profile::Chat));
+        }
+        assert_eq!(count.count(), failure::CHAT_STARTS_A_DAY - 1, "a look counts nothing");
+        // Tried, and tried again, at the limit: one start.
+        for _ in 0..3 {
+            assert_eq!(p.take(&from(7)), PolicyAnswer::Allow(Profile::Chat));
+            p.came_to_nothing(&from(7));
+        }
+        assert_eq!(count.count(), failure::CHAT_STARTS_A_DAY);
+        let other = PolicyAsk { project: "shop".into(), ..from(7) };
+        assert!(matches!(p.take(&from(8)), PolicyAnswer::Refuse(_)) && matches!(p.take(&other), PolicyAnswer::Refuse(_)), "no other start takes its place");
+        assert_eq!(p.take(&from(7)), PolicyAnswer::Allow(Profile::Chat));
+        assert!(matches!(p.take(&from(7)), PolicyAnswer::Refuse(_)), "it runs now: the same message runs no second one uncounted");
+        // One known by no chat message, or never counted, gives nothing back.
+        let count = Counted::default();
+        let p = Policy { starts: Box::new(Shared(&count)), ..policy(true, true, 0, &none) };
+        let unknown = ask(Turn::Start, Entrance::Mcp, StartedBy::Chat, None, None);
+        p.came_to_nothing(&from(7));
+        for a in [&unknown, &from(7)] {
+            p.take(a);
+            p.came_to_nothing(&unknown);
+        }
+        p.take(&unknown);
+        assert_eq!(count.count(), 3);
+    }
+
+    /// OC14: under a limit lowered below what was counted, nothing more
+    /// starts, one that came to nothing included.
+    #[test]
+    fn oc14_a_lowered_limit_holds_at_once() {
+        let mut day = Tally::default();
+        for s in ["a", "b", "c"] {
+            day.take(3, Some(s)).unwrap();
+        }
+        assert!(day.came_to_nothing("a"));
+        assert_eq!(day.take(2, Some("a")), Err(failure::at_cap(2, "")));
+        assert_eq!(day.take(2, Some("d")), Err(failure::at_cap(2, "")));
+        day.take(3, Some("a")).unwrap();
+        assert_eq!((day.count, day.take(1, None).unwrap_err().line.as_str()), (3, "This machine's limit of 1 session a day from a chat is reached"));
     }
 
     /// D13: a chat's message to a session started at a terminal (Go ahead
@@ -307,11 +475,11 @@ mod tests {
         let store = FakeHeld::with(vec![fake::held_session()]);
         let count = Counted::default();
         let p = Policy { opted_in: Box::new(|_| OptIn::Expired), starts: Box::new(Shared(&count)), ..policy(true, true, 0, &store) };
-        let PolicyAnswer::Refuse(r) = p.may(&ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None)) else { panic!("an expired authorization starts") };
+        let PolicyAnswer::Refuse(r) = p.take(&ask(Turn::Start, Entrance::Chat, StartedBy::Chat, None, None)) else { panic!("an expired authorization starts") };
         assert_eq!(r, failure::opt_in_expired("gruntas"));
         assert_eq!((r.line.lines().count(), r.fix.command.as_str()), (1, failure::OPT_IN_COMMAND));
         assert_ne!(r.line, failure::not_opted_in("gruntas").line, "it says it ran out");
-        assert_eq!(*count.0.lock().unwrap(), 0, "not counted");
+        assert_eq!(count.count(), 0, "not counted");
         assert_eq!(p.may(&ask(Turn::Start, Entrance::Terminal, StartedBy::Terminal, None, None)), PolicyAnswer::Allow(Profile::SafeAllow));
         assert_eq!(p.may(&ask(Turn::Turn, Entrance::Chat, StartedBy::Chat, None, Some(SESSION))), PolicyAnswer::Allow(Profile::Chat), "a running session goes on, asking");
     }
