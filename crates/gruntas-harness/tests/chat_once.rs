@@ -127,6 +127,7 @@ fn msg(text: &str, buttons: &[&str]) -> (String, Vec<String>) {
 
 /// The assistant's machine, its action `direct`.
 struct Machine {
+    designated: bool,
     direct: Box<dyn Fn(Request) -> Decision + Send + Sync>,
     held: Arc<FakeHeld>,
     /// What reached the assistant.
@@ -135,7 +136,7 @@ struct Machine {
 
 impl Host for Machine {
     fn designated(&self) -> bool {
-        true
+        self.designated
     }
     fn routes_chats(&self) -> bool {
         true
@@ -173,7 +174,7 @@ struct Chat {
 impl Chat {
     fn new(d: &Path, held: Arc<FakeHeld>, direct: impl Fn(Request) -> Decision + Send + Sync + 'static) -> Chat {
         let desk = Desk::new(d.to_path_buf()).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10));
-        Chat { phone: Phone::default(), m: Machine { direct: Box::new(direct), held, asked: Mutex::default() }, desk, now: noon() }
+        Chat { phone: Phone::default(), m: Machine { designated: true, direct: Box::new(direct), held, asked: Mutex::default() }, desk, now: noon() }
     }
 
     fn pass(&mut self) {
@@ -469,16 +470,106 @@ fn oc11_a_yes_that_could_be_about_something_else_starts_nothing() {
     assert_eq!(begun.load(Ordering::SeqCst), 0);
 }
 
-/// Within ten minutes, whatever the machine's own sessions wait for, and
-/// after the first count was pinned: a yes starts it.
+/// Within ten minutes, with a session here that asks nothing, and after the
+/// first count was pinned: a yes starts it.
 #[test]
 fn oc11_a_yes_within_ten_minutes_starts_it() {
     let (mut c, _, begun) = asking("in-time");
-    c.m.held.put(HeldSession { state: SessionState::Waiting, ..fake::held_session() });
+    c.m.held.put(fake::held_session());
     c.types("fix the login test");
     c.now += SignedDuration::from_mins(9);
     c.types("yes");
     assert_eq!(begun.load(Ordering::SeqCst), 1);
+}
+
+/// A yes while anything else on this machine waits for an answer, said in the
+/// chat before the start was asked about: it could be about that, so it
+/// starts nothing. Once that is answered, it does.
+#[test]
+fn oc11_a_yes_while_another_question_is_open_starts_nothing() {
+    use gruntas_client::direction::HeldQuestion;
+    use gruntas_client::protocol::Question;
+    use gruntas_client::status::{Field, Provenance, Task, TaskState, TaskStatus};
+    use gruntas_harness::sync::{questions, rings};
+    let hold = |d: &Path, secret: bool| {
+        let question = Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret };
+        let held = HeldQuestion { session: SESSION.into(), title: "Fix the login test".into(), request: "req-1".into(), question };
+        questions::Hold::new(d.to_path_buf(), Arc::new(FakeHeld::with(vec![fake::held_session()]))).hold_at(held, noon()).unwrap();
+    };
+    // A session's prompt at its terminal, which rang after five minutes.
+    let prompt = |d: &Path, state: TaskState| {
+        let mut task = Task { id: "s1".into(), status: TaskStatus { state, message: None, timestamp: noon().to_string() }, history: Vec::new(), metadata: Default::default() };
+        let g = &mut task.metadata.gruntas;
+        (g.state_source, g.waiting_on) = (Some(Provenance::Harness), Some(Field::harness("Bash(cargo test)".into())));
+        for at in [noon(), noon() + SignedDuration::from_mins(6)] {
+            rings::observe(d, std::slice::from_ref(&task), None, &gruntas_client::e2e::DeviceId([1; 16]), false, at).unwrap();
+        }
+    };
+    for name in ["question", "secret", "prompt"] {
+        let (mut c, d, begun) = asking(&format!("open-{name}"));
+        match name {
+            "prompt" => prompt(&d, TaskState::InputRequired),
+            _ => hold(&d, name == "secret"),
+        }
+        c.types("fix the login test");
+        c.types("yes");
+        assert_eq!((begun.load(Ordering::SeqCst), c.assistant_heard()), (0, vec!["yes".to_string()]), "{name}: as any sentence");
+        // Its button still does: that says which it is about.
+        let line = c.phone.shown.lock().unwrap()[0].clone();
+        assert_eq!(line.buttons[0].0, "Start", "{name}");
+
+        let (mut c, d, begun) = asking(&format!("closed-{name}"));
+        match name {
+            "prompt" => {
+                prompt(&d, TaskState::InputRequired);
+                prompt(&d, TaskState::Working);
+            }
+            _ => {
+                hold(&d, name == "secret");
+                questions::withdraw(&d, SESSION, noon()).unwrap();
+            }
+        }
+        c.types("fix the login test");
+        c.types("yes");
+        assert_eq!(begun.load(Ordering::SeqCst), 1, "{name}: nothing else is open");
+    }
+}
+
+/// Work another machine runs: that machine says its end, and the line that
+/// started it here, and one that messaged it, keep their words and lose
+/// their buttons once it announces the end, on a machine that only routes
+/// chats too. Nothing more is said here.
+#[test]
+fn oc11_work_that_ended_on_another_machine_leaves_no_button_here() {
+    const HARNESS_ID: &str = "0190f3c2-0000-7000-8000-00000000d1ff";
+    for (designated, session, accepted_as) in [(true, SESSION, None), (false, HARNESS_ID, Some(SESSION.to_string()))] {
+        let mut c = Chat::new(&dir(&format!("away-{designated}")), Arc::default(), |r: Request| if r.sentence.starts_with("also") { fake::sent() } else { fake::started() });
+        c.m.designated = designated;
+        let there = |state: SessionState, ended: Option<Timestamp>| HeldSession { session: session.into(), accepted_as: accepted_as.clone(), machine: "laptop".into(), worktree: String::new(), branch: String::new(), origin: None, state, ended_ms: ended.map(Timestamp::as_millisecond), ..fake::held_session() };
+        let (started, sent) = ("Started in gruntas · Fix the login test", "Sent to \"Fix the login test\"");
+
+        c.types("fix the login test");
+        // Its machine has not said it holds it, or is away; then it runs.
+        c.pass();
+        c.m.held.put(there(SessionState::Running, None));
+        c.pass();
+        assert_eq!(c.phone.all(), [msg(started, &["Stop", "Wrong place"])]);
+
+        let ended = c.now;
+        c.m.held.put(there(SessionState::Idle, Some(ended)));
+        c.pass();
+        c.pass();
+        assert_eq!(c.phone.all(), [msg(started, &[])]);
+        assert_eq!(c.phone.edits.load(Ordering::SeqCst), 1, "closed once");
+
+        // A message to it: the turn that ended before it is not its own.
+        c.types("also the signup test");
+        c.pass();
+        assert_eq!(c.phone.all(), [msg(started, &[]), msg(sent, &["Not that one"])]);
+        c.m.held.put(there(SessionState::Failed, Some(c.now + SignedDuration::from_secs(5))));
+        c.pass();
+        assert_eq!(c.phone.all(), [msg(started, &[]), msg(sent, &[])]);
+    }
 }
 
 /// A start pressed and said yes to at once, on the daemon's two desks,

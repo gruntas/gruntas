@@ -27,8 +27,8 @@ pub const HIDDEN: &str = "[…]";
 pub type Names = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// Where a machine keeps files: a path from one of these is private.
-const ROOTS: [&str; 21] = [
-    "/Users/", "/home/", "/root/", "/tmp/", "/private/", "/var/", "/opt/", "/etc/", "/mnt/", "/Volumes/", "/srv/", "/usr/", "/nix/", "/media/", "/run/user/", "/Library/", "/Applications/", "~/", "$HOME/", "${HOME}/", "%USERPROFILE%",
+const ROOTS: [&str; 23] = [
+    "/Users/", "/home/", "/root/", "/tmp/", "/private/", "/var/", "/opt/", "/etc/", "/mnt/", "/Volumes/", "/srv/", "/usr/", "/nix/", "/media/", "/run/user/", "/workspace/", "/workspaces/", "/Library/", "/Applications/", "~/", "$HOME/", "${HOME}/", "%USERPROFILE%",
 ];
 
 /// Login names that name nobody.
@@ -157,6 +157,7 @@ mod tests {
             (format!("Fixed {w}/src/login.rs:12."), "Fixed src/login.rs:12."),
             (format!("[login.rs]({w}/src/login.rs) and {w}"), "[login.rs](src/login.rs) and […]"),
             ("See /Users/maya/notes.md, ~/x/y and `/tmp/out.log`.".into(), "See […], […] and `[…]`."),
+            ("In /workspace/shop/x.rs and /workspaces/shop".into(), "In […] and […]"),
             ("file:///home/maya/a\\ b.txt!".into(), "file://[…]!"),
             ("In C:\\Users\\maya\\x.txt now".into(), "In […] now"),
             ("Ran it on studio, not Laptop.".into(), "Ran it on […], not […]."),

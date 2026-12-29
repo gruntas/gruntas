@@ -27,8 +27,11 @@
 //! no decision: a press or a reply on it goes where one on any line does.
 //! Each line that showed the work running keeps its words and loses its
 //! buttons. A stop says nothing new: the person did it, and what did it said
-//! so. A turn may end before the line that began it is kept: its end was said
-//! then, and the line is kept without being said (`say`).
+//! so. Work placed on another machine is said to be over by that machine,
+//! which has none of these lines: they lose their buttons here once it
+//! announces that the turn ended (`ended_elsewhere`). A turn may end before
+//! the line that began it is kept: its end was said then, and the line is
+//! kept without being said (`say`).
 //!
 //! **What stands is remembered** (`Lines::standing`): when nobody could ask
 //! GitHub where the session's PR stands, the last end that knew counts, so a
@@ -37,9 +40,11 @@
 //! **A word typed for a start** (`word`; amends D3): "yes" or "no" (or
 //! "sure", "yep", "nope") as a message of its own answers `Start …?` when
 //! that is the newest thing this machine said in the chat, was said within
-//! `WORD_FOR` before it, and is the only question open. It answers nothing
-//! else: a session's own question, or one that needs Face ID, is none of
-//! these lines. In any other case it is a sentence as any other.
+//! `WORD_FOR` before it, and is the only question open: no other line asks
+//! anything, and no session or agent on this machine waits for an answer
+//! (`questions::any_open`, `rings::prompted`). It answers nothing else: a
+//! session's own question, or one that needs Face ID, is none of these
+//! lines. In any other case it is a sentence as any other.
 //!
 //! **Taken up again** (`End::Resumed`). A session a restart, a crash or a
 //! hang cut short is said once more too, on a line of its own that shows it
@@ -142,19 +147,23 @@ pub struct Line {
     /// session ends or is stopped, in place of its decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<Outcome>,
+    /// The machine that runs its session announced that the work is over
+    /// (`ended_elsewhere`): it keeps its words, with no button.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over: bool,
     /// When it was said first, RFC 3339.
     pub at: String,
 }
 
 impl Line {
     fn new(message: i64, sentence: &str, now: Timestamp) -> Line {
-        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, chosen: None, resumed: None, at: now.to_string() }
+        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, chosen: None, resumed: None, over: false, at: now.to_string() }
     }
 
     /// The line that follows this one: the same sentence with what was
     /// answered so far, as a message of its own.
     fn next(&self, now: Timestamp) -> Line {
-        Line { id: uuid(), at: now.to_string(), outcome: None, chosen: None, resumed: None, ..self.clone() }
+        Line { id: uuid(), at: now.to_string(), outcome: None, chosen: None, resumed: None, over: false, ..self.clone() }
     }
 
     /// `next`, asking again without what `not` undoes (D12): the sentence
@@ -194,6 +203,11 @@ impl Line {
         matches!(&self.decision, Some(Decision::Started(_))) || matches!(&self.decision, Some(Decision::Sent(s)) if s.act != Act::Withdraw)
     }
 
+    /// Whether it shows a session at work, with buttons to act on it.
+    fn live(&self) -> bool {
+        self.works() && !self.said().buttons.is_empty()
+    }
+
     /// Whether it is the message that said a session's end (`outcome`).
     fn says_an_end(&self) -> bool {
         self.decision.is_none() && self.outcome.is_some()
@@ -213,7 +227,7 @@ impl Line {
         };
         match &self.chosen {
             Some(what) => Said { text: telegram::chosen(&s.text, what), buttons: Vec::new() },
-            None if self.outcome.is_some() && !self.says_an_end() => Said { buttons: Vec::new(), ..s },
+            None if self.over || (self.outcome.is_some() && !self.says_an_end()) => Said { buttons: Vec::new(), ..s },
             None => s,
         }
     }
@@ -477,6 +491,10 @@ pub fn word(dir: &Path, text: &str, at: Timestamp, direct: Direct<'_>, now: Time
     let (id, said) = super::follow::newest(dir)?;
     // Typed after it was said, by Telegram's clock, which has whole seconds.
     if at.as_second() < said.as_second() || at > said + WORD_FOR {
+        return None;
+    }
+    // Another question is open: the word could be its answer.
+    if super::questions::any_open(dir, now) || super::rings::prompted(dir) {
         return None;
     }
     let asked = || {
@@ -766,6 +784,40 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
     }
     all.save(dir)?;
     // Not to be said after all: not told either, so a report made again is.
+    super::follow::say_all(dir, sends, now).inspect_err(|_| drop(before.save(dir)))
+}
+
+/// Whether a route line still shows work with buttons to act on it.
+pub fn any_live(dir: &Path, now: Timestamp) -> bool {
+    Lines::load(dir, now).lines.iter().any(Line::live)
+}
+
+/// The lines whose work another machine ran to its end, by the sessions it
+/// announces (`held`, those with no worktree here): each keeps its words and
+/// loses its buttons. That machine says the end itself. A line that messaged
+/// a session is over once a turn ended after it, by the two machines' clocks.
+/// A session no machine announces may be on one that is away: nothing is
+/// known of it, and its lines stay as they are.
+pub fn ended_elsewhere(dir: &Path, held: &[HeldSession], now: Timestamp) -> std::io::Result<()> {
+    let over = |l: &Line| {
+        let its = |h: &HeldSession| h.worktree.is_empty() && l.session.is_some() && (l.session.as_ref() == Some(&h.session) || l.session == h.accepted_as);
+        let began = matches!(&l.decision, Some(Decision::Started(_)));
+        let since = |ms: i64| began || l.at.parse::<Timestamp>().is_ok_and(|at| ms >= at.as_millisecond());
+        held.iter().any(|h| its(h) && matches!(h.state, SessionState::Idle | SessionState::Failed) && h.ended_ms.is_some_and(since))
+    };
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = Lines::load(dir, now);
+    let closed: Vec<usize> = (0..all.lines.len()).filter(|&i| all.lines[i].live() && over(&all.lines[i])).collect();
+    if closed.is_empty() {
+        return Ok(());
+    }
+    let before = Lines { lines: all.lines.clone() };
+    let mut sends = Vec::new();
+    for i in closed {
+        all.lines[i].over = true;
+        sends.push(all.lines[i].edit());
+    }
+    all.save(dir)?;
     super::follow::say_all(dir, sends, now).inspect_err(|_| drop(before.save(dir)))
 }
 

@@ -611,6 +611,15 @@ pub fn waiting(dir: &Path, now: Timestamp) -> Vec<Waiting> {
     v
 }
 
+/// Whether a question is open on this machine: a decision on its lists (a
+/// question held here, an agent's own, a permission prompt), or a question
+/// held that is on none (a secret). Yes when that can't be read.
+pub fn any_open(dir: &Path, now: Timestamp) -> bool {
+    let (Ok(held), Ok(lists)) = (read(dir), Store::read(dir, now)) else { return true };
+    let unlisted = |h: &Held| h.decision.as_deref().and_then(|id| lists.decision(id)).is_none();
+    lists.decisions().iter().any(|d| d.state == DecisionState::Open) || held.held.iter().any(unlisted)
+}
+
 /// Whether `gruntas status` offers Telegram now (D17): `machines` of the
 /// person's, two or more, no phone paired (`phone`), the offer neither
 /// shown nor declined, and a question that has waited `OFFER_AFTER`.

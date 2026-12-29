@@ -273,6 +273,10 @@ struct Stall {
     words: Option<String>,
     #[serde(default)]
     rung: bool,
+    /// Whether it is a prompt at its terminal (a tool to allow, a question
+    /// to answer), not its agent's own words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    prompt: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -405,6 +409,12 @@ pub fn nonce_for(dir: &Path, class: Class, item: Item, event: &str, now: Timesta
         n.rung.push(Kept { nonce: nonce.clone(), class, item, at: now.to_string(), digest, said: None });
         nonce
     })
+}
+
+/// Whether a session's prompt, answered only at its terminal, rang and still
+/// waits there. Yes when that can't be read.
+pub fn prompted(dir: &Path) -> bool {
+    load::<Outbox>(dir, FILE).map_or(true, |o| o.stalls.values().any(|s| s.rung && s.prompt))
 }
 
 /// The answer to `ring { nonce }` at `now`: what it names, or
@@ -754,13 +764,14 @@ fn stalls(dir: &Path, n: &mut Nonces, o: &mut Outbox, held: &[&Decision], tasks:
     let mut waits: BTreeMap<&str, (&Task, String)> = BTreeMap::new();
     for t in tasks.iter().filter(|t| t.status.state == TaskState::InputRequired) {
         let words = waits_for(t);
-        let s = o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), words: words.clone(), rung: false });
+        let s = o.stalls.entry(t.id.clone()).or_insert_with(|| Stall { since: now.to_string(), words: words.clone(), rung: false, prompt: false });
         // Waiting for something else now: a wait of its own.
         if s.words.is_some() && words.is_some() && s.words != words {
-            *s = Stall { since: now.to_string(), words: words.clone(), rung: false };
+            *s = Stall { since: now.to_string(), words: words.clone(), rung: false, prompt: false };
         } else if words.is_some() {
             s.words.clone_from(&words);
         }
+        s.prompt = t.metadata.gruntas.waiting_on.is_some();
         if let Some(words) = words {
             waits.insert(&t.id, (t, words));
         }

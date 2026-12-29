@@ -755,8 +755,14 @@ impl Desk {
         if took {
             self.last = Some(Instant::now());
         }
+        // The person's sessions: for the pinned count, and for work of this
+        // chat's that another machine runs, whose end only that one says.
+        let held = if on || (self.takes != Takes::Items && super::chat_route::any_live(&self.dir, now)) { host.sessions() } else { None };
+        if let Some(held) = &held {
+            let _ = super::chat_route::ended_elsewhere(&self.dir, held, now);
+        }
         // The pinned count, on the assistant's machine only (D17): one pin.
-        if on && let Some(held) = host.sessions() {
+        if on && let Some(held) = held {
             let _ = super::chat_route::pin(&self.dir, Counts::of(&held), now);
         } else if self.takes != Takes::Items && !on {
             let _ = super::chat_route::unpin(&self.dir, now);
@@ -976,7 +982,7 @@ impl Desk {
 /// When the yes or no in `u` was typed, if it is a message of its own and no
 /// session of another machine waits on the person: that machine asked it in
 /// the chat, and whether since the start was asked about is not known here.
-/// What this machine asked is (`follow::newest`). None also while the
+/// What this machine asked is (`chat_route::word`). None also while the
 /// sessions can't be read.
 fn typed_word(host: &dyn Host, u: &ChatUpdate) -> Option<Timestamp> {
     let chat::ChatInput::Text { text, .. } = &u.input else { return None };

@@ -170,12 +170,12 @@ fn unlabelled(s: &str) -> &str {
 }
 
 /// The title of the PR of a session titled `title`, started on `asked`: that
-/// title, and where it was cut, more of the sentence, on whole words, at
+/// title, and only where it was cut, more of the sentence, on whole words, at
 /// most [`MAX_PR_TITLE`] characters. A first word longer than that (a link)
 /// stays whole.
 pub fn pr_title(title: &str, asked: Option<&str>) -> String {
     let short = clean(title);
-    let full = asked.map(clean).map(|a| capitalised(unlabelled(&a))).filter(|f| f.starts_with(&short));
+    let full = asked.map(clean).map(|a| capitalised(unlabelled(&a))).filter(|f| cut(f, MAX_TITLE) == short);
     let Some(full) = full else { return short };
     let first = full.split(' ').next().unwrap_or_default();
     if first.chars().count() > MAX_PR_TITLE { cut(first, MAX_PR_WORD) } else { cut(&full, MAX_PR_TITLE) }
@@ -412,7 +412,9 @@ mod tests {
         assert_eq!(short, "Refactor the session store so every");
         assert_eq!(pr_title(&short, Some(asked)), "Refactor the session store so every write goes through one lock, and say");
         assert_eq!(pr_title("Fix the login test", Some("fix the login test")), "Fix the login test");
-        // The project phrase went from the middle: the title as it is.
+        // The project phrase went, from the end or the middle: the title as
+        // it is.
+        assert_eq!(pr_title("Fix the login test", Some("fix the login test in gruntas")), "Fix the login test");
         assert_eq!(pr_title("Fix the bug, then ship it", Some("fix the bug in gruntas, then ship it")), "Fix the bug, then ship it");
         assert_eq!(pr_title("Fix the login test", None), "Fix the login test");
         // One word longer than a title is cut in the title, never here.
