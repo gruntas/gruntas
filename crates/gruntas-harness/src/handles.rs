@@ -26,13 +26,18 @@
 //! (`collecting`), nobody else says it, in any process. A message nobody took is
 //! sent again under the same id, which the reader acts on once: by whoever
 //! drove the task, then by the server for as long as the record is kept, so
-//! a session away as its task ended hears of it when it is back.
+//! a session away as its task ended hears of it when it is back. One started
+//! from a sentence is the start path's (`sync::start`) to run and to take up
+//! again when it was cut short: its end is never what starts it a second
+//! time (`say`).
 
 use crate::detached::{hold, held, load, write, Lock, Starter};
+use crate::sync::direction;
 use crate::sync::god::{inbox, run, Target};
 use crate::sync::handoff::Bundle;
 use crate::sync::placement::{JobAt, TaskSpec};
-use gruntas_client::host_command::{session_id_shaped, HostAnswer};
+use gruntas_client::direction::SessionState;
+use gruntas_client::host_command::{refusal, session_id_shaped, HostAnswer};
 use gruntas_client::protocol::{Origin, OriginKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -372,10 +377,7 @@ pub fn tell(p: &Post, dir: &Path) -> bool {
             let m = inbox::Steer::Message { id: h.message.clone(), text, origin, at: jiff::Timestamp::now().to_string() };
             inbox::deliver_in(&p.daemon, session, &m, p.wait, unread)
         }
-        Ok(Target::GruntasRun) => {
-            let socket = crate::detached::socket_of(Some(&p.home), session).unwrap_or_else(|| p.daemon.join(crate::daemon::SOCKET));
-            run::wake(&socket, &p.version, &p.sessions, session, &crate::neutral::steer_framed(&text, &origin))
-        }
+        Ok(Target::GruntasRun) => say(p, session, &crate::neutral::steer_framed(&text, &origin)),
         Err(refused) => refused,
     };
     match answer {
@@ -390,6 +392,26 @@ pub fn tell(p: &Post, dir: &Path) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+/// `text` given to `session`, one gruntas runs. Started from a sentence, it
+/// takes it in a turn that runs; else the server's start path begins one for
+/// it (`direction::told`), once nothing of the session is to be taken up
+/// again, and never beside that. One the person stopped, or whose harness
+/// died, begins nothing more: its end waits to be collected.
+fn say(p: &Post, session: &str, text: &str) -> HostAnswer {
+    let socket = crate::detached::socket_of(Some(&p.home), session).unwrap_or_else(|| p.daemon.join(crate::daemon::SOCKET));
+    let wake = |begins| run::wake(&socket, &p.version, &p.sessions, session, text, begins);
+    let taken = || HostAnswer::Delivered { session: session.to_string() };
+    match direction::state_in(&p.daemon, session) {
+        Ok(None) => wake(true),
+        Ok(Some(SessionState::Ended | SessionState::Failed)) => taken(),
+        Ok(Some(_)) => match wake(false) {
+            HostAnswer::Refused { code, .. } if code == refusal::NOTHING_RUNNING && direction::told(session, text) => taken(),
+            answer => answer,
+        },
+        Err(e) => HostAnswer::refused("host_failed", e),
     }
 }
 

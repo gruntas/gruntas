@@ -18,7 +18,7 @@
 //! entry pruned, which the start keeps so a dropped oldest entry is no
 //! prune.
 //!
-//! Kept in `FILE` beside the daemon's other state: a first line saying
+//! Kept in `FILE`, past a reboot (`daemon::lasting`): a first line saying
 //! where the chain starts, then one entry a line, appended. Entries older
 //! than `KEPT` are pruned as the ledger opens and as it is written, and
 //! never served. Other devices read it in pages, newest first, through the
@@ -81,6 +81,7 @@ impl Ledger {
     /// The ledger as written, for reading: nothing is pruned or changed.
     /// None written is empty.
     pub fn read(dir: &Path) -> std::io::Result<Ledger> {
+        let dir = &crate::daemon::lasting::at(dir, FILE);
         let (start, entries) = load(&dir.join(FILE))?;
         Ok(Ledger { dir: dir.to_path_buf(), held: Mutex::new(Held { start, entries, failed: None }) })
     }
@@ -106,6 +107,7 @@ impl Ledger {
     /// the new one starts by citing `head`; so is one that does not read.
     /// Set-aside ledgers older than `KEPT` are removed.
     pub fn adopt(dir: &Path, head: &str, now: Timestamp) -> std::io::Result<Ledger> {
+        let dir = &crate::daemon::lasting::at(dir, FILE);
         let aside = dir.join(format!("{FILE}.{}.old", now.as_nanosecond()));
         let ledger = match Ledger::read(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {

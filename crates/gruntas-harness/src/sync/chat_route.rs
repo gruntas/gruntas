@@ -25,6 +25,12 @@
 //! words, without buttons. A stop is only the edit. A turn may end before
 //! the line that began it is kept: that line is said with its end (`say`).
 //!
+//! **Taken up again** (`End::Resumed`). A session a restart, a crash or a
+//! hang cut short is said once more too, on a line of its own that shows it
+//! at work (`Line::resumed`), with `[Stop]`; its end edits that line as any
+//! other. One given up on (`End::GaveUp`) ends as a failure does, with
+//! `[Try again]`: the session told to go on, on a new line.
+//!
 //! **Undo (D12).** `[Wrong place]` and `[Not that one]` send the sentence
 //! again with `Request::not` naming what to undo, and none of the answers
 //! the undone request carried (`direction::Not`), so the action stops or
@@ -48,8 +54,9 @@
 //!
 //! Nothing here logs what the person wrote.
 
+use crate::daemon::lasting;
 use gruntas_client::chat::{Button, ChatInput, ChatItem, ChatSend, ChatUpdate, VIA};
-use gruntas_client::direction::hooks::{End, HeldSession, Outcome};
+use gruntas_client::direction::hooks::{End, HeldSession, Outcome, GO_ON};
 use gruntas_client::direction::telegram::{self, Counts, Said, Tap};
 use gruntas_client::direction::{Act, Answer, AskKind, Decision, Entrance, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
 use jiff::Timestamp;
@@ -111,13 +118,17 @@ pub struct Line {
     /// this line shows none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_below: bool,
+    /// It said the session was taken up again: what it shows until the
+    /// session ends or is stopped, in place of its decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<Outcome>,
     /// When it was said first, RFC 3339.
     pub at: String,
 }
 
 impl Line {
     fn new(message: i64, sentence: &str, now: Timestamp) -> Line {
-        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, told_below: false, at: now.to_string() }
+        Line { id: uuid(), message, sentence: sentence.to_string(), answers: Vec::new(), not: None, reply_to: None, decision: None, session: None, title: None, project: None, outcome: None, told_below: false, resumed: None, at: now.to_string() }
     }
 
     /// The request this line sends the action: its sentence, from the chat,
@@ -137,6 +148,7 @@ impl Line {
             (self.session, self.title, self.project) = (Some(s.session.clone()), Some(s.title.clone()), Some(s.project.clone()));
         }
         self.decision = Some(d);
+        self.resumed = None;
     }
 
     /// `held`'s end `o` shown from now on.
@@ -156,7 +168,7 @@ impl Line {
     }
 
     fn said(&self) -> Said {
-        if let Some(o) = &self.outcome {
+        if let Some(o) = self.outcome.as_ref().or(self.resumed.as_ref()) {
             let s = telegram::outcome(o, self.title.as_deref().unwrap_or_default(), self.project.as_deref().unwrap_or_default());
             return if self.told_below { Said { buttons: Vec::new(), ..s } } else { s };
         }
@@ -189,7 +201,7 @@ struct Lines {
 impl Lines {
     /// As kept, less those older than `KEPT`; none when unreadable.
     fn load(dir: &Path, now: Timestamp) -> Lines {
-        let mut l: Lines = std::fs::read(dir.join(LINES)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut l: Lines = std::fs::read(lasting::path(dir, LINES)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         l.lines.retain(|x| x.at.parse::<Timestamp>().is_ok_and(|at| now < at + KEPT));
         l
     }
@@ -198,7 +210,7 @@ impl Lines {
     fn save(&self, dir: &Path) -> std::io::Result<()> {
         let over = self.lines.len().saturating_sub(MOST);
         let b = serde_json::to_vec(&serde_json::json!({ "lines": &self.lines[over..] })).map_err(std::io::Error::other)?;
-        crate::daemon::registry::write_private(dir, LINES, &b)
+        crate::daemon::registry::write_private(&lasting::at(dir, LINES), LINES, &b)
     }
 
     /// Whether `session`'s end `o` was said already: by the end's own id,
@@ -356,7 +368,7 @@ const WAITS: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 const MOST_WAITING: usize = 200;
 
 fn waiting_all(dir: &Path, now: Timestamp) -> Vec<(String, String)> {
-    let mut all: Vec<(String, String)> = std::fs::read(dir.join(WAITING)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut all: Vec<(String, String)> = std::fs::read(lasting::path(dir, WAITING)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     all.retain(|(_, at)| at.parse::<Timestamp>().is_ok_and(|at| now < at + WAITS));
     all
 }
@@ -378,7 +390,7 @@ pub fn wait(dir: &Path, id: &str, now: Timestamp) -> std::io::Result<()> {
     let over = all.len().saturating_sub(MOST_WAITING);
     all.drain(..over);
     let b = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
-    crate::daemon::registry::write_private_synced(dir, WAITING, &b)
+    crate::daemon::registry::write_private_synced(&lasting::at(dir, WAITING), WAITING, &b)
 }
 
 /// What unplaced text says on a machine that is not the assistant's (D16):
@@ -457,6 +469,16 @@ fn tapped(dir: &Path, mut line: Line, tap: Tap, direct: Direct<'_>, since: &[Str
                 Some(url) => plain(dir, &url, now),
                 None => Ok(()),
             },
+            // Its session told to go on, once: this message gives up its
+            // button, and a new one says what came of it.
+            Tap::TryAgain => {
+                line.told_below = true;
+                say(dir, &mut line, false, since, now)?;
+                let mut again = Line::new(line.message, GO_ON, now);
+                again.reply_to = line.session.clone();
+                again.shows(asked!(dir, direct, now, again.request()));
+                say(dir, &mut again, true, since, now)
+            }
             Tap::FollowUp => {
                 let mut prompt = Line::new(line.message, "", now);
                 (prompt.reply_to, prompt.session, prompt.title, prompt.project) = (line.session.clone(), line.session.clone(), line.title.clone(), line.project.clone());
@@ -533,6 +555,8 @@ fn replied(dir: &Path, mut line: Line, (message, text): (i64, &str), direct: Dir
 ///   outcome's buttons, which the edited lines then leave to it: an edit
 ///   makes no phone ring. Once per end (`Lines::told`).
 /// - A stop is the person's own: the lines are edited, and nothing new said.
+/// - One taken up again is no end: a line of its own says so, at work, and
+///   those that show it at work stay as they are.
 pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> std::io::Result<()> {
     let Some(Origin::Chat { chat, message }) = &held.origin else { return Ok(()) };
     if chat != VIA {
@@ -546,6 +570,15 @@ pub fn outcome(dir: &Path, o: &Outcome, held: &HeldSession, now: Timestamp) -> s
         return Ok(());
     }
     let before = Lines { lines: all.lines.clone() };
+    if o.ended.end == End::Resumed {
+        let mut line = Line::new(*message, "", now);
+        line.shows(Decision::Started(super::start::session_ref(held)));
+        line.resumed = Some(o.clone());
+        let send = line.first();
+        all.lines.push(line);
+        all.save(dir)?;
+        return super::follow::say(dir, send, now).inspect_err(|_| drop(before.save(dir)));
+    }
     let rings = o.ended.end != End::Stopped;
     let mut sends = Vec::new();
     for i in all.to_edit(held, *message, rings) {
@@ -583,7 +616,7 @@ struct Pinned {
 
 fn pinned_write(dir: &Path, p: &Pinned) -> std::io::Result<()> {
     let b = serde_json::to_vec(p).map_err(std::io::Error::other)?;
-    crate::daemon::registry::write_private(dir, PIN, &b)
+    crate::daemon::registry::write_private(&lasting::at(dir, PIN), PIN, &b)
 }
 
 /// What the pinned count says once this machine is no longer the
@@ -596,7 +629,7 @@ pub const PIN_MOVED: &str = "The count moved with the assistant to its machine";
 /// nothing runs.
 pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    let kept: Option<Pinned> = std::fs::read(dir.join(PIN)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let kept: Option<Pinned> = std::fs::read(lasting::path(dir, PIN)).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let text = counts.pin();
     let mut p = match kept {
         Some(p) if p.text == text && p.pinned => return Ok(()),
@@ -631,9 +664,9 @@ pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
 /// count is pinned afresh if the assistant comes back.
 pub fn unpin(dir: &Path, now: Timestamp) -> std::io::Result<()> {
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(p) = std::fs::read(dir.join(PIN)).ok().and_then(|b| serde_json::from_slice::<Pinned>(&b).ok()) else { return Ok(()) };
+    let Some(p) = std::fs::read(lasting::path(dir, PIN)).ok().and_then(|b| serde_json::from_slice::<Pinned>(&b).ok()) else { return Ok(()) };
     super::follow::say(dir, ChatSend::Edit { of: p.id, label: None, text: PIN_MOVED.into(), buttons: Vec::new() }, now)?;
-    std::fs::remove_file(dir.join(PIN))
+    std::fs::remove_file(lasting::path(dir, PIN))
 }
 
 /// Whether a route line was said for the person's chat message `message`.

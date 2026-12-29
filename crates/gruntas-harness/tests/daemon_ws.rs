@@ -1480,13 +1480,14 @@ fn begun(home: &Home) -> String {
     rt().block_on(async { home.client().await.execute(home.prompt("start", PermissionMode::Default), tokio::sync::mpsc::channel(1024).0).await.unwrap().unwrap().session_id })
 }
 
-/// OC02: SIGTERM in the middle of a held session's turn. Its end says that
-/// gruntas stopped, not that the session failed by itself, and the session
-/// is written idle: once the daemon is back, over the store opened again,
-/// it takes a message, which runs.
+/// OC02, OC04: SIGTERM in the middle of a held session's turn, as an
+/// update's restart sends it. Nothing is said to have failed, and the
+/// session is written idle: once the daemon is back, over the store opened
+/// again, the turn is taken up again with "continue", in the same session,
+/// once, and that is said; and it takes a message, which runs.
 #[test]
 fn oc02_a_turn_the_daemons_stop_ended_leaves_its_session_taking_messages() {
-    use gruntas_client::direction::hooks::HeldSessions;
+    use gruntas_client::direction::hooks::{HeldSession, HeldSessions, Profile};
     use gruntas_client::direction::{End, Harness, SessionState};
     use gruntas_harness::sync::held_store::{self, HeldStore};
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -1494,25 +1495,58 @@ fn oc02_a_turn_the_daemons_stop_ended_leaves_its_session_taking_messages() {
     let ok = fake::answer("ok");
     // `carry on` first: that message also says again what the interrupted
     // turn was asked.
-    let home = Home::new("held-sigterm", Some(&format!("@when carry on\n{ok}\n---\n@when start\n{ok}\n---\n@when go on\n@await-interrupt\n{interrupted}\n")));
+    let home = Home::new("held-sigterm", Some(&format!("@when carry on\n{ok}\n---\n@when continue\n{ok}\n---\n@when start\n{ok}\n---\n@when go on\n@await-interrupt\n{interrupted}\n")));
     let (kept, sessions) = (home.root.join("held"), log::sessions_dir(&home.env()).unwrap());
     std::fs::create_dir_all(&kept).unwrap();
     let daemon = home.serve(ws::HEARTBEAT, Caps::default());
     let session = begun(&home);
     let store = HeldStore::open(&kept);
-    store.put(held::idle(&session, Harness::Claude, &home.repo()));
+    store.put(HeldSession { profile: Profile::Safe, ..held::idle(&session, Harness::Claude, &home.repo()) });
     let running = held::Held::new(Arc::new(store), home.socket(), sessions.clone());
     running.send(&session, "go on");
     assert!(std::process::Command::new("kill").args(["-TERM", &std::process::id().to_string()]).status().unwrap().success());
-    assert_eq!(running.told(1), [(End::Failed, Some("gruntas stopped before it finished".to_string()))]);
     daemon.join().unwrap().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running.store.get(&session).unwrap().state == SessionState::Running {
+        assert!(Instant::now() < deadline, "the turn's end was never taken");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(running.told(0), [], "the next daemon's to say");
     assert_eq!(held_store::read(&kept).unwrap()[0].state, SessionState::Idle, "as it is on disk, before a restart reads it");
 
     let daemon = home.serve(ws::HEARTBEAT, Caps::default());
-    let again = held::Held::new(Arc::new(HeldStore::open(&kept)), home.socket(), sessions);
+    let again = held::Held::new(Arc::new(HeldStore::open(&kept)), home.socket(), sessions.clone());
+    again.take_up();
+    let resumed = (End::Resumed, Some("gruntas restarted, so it goes on where it was".to_string()));
+    assert_eq!(again.told(2), [resumed.clone(), (End::Done, None)]);
     again.send(&session, "carry on");
-    assert_eq!(again.told(1), [(End::Done, None)]);
+    assert_eq!(again.told(3), [resumed, (End::Done, None), (End::Done, None)]);
     assert_eq!(again.store.get(&session).unwrap().state, SessionState::Idle);
+    let said = std::fs::read_to_string(sessions.join(&session).join(log::EVENTS_FILE)).unwrap();
+    assert_eq!(said.matches(r#""text":"continue""#).count(), 1, "taken up once, in its own session");
+    daemon.join().unwrap().unwrap();
+}
+
+/// OC04: a turn whose harness goes silent is interrupted once it has been
+/// quiet long enough, and taken up again in the same session, once; silent
+/// again, it is given up on, and that is said with why.
+#[test]
+fn oc04_a_turn_gone_silent_is_interrupted_and_taken_up_once() {
+    use gruntas_client::direction::fake::FakeHeld;
+    use gruntas_client::direction::hooks::{HeldSession, Profile};
+    use gruntas_client::direction::{End, Harness, SessionState};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let interrupted = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"{{SESSION}}"}"#;
+    let silent = format!("@await-interrupt\n{interrupted}");
+    let home = Home::new("held-silent", Some(&format!("@when start\n{}\n---\n@when go on\n{silent}\n---\n@when continue\n{silent}\n", fake::answer("ok"))));
+    let daemon = home.serve(ws::HEARTBEAT, Caps::default());
+    let session = begun(&home);
+    let store = Arc::new(FakeHeld::with(vec![HeldSession { profile: Profile::Safe, ..held::idle(&session, Harness::Claude, &home.repo()) }]));
+    let held = held::Held::quiet_for(Duration::from_millis(1500), store, home.socket(), log::sessions_dir(&home.env()).unwrap());
+    held.send(&session, "go on");
+    let why = |s: &str| Some(s.to_string());
+    assert_eq!(held.told(2), [(End::Resumed, why("It went quiet for too long, so it was interrupted and goes on where it was")), (End::GaveUp, why("It went quiet for too long again"))]);
+    assert_eq!(held.store.get(&session).unwrap().state, SessionState::Idle);
     daemon.join().unwrap().unwrap();
 }
 
