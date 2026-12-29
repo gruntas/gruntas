@@ -1,5 +1,6 @@
-//! Shipping a session's PR from the chat, as words and buttons (OC12). Pure:
-//! what gruntas does with them is the harness's (`sync::ship`).
+//! Shipping a session's PR from the chat, and the steps after its merge, as
+//! words and buttons (OC12, OC13). Pure: what gruntas does with them is the
+//! harness's (`sync::ship`).
 //!
 //! - **"Ship it"** ([`asks`]): a message that is nothing but the request to
 //!   merge a PR, by its form: "ship it", "ok, merge the PR", "land #42 when
@@ -11,7 +12,11 @@
 //!   of: "nothing was released", "why isn't it merged?". With anything else
 //!   in it, it may be work, and is not this.
 //!
-//! Neither merges anything: whoever holds the bot's token can type both.
+//! - **"Deploy it"** ([`asks_step`]): the same for one of the steps the person
+//!   named for a repository, by its name: "deploy it", "release #42", "run
+//!   staging", "deploy".
+//!
+//! None merges or runs anything: whoever holds the bot's token can type each.
 //! They ask, and the approval is Face ID's (`sync::ship`).
 
 /// The prefix of every reference a ship message's button carries.
@@ -22,7 +27,7 @@ pub const PREFIX: &str = "ship:";
 pub const TOLD: &str = "gruntas started this session from the person's chat. You cannot merge, release or deploy from here, and you do not need to: when your turn ends, gruntas pushes your branch and opens or updates its pull request, and gruntas merges, releases and deploys, only with the person's approval. Do not prepare a release, write a release commit or bump a version unless the task itself asks for that. A message saying that something is not merged, released or deployed yet is not a request for work: say that the pull request waits for the person's approval, and change nothing.";
 
 /// What a ship message's button does when pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
     /// `[Ship]`: ask to ship the message's PR.
     Ship,
@@ -30,13 +35,16 @@ pub enum Press {
     Pick(u8),
     /// `[Send to the session]`: what failed, as a message to the session.
     Fix,
+    /// `[Deploy]`, `[Try again]`: ask to run the step of this name.
+    Step(String),
 }
 
 impl Press {
     /// The reference its button carries, within the chat's `MAX_REFERENCE`.
-    pub fn reference(self) -> String {
+    pub fn reference(&self) -> String {
         match self {
             Press::Ship => format!("{PREFIX}ask"),
+            Press::Step(name) => format!("{PREFIX}step:{name}"),
             Press::Pick(i) => format!("{PREFIX}pick:{i}"),
             Press::Fix => format!("{PREFIX}fix"),
         }
@@ -48,6 +56,7 @@ impl Press {
         Some(match reference.strip_prefix(PREFIX)? {
             "ask" => Press::Ship,
             "fix" => Press::Fix,
+            other if other.starts_with("step:") => Press::Step(other.strip_prefix("step:").filter(|n| shaped(n))?.to_string()),
             other => Press::Pick(other.strip_prefix("pick:")?.parse().ok().filter(|i| usize::from(*i) < crate::chat::MAX_BUTTONS)?),
         })
     }
@@ -198,6 +207,68 @@ impl Which {
     }
 }
 
+/// The longest name of a step: its button's reference holds it.
+pub const MAX_STEP: usize = 20;
+/// Words a step is not named: the chat's own, or said for something else.
+const NOT_A_STEP: [&str; 20] = ["it", "this", "that", "them", "these", "pr", "off", "new", "stop", "start", "status", "help", "cancel", "undo", "done", "why", "what", "run", "step", "session"];
+
+fn shaped(name: &str) -> bool {
+    (1..=MAX_STEP).contains(&name.len()) && !name.ends_with('-') && name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Why `name` can't name a step; none when it can: short, and a word that,
+/// written alone in the chat, asks for it and for nothing else.
+pub fn not_a_step(name: &str) -> Option<String> {
+    if !shaped(name) {
+        return Some(format!("a step's name is 1 to {MAX_STEP} lowercase letters, digits and dashes, from a letter to a letter or digit"));
+    }
+    let its = asks_step(name, &[name], &[]).is_some_and(|a| a.step == name && !a.which.names());
+    let taken = NOT_A_STEP.contains(&name) || asks(name).is_some() || about_delivery(name) || !its;
+    taken.then(|| format!("{name:?} already means something else in the chat: name the step another word, like deploy or release"))
+}
+
+/// A step's name as a button and a sentence's start have it: "Deploy".
+pub fn step_title(name: &str) -> String {
+    let mut c = name.chars();
+    c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+}
+
+/// A request to run a step: its name, and what it is asked for, a PR or a
+/// repository; nothing named is the one in question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsksStep {
+    pub step: String,
+    pub which: Which,
+}
+
+/// `text` as a request to run one of the `steps`, or to deploy or release,
+/// which are asked for before anyone set them; none when it is anything
+/// else, or anything more. `repositories`: the names one may be asked for by.
+pub fn asks_step(text: &str, steps: &[&str], repositories: &[&str]) -> Option<AsksStep> {
+    let all = words(text);
+    let mut t: Vec<&str> = all.iter().map(String::as_str).collect();
+    while t.first().is_some_and(|w| BEFORE.contains(w)) {
+        t.remove(0);
+    }
+    while t.last().is_some_and(|w| AFTER.contains(w)) {
+        t.pop();
+    }
+    let t = match t.as_slice() {
+        ["run", "the", rest @ ..] | ["run", rest @ ..] => rest,
+        t => t,
+    };
+    // The longest name first: "deploy staging" is not a "deploy".
+    let mut names: Vec<(&str, Vec<String>)> = steps.iter().chain(&["deploy", "release"]).map(|n| (*n, words(n))).collect();
+    names.sort_by_key(|(_, w)| std::cmp::Reverse(w.len()));
+    names.into_iter().find_map(|(name, its)| {
+        let said = t.len() >= its.len() && t.iter().zip(&its).all(|(a, b)| a == b);
+        let object = on_target(t.get(its.len()..).filter(|_| said)?);
+        let object = if let ["step", rest @ ..] = object { rest } else { object };
+        let repository = || repositories.iter().any(|r| words(r) == object).then(|| Which { number: None, words: object.iter().map(|w| w.to_string()).collect() });
+        which(object).or_else(repository).map(|which| AsksStep { step: name.to_string(), which })
+    })
+}
+
 /// What a message about delivery is made of, beside what follows.
 const CLOSED: [&str; 72] = [
     "it", "its", "this", "that", "thats", "is", "isnt", "was", "wasnt", "are", "arent", "has", "hasnt", "have", "havent", "had", "been", "be", "being", "did", "didnt", "does", "doesnt", "will", "wont", "not", "no", "nope", "none", "nothing", "never", "why", "when", "how", "come",
@@ -273,6 +344,39 @@ mod tests {
         }
     }
 
+    /// OC13: a step is asked for by its name, on "it", a PR or a repository;
+    /// a step whose name starts with another's is not that one.
+    #[test]
+    fn oc13_a_steps_name_asks_for_it() {
+        let ask = |t: &str| asks_step(t, &["deploy", "deploy-staging", "docs"], &["cloud", "my-app"]);
+        for t in ["deploy it", "Deploy it!", "deploy", "ok, deploy it now please", "can you deploy it?", "deploy the changes", "run deploy", "run the deploy step", "deploy to production", "deploy it to prod", "deploy that PR", "deploy again"] {
+            assert_eq!(ask(t), Some(AsksStep { step: "deploy".into(), which: Which::default() }), "{t}");
+        }
+        for (t, step) in [("release it", "release"), ("Release", "release"), ("docs", "docs"), ("deploy-staging", "deploy-staging"), ("deploy staging", "deploy-staging")] {
+            assert_eq!(ask(t).map(|a| a.step).as_deref(), Some(step), "{t}");
+        }
+        assert_eq!(ask("deploy #42").unwrap().which.number, Some(42));
+        assert_eq!(ask("deploy the login test PR").unwrap().which.words, ["login", "test"]);
+        assert_eq!(ask("deploy cloud").unwrap().which.words, ["cloud"]);
+        assert_eq!(ask("release my-app").unwrap().which.words, ["my", "app"]);
+        for t in ["deploy the new header", "don't deploy it", "deploy it and fix the footer", "should we deploy it?", "write a deploy script", "the deploy failed", "release notes", "deploy cloud functions", "is it deployed?", "staging", "", "yes"] {
+            assert_eq!(ask(t), None, "{t}");
+        }
+    }
+
+    /// OC13: a step takes no name that already asks for something else, or
+    /// that a button can't carry.
+    #[test]
+    fn oc13_a_step_takes_no_name_the_chat_uses() {
+        for name in ["deploy", "release", "docs", "deploy-prod", "v2", "staging"] {
+            assert_eq!(not_a_step(name), None, "{name}");
+        }
+        for name in ["", "ship", "merge", "land", "shipit", "yes", "ok", "it", "deployed", "deploy-now", "please-deploy", "stop", "Deploy", "2nd", "a b", "deploy-", "a=b", &"x".repeat(MAX_STEP + 1)] {
+            assert!(not_a_step(name).is_some(), "{name}");
+        }
+        assert_eq!(step_title("deploy-prod"), "Deploy-prod");
+    }
+
     /// OC12: a message about delivery is known by every word of it, and work
     /// to do is never one.
     #[test]
@@ -294,13 +398,13 @@ mod tests {
     /// A ship message's buttons are its own: no route line's, no chat press.
     #[test]
     fn oc12_a_press_reads_back_and_is_nobody_elses() {
-        for p in [Press::Ship, Press::Pick(0), Press::Pick(7), Press::Fix] {
+        for p in [Press::Ship, Press::Pick(0), Press::Pick(7), Press::Fix, Press::Step("deploy".into()), Press::Step("x".repeat(MAX_STEP))] {
             let r = p.reference();
             assert!(crate::chat::reference_shaped(&r));
             assert_eq!(Press::parse(&r), Some(p));
             assert_eq!((crate::chat::Press::parse(&r), super::super::telegram::Tap::parse(&r)), (None, None));
         }
-        for r in ["ship:pick:8", "ship:", "ship:merge", "ask", "dir:ship"] {
+        for r in ["ship:pick:8", "ship:", "ship:merge", "ask", "dir:ship", "ship:step:", "ship:step:Deploy", "ship:step:-x"] {
             assert_eq!(Press::parse(r), None, "{r}");
         }
     }
