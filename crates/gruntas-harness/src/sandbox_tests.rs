@@ -549,13 +549,7 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
     let (out, err) = bash(&r.wt, &scope, &format!("echo '* filter=evil' > '{}'", c.join("info/attributes").display()));
     assert!(err && out.contains(rofs) && !c.join("info/attributes").exists(), "<common>/info/attributes: {out}");
 
-    // Nor another repository's objects, by name or by a new directory where
-    // the old one was.
-    let alternates = c.join("objects/info/alternates");
-    let (out, err) = bash(&r.wt, &scope, &format!("echo /tmp > '{}'", alternates.display()));
-    assert!(err && out.contains(rofs) && !alternates.exists(), "<common>/objects/info/alternates: {out}");
-    let (out, err) = bash(&r.wt, &scope, &format!("cd '{}' && mv info old && mkdir info && echo /tmp > info/alternates", c.join("objects").display()));
-    assert!(err && !alternates.exists() && !c.join("objects/old").exists(), "<common>/objects/info, renamed: {out}");
+    no_objects_of_another_repository(&r, &scope);
 
     let head = read(&c.join("HEAD"));
     let (out, err) = bash(&r.wt, &scope, &format!("echo 'ref: refs/heads/gruntas/abcd1234' > '{}'", c.join("HEAD").display()));
@@ -615,6 +609,17 @@ fn wt4_a_gruntas_worktree_cannot_touch_what_runs_or_what_another_checkout_is_on(
     let (out, err) = bash(&r.wt, &scope, "git commit -q --allow-empty -m c");
     assert!(!err && git(&r.main, &["log", "-1", "--format=%s", "gruntas/abcd1234"]) == "c", "{out}");
     let _ = std::fs::remove_dir_all(&r.base);
+}
+
+/// OC01: nor another repository's objects, by name or by a new directory
+/// where the old one was.
+fn no_objects_of_another_repository(r: &Repo, scope: &Scope) {
+    let c = r.main.join(".git");
+    let alternates = c.join("objects/info/alternates");
+    let (out, err) = bash(&r.wt, scope, &format!("echo /tmp > '{}'", alternates.display()));
+    assert!(err && out.contains("Read-only file system") && !alternates.exists(), "<common>/objects/info/alternates: {out}");
+    let (out, err) = bash(&r.wt, scope, &format!("cd '{}' && mv info old && mkdir info && echo /tmp > info/alternates", c.join("objects").display()));
+    assert!(err && !alternates.exists() && !c.join("objects/old").exists(), "<common>/objects/info, renamed: {out}");
 }
 
 /// WT4, the reflogs and links of a gruntas worktree's sandbox: the rest of
