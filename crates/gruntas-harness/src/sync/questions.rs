@@ -611,6 +611,12 @@ pub fn waiting(dir: &Path, now: Timestamp) -> Vec<Waiting> {
     v
 }
 
+/// The sessions a question is held for in `dir`, on a list or on none (a
+/// secret), each by the id it asked under.
+pub fn asking(dir: &Path) -> std::io::Result<std::collections::HashSet<String>> {
+    Ok(read(dir)?.held.into_iter().map(|h| h.session).collect())
+}
+
 /// Whether a question is open on this machine: a decision on its lists (a
 /// question held here, an agent's own, a permission prompt), or a question
 /// held that is on none (a secret). Yes when that can't be read.

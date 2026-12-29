@@ -132,6 +132,8 @@ struct Machine {
     held: Arc<FakeHeld>,
     /// What reached the assistant.
     asked: Mutex<Vec<String>>,
+    /// The person's other machines can't be read.
+    unread: bool,
 }
 
 impl Host for Machine {
@@ -161,6 +163,9 @@ impl Host for Machine {
     fn sessions(&self) -> Option<Vec<HeldSession>> {
         Some(self.held.list())
     }
+    fn asked_elsewhere(&self) -> Option<bool> {
+        if self.unread { None } else { Some(self.held.list().iter().any(|h| h.worktree.is_empty() && h.state == SessionState::Waiting)) }
+    }
 }
 
 /// The chat and the machine it talks to, and the time there.
@@ -174,7 +179,7 @@ struct Chat {
 impl Chat {
     fn new(d: &Path, held: Arc<FakeHeld>, direct: impl Fn(Request) -> Decision + Send + Sync + 'static) -> Chat {
         let desk = Desk::new(d.to_path_buf()).paced(jiff::tz::TimeZone::UTC, Duration::from_millis(20), Duration::from_secs(10));
-        Chat { phone: Phone::default(), m: Machine { designated: true, direct: Box::new(direct), held, asked: Mutex::default() }, desk, now: noon() }
+        Chat { phone: Phone::default(), m: Machine { designated: true, direct: Box::new(direct), held, asked: Mutex::default(), unread: false }, desk, now: noon() }
     }
 
     fn pass(&mut self) {
@@ -427,7 +432,7 @@ fn oc11_a_yes_typed_for_a_start_starts_it_and_a_no_does_not() {
 #[test]
 fn oc11_a_yes_that_could_be_about_something_else_starts_nothing() {
     type Before = fn(&mut Chat, &Path);
-    let cases: [(&str, Before); 8] = [
+    let cases: [(&str, Before); 9] = [
         ("late", |c, _| c.now += SignedDuration::from_mins(10)),
         // A decision that needs Face ID, rung since.
         ("rung", |c, d| follow::sent(d, "a-ring", c.now).unwrap()),
@@ -444,7 +449,9 @@ fn oc11_a_yes_that_could_be_about_something_else_starts_nothing() {
             chat_route::waiting(d, None, c.now).unwrap();
             c.pass();
         }),
-        // Another machine's session asks in this chat too.
+        // Whether another machine's session asks here too is not known.
+        ("unread", |c, _| c.m.unread = true),
+        // One does.
         ("elsewhere", |c, _| c.m.held.put(HeldSession { state: SessionState::Waiting, worktree: String::new(), machine: "laptop".into(), ..fake::held_session() })),
     ];
     for (name, before) in cases {
@@ -533,6 +540,61 @@ fn oc11_a_yes_while_another_question_is_open_starts_nothing() {
         c.types("yes");
         assert_eq!(begun.load(Ordering::SeqCst), 1, "{name}: nothing else is open");
     }
+}
+
+/// A session on another machine that asks in the middle of its turn, after
+/// the start was asked about: it runs on in its own machine's record, and is
+/// announced as waiting, so a yes could be about its question and starts
+/// nothing. Once that is answered it runs again, and a yes starts the work.
+#[test]
+fn oc11_a_yes_while_another_machines_session_asks_starts_nothing() {
+    use gruntas_client::direction::HeldQuestion;
+    use gruntas_client::presence::Announcement;
+    use gruntas_client::protocol::Question;
+    use gruntas_harness::sync::direction::{announced_held, held_announced, held_to_announce, open_here, standing};
+    use gruntas_harness::sync::questions;
+    const BEFORE: &str = "0190f3c2-0000-7000-8000-00000000acce";
+    // What it asks, and the id it asks under: its own, or the one its start
+    // was accepted as.
+    let cases = [("question", false, SESSION), ("secret", true, SESSION), ("accepted", false, BEFORE)];
+    for ((name, secret, under), answered) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let laptop = dir(&format!("laptop-{name}-{answered}"));
+        let theirs = Arc::new(FakeHeld::with(vec![HeldSession { machine: "laptop".into(), accepted_as: Some(BEFORE.into()), ..fake::held_session() }]));
+        let announces = |c: &Chat| {
+            let a = Announcement { name: "laptop".into(), held: held_to_announce(&standing(&*theirs, Some(&laptop))), ..Default::default() };
+            held_announced(&a).into_iter().for_each(|h| c.m.held.put(h));
+        };
+        let (mut c, _, begun) = asking(&format!("studio-{name}-{answered}"));
+        announces(&c);
+        c.types("fix the login test");
+        let question = Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret };
+        let held = HeldQuestion { session: under.into(), title: "Fix the login test".into(), request: "req-1".into(), question };
+        questions::Hold::new(laptop.clone(), theirs.clone()).hold_at(held, c.now).unwrap();
+        assert_eq!(theirs.get(SESSION).unwrap().state, SessionState::Running, "its own record runs on");
+        announces(&c);
+        if answered {
+            questions::withdraw(&laptop, under, c.now).unwrap();
+            announces(&c);
+        }
+        c.types("yes");
+        let want = if answered { (1, vec![]) } else { (0, vec!["yes".to_string()]) };
+        assert_eq!((begun.load(Ordering::SeqCst), c.assistant_heard()), want, "{name}, answered: {answered}");
+    }
+    // As the daemon announces its own store; and questions that can't be read
+    // may be any running session's.
+    let laptop = dir("laptop-daemon");
+    let theirs = open_here(&laptop);
+    theirs.put(fake::held_session());
+    let announced = || announced_held().into_iter().map(|h| h.state).collect::<Vec<_>>();
+    assert_eq!(announced(), [SessionState::Running]);
+    let question = Question { id: "q".into(), header: String::new(), question: "Merge it?".into(), options: Vec::new(), multi_select: false, secret: false };
+    let held = HeldQuestion { session: SESSION.into(), title: "Fix the login test".into(), request: "req-1".into(), question };
+    questions::Hold::new(laptop.clone(), theirs).hold_at(held, noon()).unwrap();
+    assert_eq!(announced(), [SessionState::Waiting]);
+    questions::withdraw(&laptop, SESSION, noon()).unwrap();
+    assert_eq!(announced(), [SessionState::Running]);
+    std::fs::write(laptop.join(questions::FILE), "{nope").unwrap();
+    assert_eq!(announced(), [SessionState::Waiting]);
 }
 
 /// Work another machine runs: that machine says its end, and the line that

@@ -499,6 +499,12 @@ pub trait Host: Sync {
     fn sessions_now(&self) -> Option<Vec<HeldSession>> {
         self.sessions()
     }
+    /// Whether a session on another of the person's machines waits on them,
+    /// within seconds; None when that can't be told.
+    fn asked_elsewhere(&self) -> Option<bool> {
+        // Another machine's is held here with no worktree (`held_announced`).
+        Some(self.sessions()?.iter().any(|h| h.state == SessionState::Waiting && h.worktree.is_empty()))
+    }
     /// What each of `held`'s work came to, as this machine can tell within
     /// seconds.
     fn work(&self, held: &[HeldSession]) -> Vec<Work> {
@@ -982,14 +988,12 @@ impl Desk {
 /// When the yes or no in `u` was typed, if it is a message of its own and no
 /// session of another machine waits on the person: that machine asked it in
 /// the chat, and whether since the start was asked about is not known here.
-/// What this machine asked is (`chat_route::word`). None also while the
-/// sessions can't be read.
+/// What this machine asked is (`chat_route::word`). None also while that
+/// can't be told: the others were not read, or not in time.
 fn typed_word(host: &dyn Host, u: &ChatUpdate) -> Option<Timestamp> {
     let chat::ChatInput::Text { text, .. } = &u.input else { return None };
     gruntas_client::direction::telegram::yes_or_no(text)?;
-    // Another machine's is held here with no worktree (`held_announced`).
-    let asks = |h: &HeldSession| h.state == SessionState::Waiting && h.worktree.is_empty();
-    let alone = !host.sessions_now()?.iter().any(asks);
+    let alone = host.asked_elsewhere() == Some(false);
     u.at.parse().ok().filter(|_| alone)
 }
 
@@ -1234,6 +1238,12 @@ pub(crate) fn by<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> s
     by_or(f, drop)
 }
 
+/// What `f` can tell within `wait`: None when it can't, when it is not done
+/// by then, and when no thread could be started for it.
+fn told_within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    by(f).ok()?(Instant::now() + wait)?
+}
+
 /// `by`, an answer that comes too late handed to `late`: each answer goes
 /// to one of the two.
 pub(crate) fn by_or<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, late: impl FnOnce(T) + Send + 'static) -> std::io::Result<impl FnOnce(Instant) -> Option<T>> {
@@ -1363,6 +1373,10 @@ impl Host for Live<'_> {
         by(move || held.list()).ok().and_then(|by| by(Instant::now() + FACTS_WAIT)).or_else(|| super::direction::here().map(|h| h.list()))
     }
 
+    fn asked_elsewhere(&self) -> Option<bool> {
+        told_within(FACTS_WAIT, super::direction::asked_elsewhere)
+    }
+
     /// This machine's sessions by their worktrees and their boards' Tasks;
     /// another machine's by the board it published (`Work::seen`).
     fn work(&self, held: &[HeldSession]) -> Vec<Work> {
@@ -1461,6 +1475,24 @@ pub(crate) mod tests {
     thread_local! {
         /// How often `by`, called on this thread, finds no thread to start.
         pub(crate) static NO_THREADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// OC11: other machines that don't answer in time, or can't be read, are
+    /// not known to ask nothing.
+    #[test]
+    fn oc11_what_is_not_told_in_time_is_not_known() {
+        let soon = Duration::from_secs(30);
+        assert_eq!(told_within(soon, || Some(false)), Some(false));
+        assert_eq!(told_within(soon, || None::<bool>), None);
+        let (go, wait) = mpsc::channel::<()>();
+        let slow = move || {
+            let _ = wait.recv();
+            Some(false)
+        };
+        assert_eq!(told_within(Duration::from_millis(20), slow), None);
+        drop(go);
+        NO_THREADS.set(1);
+        assert_eq!(told_within(soon, || Some(false)), None);
     }
 
     /// OC03: a typed message whose thread can't be started is not taken: it

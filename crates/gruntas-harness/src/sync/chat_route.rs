@@ -42,7 +42,12 @@
 //! that is the newest thing this machine said in the chat, was said within
 //! `WORD_FOR` before it, and is the only question open: no other line asks
 //! anything, and no session or agent on this machine waits for an answer
-//! (`questions::any_open`, `rings::prompted`). It answers nothing else: a
+//! (`questions::any_open`, `rings::prompted`), and no session on another
+//! machine is announced as waiting for one (`chat::Host::asked_elsewhere`).
+//! That one is seen an announcement late (`announce::EVERY`, and what
+//! `direction::daemon` keeps of it), so a yes typed within those seconds of
+//! its question can still start the work. While the other machines can't be
+//! read, a word answers nothing. It answers nothing else: a
 //! session's own question, or one that needs Face ID, is none of these
 //! lines. In any other case it is a sentence as any other.
 //!

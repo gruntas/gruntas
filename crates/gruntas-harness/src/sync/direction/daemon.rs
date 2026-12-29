@@ -3,7 +3,7 @@
 //! this machine's record (`announced`): the record names it, its clones,
 //! its accounts and its room, as the Placer reads every machine.
 
-use super::{build, end_hook, held_announced, install, install_held, open_here, worktree_changed, Everywhere, Parts};
+use super::{build, end_hook, held_announced, install, install_held, open_here, worktree_changed, Everywhere, Parts, ELSEWHERE};
 use crate::sync::auto::Config;
 use crate::sync::outcomes::{Ask, Forward, Holder, Reporter, Tell};
 use crate::sync::questions::{Answerer, Hold};
@@ -14,6 +14,7 @@ use crate::sync::start_place::DaemonPlace;
 use gruntas_client::direction::failure;
 use gruntas_client::direction::hooks::{HeldSession, HeldSessions};
 use gruntas_client::direction::routing::Project;
+use gruntas_client::direction::SessionState;
 use gruntas_client::presence::Announcement;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
@@ -54,21 +55,26 @@ fn projects() -> Vec<Project> {
 }
 
 /// The person's other machines, as the registry lists their sealed
-/// announcements: none when this machine does not announce itself, or the
+/// announcements: none when they can't be read (`others_read`).
+fn others(c: &Config) -> Vec<Candidate> {
+    others_read(c).unwrap_or_default()
+}
+
+/// `others`, or None when this machine does not announce itself, or the
 /// registry cannot be read.
 /// Read again at most every `OTHERS_FOR`: routing, naming, the chat's
 /// pin and placement each read them, often seconds apart.
-fn others(c: &Config) -> Vec<Candidate> {
+fn others_read(c: &Config) -> Option<Vec<Candidate>> {
     static SEEN: Mutex<Option<(std::time::Instant, Vec<Candidate>)>> = Mutex::new(None);
     if let Some((at, seen)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && at.elapsed() < OTHERS_FOR
     {
-        return seen.clone();
+        return Some(seen.clone());
     }
-    let Some(Ok(a)) = c.announce.as_ref().map(|o| (o.keys)(false)) else { return Vec::new() };
-    let Ok(read) = crate::sync::fleet::Registry::new(a).others() else { return Vec::new() };
+    let a = (c.announce.as_ref()?.keys)(false).ok()?;
+    let read = crate::sync::fleet::Registry::new(a).others().ok()?;
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), read.clone()));
-    read
+    Some(read)
 }
 
 /// How long the other machines' announcements, once read, are read from
@@ -107,6 +113,13 @@ fn keys(c: Arc<Config>) -> crate::sync::announce::Keys {
 /// is left out: its sessions are not named until it is back.
 fn others_held(c: &Config) -> Vec<HeldSession> {
     others(c).into_iter().filter(|o| o.online && o.teammate.is_none()).flat_map(|o| held_announced(&o.announcement)).collect()
+}
+
+/// Whether a session on one of `others`, the person's own, waits on them;
+/// None when they were not read. A machine that is offline counts: what it
+/// asked is in the chat all the same.
+fn asks_among(others: Option<Vec<Candidate>>) -> Option<bool> {
+    Some(others?.iter().filter(|o| o.teammate.is_none()).flat_map(|o| &o.announcement.held).any(|h| h.state == SessionState::Waiting))
 }
 
 /// How the question hold's answer reaches a session: the daemon's
@@ -212,6 +225,8 @@ fn daemon(c: Arc<Config>) -> gruntas_client::direction::action::Direct<'static> 
     let c6 = c.clone();
     let everywhere: Arc<dyn HeldSessions> = Arc::new(Everywhere { here: here.clone(), others: Box::new(move || others_held(&c6)) });
     install_held(everywhere);
+    let c9 = c.clone();
+    let _ = ELSEWHERE.set(Box::new(move || asks_among(others_read(&c9))));
     let policy = Arc::new(crate::start_settings::policy(&home, here.clone(), clone_here));
     let dial_home = home.clone();
     let (c7, c8) = (c.clone(), c.clone());
@@ -269,6 +284,39 @@ mod tests {
         };
         assert_eq!(holder_among(vec![machine(1, "theirs", true)], "s1"), None, "a teammate's machine is never the holder");
         assert_eq!(holder_among(vec![machine(1, "theirs", true), machine(2, "laptop", false)], "s1").map(|h| h.1), Some("laptop".into()));
+    }
+
+    /// OC11: whether another machine asks is unknown, never no, when the
+    /// others were not read. A teammate's asks its own person, and one that
+    /// went offline after it asked still asks.
+    #[test]
+    fn oc11_machines_that_were_not_read_may_be_asking() {
+        let c = Config {
+            socket: "/nonexistent/s.sock".into(),
+            sessions: "/nonexistent/sessions".into(),
+            version: "t".into(),
+            gruntas_home: None,
+            build: Box::new(|_, _| Err(("unbuilt".into(), "no bridges here".into()))),
+            policy: Box::new(|| Err("off".into())),
+            ready: Box::new(|| Ok(())),
+            bridged: Default::default(),
+            paid_pause: crate::sync::auto::PAID_PAUSE,
+            parked_recheck: crate::sync::auto::PARKED_RECHECK,
+            lease_held_wait: crate::sync::auto::LEASE_HELD_WAIT,
+            announce: None,
+        };
+        assert_eq!(asks_among(others_read(&c)), None);
+        let machine = |state: SessionState, online: bool, teammate: bool| Candidate {
+            announcement: Announcement { held: super::super::held_to_announce(&[HeldSession { state, ..gruntas_client::direction::fake::held_session() }]), ..Default::default() },
+            online,
+            here: false,
+            placed_recently: 0,
+            teammate: teammate.then(|| crate::sync::placement::Teammate { owner: "Maya".into(), user: "u".into(), root: [0; 32], device_seq: 0, workspace: "w".into(), workspace_name: "W".into(), counted: false }),
+            chain_name: None,
+        };
+        use SessionState::{Running, Waiting};
+        assert_eq!(asks_among(Some(vec![machine(Running, true, false), machine(Waiting, true, true)])), Some(false));
+        assert_eq!(asks_among(Some(vec![machine(Running, true, false), machine(Waiting, false, false)])), Some(true));
     }
 
     /// OC11: every machine is a name no PR says, and so is an account by the

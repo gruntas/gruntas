@@ -65,7 +65,32 @@ pub(crate) fn here() -> Option<Arc<dyn HeldSessions>> {
 /// person's other machines (D5): every one not ended, the ones going first,
 /// newest first, at most `presence::MAX_HELD`. None before the action is installed.
 pub fn announced_held() -> Vec<gruntas_client::presence::AnnouncedHeld> {
-    HERE.get().map(|h| held_to_announce(&h.list().into_iter().map(|s| going_on(&**h, s)).collect::<Vec<_>>())).unwrap_or_default()
+    HERE.get().map(|h| held_to_announce(&standing(&**h, HERE_DIR.get().map(|d| d.as_path())))).unwrap_or_default()
+}
+
+/// The sessions `here` holds, as the person's other machines are told each
+/// stands: a running one whose turn asked the person something waits on them
+/// (`questions::asking`, in the daemon's `dir`), though its own record runs
+/// on. When the questions can't be read, every running one may be asking,
+/// and is said to wait.
+pub fn standing(here: &dyn HeldSessions, dir: Option<&std::path::Path>) -> Vec<HeldSession> {
+    let asking = dir.map_or_else(|| Ok(Default::default()), super::questions::asking).ok();
+    let asks = |h: &HeldSession| asking.as_ref().is_none_or(|a| a.contains(&h.session) || h.accepted_as.as_ref().is_some_and(|was| a.contains(was)));
+    let stands = |h: HeldSession| if h.state == SessionState::Running && asks(&h) { HeldSession { state: SessionState::Waiting, ..h } } else { h };
+    here.list().into_iter().map(|h| stands(going_on(here, h))).collect()
+}
+
+/// Whether a session on another of the person's machines waits on them; none
+/// when that can't be told.
+pub type AskedElsewhere = Box<dyn Fn() -> Option<bool> + Send + Sync>;
+
+static ELSEWHERE: OnceLock<AskedElsewhere> = OnceLock::new();
+
+/// Whether a session on another of the person's machines waits on them, as
+/// each last announced: it asked in the person's chat too. None when they
+/// can't be read, and before the action is installed.
+pub(crate) fn asked_elsewhere() -> Option<bool> {
+    ELSEWHERE.get()?()
 }
 
 /// `held` as an announcement names it: the queued, running and waiting
