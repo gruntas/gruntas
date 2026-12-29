@@ -104,7 +104,7 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
         }
         let Some((a, _)) = held.as_ref() else { continue };
         let asked = Instant::now();
-        match a.api.state_feed(since, gruntas_api::state::LONGEST_WAIT) {
+        match a.api.state_feed_of(since, gruntas_api::state::LONGEST_WAIT, &WANTED) {
             Ok(feed) => {
                 // Told to stop while it was held: the take-down is the last
                 // word, and the presence refresh delivers it to the next run.
@@ -162,6 +162,11 @@ fn follow(c: &Arc<Config>, stop: &AtomicBool, live: &AtomicBool, commands: &Arc<
         }
     }
 }
+
+/// The records this thread acts on (the ruler's); host commands come
+/// whatever is asked. Every other kind is the store's readers', which read
+/// it when they are asked: a poll is not woken by each machine's status.
+const WANTED: [Kind; 3] = [Kind::Answer, Kind::Retraction, Kind::List];
 
 /// Waits until `at`, looking up every `LOOK`; false once `stop` is set.
 fn rest_until(at: Instant, stop: &AtomicBool) -> bool {

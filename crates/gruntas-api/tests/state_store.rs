@@ -243,6 +243,35 @@ fn r_cst_5_an_empty_stores_next_poll_is_held() {
     assert_eq!((first.records.len(), first.next), (1, 2));
 }
 
+/// A poll asking for some kinds is held while only others are written, and
+/// passes them: a daemon waiting for its answers and lists is not woken by
+/// every machine's status. A kind no store holds is refused.
+#[test]
+fn a_poll_for_some_kinds_is_not_woken_by_others_and_passes_them() {
+    let p = person();
+    let (host, phone) = (p.host.client(&p.url), p.phone.client(&p.url));
+    host.put_state_record(&put(&id(70), Kind::Session, 1, 0, b"s")).unwrap();
+    let since = phone.state_feed(0, Duration::ZERO).unwrap().next;
+    let writer = std::thread::spawn({
+        let host = p.host.client(&p.url);
+        move || {
+            std::thread::sleep(Duration::from_millis(200));
+            host.put_state_record(&put(&id(71), Kind::Head, 1, 0, b"h")).unwrap();
+        }
+    });
+    let at = Instant::now();
+    let held = phone.state_feed_of(since, Duration::from_secs(1), &[Kind::List, Kind::Answer]).unwrap();
+    writer.join().unwrap();
+    assert!(at.elapsed() >= Duration::from_millis(950), "not woken by a head: {:?}", at.elapsed());
+    assert!(held.records.is_empty() && held.next > since, "{held:?}");
+
+    host.put_state_record(&put(&id(72), Kind::List, 1, 0, b"l")).unwrap();
+    host.put_state_record(&put(&id(73), Kind::Session, 1, 0, b"s")).unwrap();
+    let woke = phone.state_feed_of(held.next, Duration::ZERO, &[Kind::List, Kind::Answer]).unwrap();
+    assert_eq!(woke.records.iter().map(|r| (r.id.as_str(), r.kind)).collect::<Vec<_>>(), [(id(72).as_str(), Kind::List)]);
+    assert_eq!(phone.state_feed_of(0, Duration::ZERO, &[Kind::Unknown]).unwrap_err().status, 422);
+}
+
 /// R-CST-5: a snapshot bigger than a page comes in pages, `more` set on
 /// each but the last, every record once.
 #[test]

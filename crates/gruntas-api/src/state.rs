@@ -106,6 +106,23 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Its name on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Session => "session",
+            Kind::List => "list",
+            Kind::Answer => "answer",
+            Kind::Retraction => "retraction",
+            Kind::Head => "head",
+            Kind::Changes => "changes",
+            Kind::MachineAdded => "machine_added",
+            Kind::Project => "project",
+            Kind::Ledger => "ledger",
+            Kind::Backlog => "backlog",
+            Kind::Unknown => "unknown",
+        }
+    }
+
     /// An answer intent, its retraction and a machine's announcement are
     /// written once (D11, R-ONB-32).
     pub fn write_once(self) -> bool {
@@ -245,8 +262,21 @@ impl Client {
     /// nothing.
     /// Signed by this device.
     pub fn state_feed(&self, since: u64, wait: Duration) -> Result<Feed, Error> {
+        self.state_feed_of(since, wait, &[])
+    }
+
+    /// `state_feed`, giving only records of `kinds` (every kind when
+    /// empty), host commands always: the poll is held while only records
+    /// of other kinds come, and an empty answer's `next` passes them. A
+    /// registry that does not know the filter gives every kind, as before.
+    /// Signed by this device.
+    pub fn state_feed_of(&self, since: u64, wait: Duration, kinds: &[Kind]) -> Result<Feed, Error> {
         let wait = wait.min(LONGEST_WAIT).as_millis().div_ceil(1000);
-        let path = format!("{}/state/feed?since={since}&wait={wait}", self.state_path()?);
+        let mut path = format!("{}/state/feed?since={since}&wait={wait}", self.state_path()?);
+        if !kinds.is_empty() {
+            let named: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+            path.push_str(&format!("&kinds={}", named.join(",")));
+        }
         Ok(self.call_as_device("GET", &path, None, 3, None)?.0)
     }
 }
