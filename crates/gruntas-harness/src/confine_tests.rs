@@ -94,6 +94,38 @@ fn oc01_every_git_config_the_session_can_read_is_looked_in() {
     let _ = std::fs::remove_dir_all(git);
 }
 
+/// A git config that cannot be looked in, the clone's or a worktree's, is
+/// refused as that, by its name: nobody is told to take out a login that is
+/// not there. One with a login still is.
+#[test]
+fn oc01_a_git_config_that_is_no_regular_file_is_not_called_a_login() {
+    let git = dir("irregular");
+    let worktree = git.join("worktrees/89abcdef");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let plain = "[core]\n\tbare = false\n";
+    for d in [&git, &worktree] {
+        std::fs::write(d.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    }
+    std::fs::write(git.join("plain"), plain).unwrap();
+    for (at, name) in [(&git, "config"), (&worktree, "config.worktree")] {
+        let config = at.join(name);
+        let refused = |what: &str| {
+            let why = no_login(&git).unwrap_err();
+            assert!(why.contains(&format!("({name}) is not a regular file")) && !why.contains("carries a login"), "{name}, {what}: {why}");
+            std::fs::remove_file(&config).unwrap();
+        };
+        std::os::unix::fs::symlink(git.join("plain"), &config).unwrap();
+        refused("a link");
+        std::fs::write(&config, b"[user]\n\tname = \xff\n").unwrap();
+        refused("not text");
+        std::fs::write(&config, "[github]\n\ttoken = x\n").unwrap();
+        assert!(no_login(&git).unwrap_err().contains("git config carries a login"), "{name}");
+        std::fs::write(&config, plain).unwrap();
+        assert_eq!(no_login(&git), Ok(()), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(git);
+}
+
 /// What is not the system's at the top of the file system is hidden, a
 /// directory this build does not know included.
 #[test]

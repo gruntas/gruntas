@@ -239,11 +239,17 @@ fn machine(path: &str, claude: bool) -> Result<(), String> {
 }
 
 /// Whether no login is where a session in a worktree of `common` could read
-/// it, or where it is, and what to do.
+/// it, or where it is, and what to do. A config that cannot be looked in (a
+/// link, say) is refused as that, not as one with a login.
 fn no_login(common: &Path) -> Result<(), String> {
     for git in git_dirs(common) {
-        for f in [git.join("config"), git.join("config.worktree")] {
-            if f.symlink_metadata().is_ok() && sandbox::read_small(&f).is_none_or(|t| carries_login(&t)) {
+        for name in ["config", "config.worktree"] {
+            let f = git.join(name);
+            if f.symlink_metadata().is_err() {
+                continue;
+            }
+            let text = sandbox::read_small(&f).ok_or_else(|| format!("the project's git config ({name}) is not a regular file that can be read as text, so whether a login is in it is not known. Put a plain file in its place"))?;
+            if carries_login(&text) {
                 return Err("the project's git config carries a login, which its sessions could read. Take it out (a name or token in a remote's address, most often) and let git's credential helper keep it".into());
             }
         }
