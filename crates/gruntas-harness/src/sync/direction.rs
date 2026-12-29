@@ -261,14 +261,16 @@ pub fn end_hook(pr: Arc<dyn PrOpener>, outcomes: Arc<dyn Outcomes>, changed: fn(
 }
 
 /// Whether `held`'s worktree has changes: uncommitted, or commits on its
-/// branch no remote has.
+/// branch no remote has. As `files_changed`, it looks into no nested
+/// repository: a turn's clean-up knows one by its inode, so one a command
+/// changed in place is still there.
 pub fn worktree_changed(held: &HeldSession) -> bool {
     let dir = std::path::Path::new(&held.worktree);
     if held.worktree.is_empty() || !dir.is_dir() {
         return false;
     }
     let out = |args: &[&str]| gruntas_api::git::query(dir).ok().and_then(|mut c| c.args(args).output().ok()).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let dirty = out(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+    let dirty = out(&["status", "--porcelain", "--ignore-submodules=dirty"]).is_some_and(|s| !s.is_empty());
     let ahead = out(&["rev-list", "--count", "HEAD", "--not", "--remotes"]).is_some_and(|n| n != "0");
     dirty || ahead
 }

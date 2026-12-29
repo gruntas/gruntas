@@ -283,7 +283,7 @@ pub fn prepare(place: &Place, claude: bool) -> Result<Fence, String> {
     let name = place.cwd.file_name().and_then(|n| n.to_str()).ok_or("the worktree has no name")?.to_string();
     let worktree = sandbox::ManagedWorktree { common, admin, hex: name.clone() };
     worktree.own_config()?;
-    let boxes = root.parent().ok_or("the worktrees have no directory")?.join("sandbox");
+    let boxes = root.parent().ok_or("the worktrees have no directory")?.join(crate::worktree::CONFINED);
     // A package cache can take long to delete: no turn waits for it.
     let (old, worktrees) = (boxes.clone(), root.clone());
     std::thread::spawn(move || tidy(&old, &worktrees));

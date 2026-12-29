@@ -799,3 +799,28 @@ fn hooks(w: &World, marker: &Path) -> PathBuf {
     }
     own
 }
+
+/// OC01: whether a session left work uncommitted is told without git running
+/// what a repository a command made in the worktree names.
+#[test]
+fn oc01_a_pr_runs_nothing_a_command_left_in_the_worktree() {
+    let w = World::new("planted", true);
+    let (sub, ran) = (w.clone.join("sub"), w.base.join("ran"));
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
+    std::fs::write(sub.join("f"), "one").unwrap();
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-q", "-m", "theirs"]);
+    git(&w.clone, &["add", "sub"]);
+    git(&w.clone, &["commit", "-q", "-m", "planted"]);
+    let filter = format!("touch '{}'; cat", ran.display());
+    git(&sub, &["config", "filter.evil.clean", &filter]);
+    // As long as it was, so git has to read it to tell.
+    std::fs::write(sub.join("f"), "two").unwrap();
+    assert!(!dirty(&w.clone));
+    assert!(!ran.exists(), "the planted repository's filter ran");
+    // It would have: git's own status runs it.
+    git(&w.clone, &["status", "--porcelain"]);
+    assert!(ran.exists(), "nothing was planted");
+}

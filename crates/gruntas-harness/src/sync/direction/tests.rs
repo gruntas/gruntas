@@ -408,6 +408,9 @@ fn oc01_how_it_is_going_runs_nothing_a_command_left_in_the_worktree() {
     let held = HeldSession { worktree: dir.display().to_string(), ..fake::held_session() };
     files_changed(&held);
     assert!(!ran.exists(), "the planted repository's filter ran");
+    // As its session ends too, where the turn's clean-up kept it.
+    worktree_changed(&held);
+    assert!(!ran.exists(), "the planted repository's filter ran as the session ended");
     // It would have: git's own status runs it.
     git(&dir, &["status", "--porcelain"]);
     assert!(ran.exists(), "nothing was planted");

@@ -28,3 +28,8 @@
   before this release has no date, so it has ended: run it again in each
   project you start work in from your chat. A session already running when
   its authorization ends goes back to asking from its next turn.
+- **`gruntas worktrees` looks inside no submodule where a session is at
+  work,** or where one started from your chat has been: whether such a
+  worktree has changes shows as `?` (`null` with `--json`). One a chat's
+  session worked in is not removed or applied while it holds a repository
+  of its own; the refusal says how to go on.

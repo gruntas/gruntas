@@ -227,7 +227,8 @@ pub struct Listed {
     pub ahead: Option<usize>,
     /// Whether it has uncommitted changes, untracked files and submodules'
     /// own changes included: none when its directory is gone, or `status`
-    /// failed there.
+    /// failed there, or it holds a repository of its own that is not looked
+    /// into (`super::changes`).
     pub dirty: Option<bool>,
     /// The session that works in it: the record's, else git's lock reason.
     pub session: Option<String>,
@@ -370,15 +371,16 @@ fn ours<'a>(repo: &Repo, all: &'a [Entry]) -> Vec<(String, &'a Entry)> {
         .collect()
 }
 
-/// Every gruntas worktree under `root`, by repository then age. `judge` for
-/// what takes a git call in each (`ahead`, `dirty`); without it those are
-/// none. A repository git cannot read is left out: its worktrees are
-/// `prune`'s.
+/// Every gruntas worktree under `root`, judged (`listed`).
 pub fn list(root: &Path) -> Vec<Listed> {
     listed(root, true)
 }
 
-fn listed(root: &Path, judge: bool) -> Vec<Listed> {
+/// Every gruntas worktree under `root`, by repository then age. `judge` for
+/// what takes a git call in each (`ahead`, `dirty`); without it those are
+/// none. A repository git cannot read is left out: its worktrees are
+/// `prune`'s.
+pub fn listed(root: &Path, judge: bool) -> Vec<Listed> {
     let mut out = Vec::new();
     for repo in repos(root) {
         let Some(common) = &repo.common else { continue };
@@ -416,20 +418,31 @@ fn describe(repo: &Repo, common: &Path, main: &Path, hex: &str, e: &Entry, judge
         missing,
     };
     if judge {
-        judged(&mut l);
+        let _ = judged(&mut l);
     }
     l
 }
 
-/// `l.ahead`, and `l.dirty` where its directory is there, read from git.
-fn judged(l: &mut Listed) {
+/// `l.ahead`, and `l.dirty` where its directory is there, read from git:
+/// why `dirty` is not known, when it is not.
+fn judged(l: &mut Listed) -> Option<Error> {
     l.ahead = match (&l.base, &l.head) {
         (Some(base), Some(head)) => super::ahead(&l.common, base, head).ok(),
         _ => None,
     };
     // Its status needs no base.
     let wt = Worktree { path: l.path.clone(), hex: l.hex.clone(), base: String::new(), common: l.common.clone(), main: l.main.clone(), repo_id: l.repo_id.clone() };
-    l.dirty = if l.missing { None } else { changes(&wt).ok().map(|(_, status)| !status.is_empty()) };
+    l.dirty = None;
+    if l.missing {
+        return None;
+    }
+    match changes(&wt, l.live) {
+        Ok((_, status)) => {
+            l.dirty = Some(!status.is_empty());
+            None
+        }
+        Err(e) => Some(e),
+    }
 }
 
 /// Why `remove` (or another change to one worktree) did not happen.
@@ -528,9 +541,10 @@ pub fn remove(root: &Path, key: &str, force: bool) -> Result<Removed, Refusal> {
         Claim::Free(held) => held,
     };
     let mut l = found;
-    judged(&mut l);
-    if !l.missing && l.dirty.is_none() {
-        return Err(Refusal::Failed(Error::Failed(format!("git could not read {}'s status, so nothing was removed", l.path.display()))));
+    // Claimed, so no session holds it, whatever was so when it was found.
+    l.live = false;
+    if let Some(why) = judged(&mut l) {
+        return Err(Refusal::Failed(Error::Failed(format!("gruntas could not tell whether {} has changes, so nothing was removed: {why}", l.path.display()))));
     }
     // One whose directory is gone loses nothing more: its commits are on
     // its branch, which stays.
@@ -838,6 +852,10 @@ fn unchanged(repo: &Repo, common: &Path, hex: &str, path: &Path) -> Result<bool,
         Ok(c)
     };
     read(at(false)?.args(["read-tree", &rev]), "read-tree")?;
+    // Nor in one a chat's command may have made.
+    if super::confined(path) {
+        super::nested(path, &read(at(true)?.args(["ls-files", "--stage", "-z"]), "ls-files")?)?;
+    }
     // Exits 1 when files need refreshing, which is what it is for.
     let _ = at(false)?.args(["update-index", "-q", "--refresh"]).output();
     // A submodule's own repository is never run git in for a teammate's.
@@ -1028,6 +1046,71 @@ mod tests {
         drop(held);
         assert!(remove(&root, &w.hex, false).is_ok());
         assert_eq!(remove(&root, "0badf00d", false), Err(Refusal::NotFound("0badf00d".into())));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// OC01: git, run outside the sandbox, runs nothing that a repository a
+    /// command made in a worktree names: not to list it while a session
+    /// works there, nor, once a chat's commands ran there, to list, remove,
+    /// apply, start from or prune it, held live or not. Whether it changed
+    /// is then not known, so nothing is lost, and the refusal names what to
+    /// delete, after which it is removed as any other.
+    #[cfg(unix)]
+    #[test]
+    fn oc01_nothing_runs_what_a_command_left_in_a_worktree() {
+        use super::super::tests::plant;
+        if !has_git() {
+            eprintln!("git is not installed: skipping");
+            return;
+        }
+        let (base, main, root) = repo("oc01-planted");
+        let ran = base.join("ran");
+        let (w, held) = create_held(&main, &root, "s1").unwrap();
+        plant(&w.path, &ran);
+        let l = row(&root, &w.path);
+        assert_eq!((l.live, l.dirty, l.ahead), (true, None, Some(1)));
+        assert!(!ran.exists(), "listed while live");
+        drop(held);
+
+        // A chat's, which no daemon holds since the last one restarted.
+        std::fs::create_dir_all(base.join(super::super::CONFINED).join(&w.hex)).unwrap();
+        let l = row(&root, &w.path);
+        assert_eq!((l.live, l.dirty), (false, None));
+        assert!(!ran.exists(), "listed");
+        for force in [false, true] {
+            match remove(&root, &w.hex, force) {
+                Err(Refusal::Failed(e)) => assert!(e.to_string().contains("repositories of its own (sub)"), "{e}"),
+                other => panic!("refused: {other:?}"),
+            }
+            assert!(!ran.exists(), "removed, forced: {force}");
+        }
+        assert!(matches!(apply(&root, &w.hex, None), Err(Refusal::Failed(_))));
+        assert!(!ran.exists(), "applied");
+        assert!(finish(&w).is_err());
+        assert!(!ran.exists(), "finished");
+        assert!(create(&w.path, &root, "s2").is_err());
+        assert!(!ran.exists(), "started from");
+        // git's record of it gone, as `git worktree prune` leaves it.
+        let admin = admin_dir(&w.path).unwrap();
+        let away = base.join("admin");
+        std::fs::rename(&admin, &away).unwrap();
+        let done = prune(&root, SystemTime::now());
+        assert!(!ran.exists(), "pruned");
+        assert!(done.dirs.is_empty() && done.failures.iter().any(|f| f.contains("repositories of its own (sub)")), "{done:?}");
+        std::fs::rename(&away, &admin).unwrap();
+        // It would have run: git's own status runs it.
+        git_ok(&w.path, &["status", "--porcelain"]);
+        assert!(ran.exists(), "nothing was planted");
+
+        // As the refusal says to.
+        std::fs::remove_dir_all(w.path.join("sub")).unwrap();
+        git_ok(&w.path, &["add", "-A"]);
+        git_ok(&w.path, &["commit", "-q", "-m", "without it"]);
+        assert_eq!(row(&root, &w.path).dirty, Some(false));
+        std::fs::write(w.path.join("a.txt"), "changed\n").unwrap();
+        assert_eq!(row(&root, &w.path).dirty, Some(true));
+        assert!(remove(&root, &w.hex, true).unwrap().snapshot.is_some());
+        assert!(!w.path.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 

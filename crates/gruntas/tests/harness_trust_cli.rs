@@ -164,3 +164,44 @@ fn trust_flags_are_checked() {
     assert!(text(&b.gruntas(&["trust", "/no/such/dir"])).contains("is not a directory"));
     assert!(text(&b.gruntas(&["status", "--revoke"])).contains("only a flag of gruntas trust"));
 }
+
+/// What a chat's command can leave in the worktree `dir`: a repository whose
+/// config names a filter that writes `ran`, which git's status would run.
+fn plant(dir: &Path, ran: &Path) {
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q"]);
+    std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
+    std::fs::write(sub.join("f"), "one").unwrap();
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-q", "-m", "theirs"]);
+    git(dir, &["add", "sub"]);
+    git(dir, &["commit", "-q", "-m", "planted"]);
+    git(&sub, &["config", "filter.evil.clean", &format!("touch '{}'; cat", ran.display())]);
+    // As long as it was, so git has to read it to tell.
+    std::fs::write(sub.join("f"), "two").unwrap();
+}
+
+/// OC01: `gruntas trust` and `gruntas trust --chat`, in any project, run
+/// nothing that a chat's command left in a worktree on this machine; one run
+/// in that worktree still trusts its repository.
+#[test]
+fn oc01_trusting_runs_nothing_a_chats_command_left() {
+    let b = Sandbox::new("planted");
+    let ran = b.root.join("ran");
+    let w = gruntas_harness::worktree::create(&b.repo(), &b.root.join("data/gruntas/worktrees"), "s-chat").unwrap();
+    plant(&w.path, &ran);
+    let other = b.root.join("other");
+    assert!(b.gruntas_in(&other, &["trust"]).status.success());
+    assert!(!ran.exists(), "the planted repository's filter ran for trust");
+    // Refused with no terminal, once it knows which repository it is for.
+    let o = b.gruntas_in(&other, &["trust", "--chat"]);
+    assert!(!o.status.success() && text(&o).contains("terminal"), "{}", text(&o));
+    assert!(!ran.exists(), "the planted repository's filter ran for trust --chat");
+    assert!(b.gruntas_in(&w.path, &["trust"]).status.success());
+    assert!(!ran.exists(), "the planted repository's filter ran for its own trust");
+    assert_eq!(b.listed(), json!([other.display().to_string(), b.repo().display().to_string()]));
+    // It would have: git's own status runs it.
+    git(&w.path, &["status", "--porcelain"]);
+    assert!(ran.exists(), "nothing was planted");
+}

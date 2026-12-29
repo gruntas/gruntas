@@ -39,7 +39,9 @@ fn repository(ctx: &Ctx, arg: Option<&str>, revoke: bool) -> Result<PathBuf, Err
         return Err(fail("not_a_directory", format!("{} is not a directory", dir.display())));
     }
     let root = trust::root(&dir);
-    let worktrees = gruntas_api::home::worktrees_root(ctx.io.env).map(|r| manage::list(&r)).unwrap_or_default();
+    // Not judged: that takes git in every worktree on the machine, those a
+    // chat's commands are running in now too, for nothing asked here.
+    let worktrees = gruntas_api::home::worktrees_root(ctx.io.env).map(|r| manage::listed(&r, false)).unwrap_or_default();
     Ok(worktrees.iter().find(|l| !l.missing && l.path.canonicalize().is_ok_and(|p| trust::root(&p) == root)).map_or(root, |l| trust::root(&l.main)))
 }
 
