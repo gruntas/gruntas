@@ -161,13 +161,31 @@ pub fn tasks(dir: &Path) -> Vec<Task> {
     tasks
 }
 
+/// `b` as it is published: without the sessions every reader hides, those
+/// no longer serving whose last activity is more than `board::WEEK` ago
+/// (`board::group_of`). The daemon keeps them, and this machine's own
+/// reads still list them; one active again is published again. Each was
+/// otherwise sealed and sent with every refresh, in the board and as a
+/// record the head names: on a machine at its 1,024 Tasks, two thirds of
+/// what it published.
+pub fn published(mut b: Board, now: jiff::Timestamp) -> Board {
+    let hidden = |t: &Task| {
+        let serving = t.metadata.gruntas.health.as_ref().is_some_and(|h| h.value == status::Health::Serving);
+        let last = t.metadata.gruntas.last_activity.as_ref().and_then(|f| f.value.parse::<jiff::Timestamp>().ok());
+        !serving && last.is_some_and(|at| now.duration_since(at).as_secs() > gruntas_client::board::WEEK)
+    };
+    b.tasks.retain(|t| !hidden(t));
+    b.sessions = b.tasks.iter().map(|t| t.id.clone()).collect();
+    b
+}
+
 /// One check of the board, `c` deciding: published when due, with its
 /// counts under `statistics_id`; and its sessions' records in the central
 /// store, `store` deciding. The changes log takes the machine's
 /// auto-upgrade events from `upgrade` (R-AUP-18). An error is `(code,
 /// message)`.
 pub fn tick(c: &mut Coalescer, store: Option<&mut super::status_store::Publisher>, dir: &Path, a: &Announcer, statistics_id: &str, load: &[status::LoadSample], upgrade: Option<&super::god::changes::UpgradeSeen>) -> Result<(), (String, String)> {
-    let mut b = board(dir, &a.device);
+    let mut b = published(board(dir, &a.device), jiff::Timestamp::now());
     b.load_history = load.to_vec();
     c.changes.observe_with(dir, &b.tasks, upgrade, jiff::Timestamp::now());
     let now = Instant::now();
@@ -261,6 +279,33 @@ mod tests {
 
     fn task(id: &str) -> Task {
         Task { id: id.into(), status: TaskStatus { state: TaskState::Working, message: None, timestamp: "2026-11-23T12:00:00Z".into() }, history: Vec::new(), metadata: TaskMetadata::default() }
+    }
+
+    /// What every reader hides is not published: a session no longer
+    /// serving, last active more than a week ago. One serving, or with no
+    /// last activity known, is published however old.
+    #[test]
+    fn a_session_gone_quiet_for_over_a_week_is_not_published() {
+        let now: jiff::Timestamp = "2026-12-29T12:00:00Z".parse().unwrap();
+        let at = |id: &str, days: i64, health: Option<status::Health>| {
+            let mut t = task(id);
+            t.metadata.gruntas.last_activity = Some(Field::harness((now - jiff::SignedDuration::from_hours(24 * days)).to_string()));
+            t.metadata.gruntas.health = health.map(Field::harness);
+            t
+        };
+        let mut unknown = task("unknown");
+        unknown.metadata.gruntas.health = Some(Field::harness(status::Health::NotServing));
+        let tasks = vec![
+            at("old", 8, Some(status::Health::NotServing)),
+            at("old-no-health", 30, None),
+            at("old-serving", 30, Some(status::Health::Serving)),
+            at("recent", 6, Some(status::Health::NotServing)),
+            unknown,
+        ];
+        let b = Board { device: "d".into(), published_at: now.to_string(), sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
+        let p = published(b, now);
+        assert_eq!(p.tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["old-serving", "recent", "unknown"]);
+        assert_eq!(p.sessions, ["old-serving", "recent", "unknown"]);
     }
 
     /// SL05 (D8): the first board goes at once; a burst of changes after

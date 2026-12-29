@@ -59,6 +59,8 @@ pub const LAPSE: Duration = Duration::from_secs(super::announce::TTL);
 pub const CACHE_FILE: &str = "state-cache.json";
 /// How many pages of the feed one catch-up reads at most.
 const PAGES: usize = 64;
+/// How many session records one tick removes at most.
+const REMOVALS: usize = 64;
 
 // ---- Publishing ----
 
@@ -453,7 +455,10 @@ impl Mine {
                 }
             }
         }
-        let gone: Vec<RecordId> = self.written.keys().filter(|id| !wanted.contains(id)).copied().collect();
+        // At most `REMOVALS` a tick: a board that drops many sessions at
+        // once (`boards::published`) has their records removed over a few
+        // ticks, not in one burst on the registry.
+        let gone: Vec<RecordId> = self.written.keys().filter(|id| !wanted.contains(id)).copied().take(REMOVALS).collect();
         for id in gone {
             if let Some((Some(task), _)) = self.written.get(&id) {
                 super::project_share::withdraw_status(task);
