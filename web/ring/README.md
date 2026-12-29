@@ -41,13 +41,14 @@ name like a domain is never a link, and one button: a `web_app` "Open" to
 
 ### `POST /send`: the registry's chat send
 
-Same bearer, a JSON body of at most 64 KiB, one of four kinds, each with
+Same bearer, a JSON body of at most 64 KiB, one of five kinds, each with
 exactly these fields and no other:
 
 | Kind | Fields | Bot API method |
 |---|---|---|
 | `message` | `chat`, `text`, and optionally `label`, `buttons` (at most 8), `fingerprint`, `ring`, `silent` | `sendMessage` |
 | `edit` | `chat`, `message` (a sent message's id), `text`, optionally `label` | `editMessageText`, with its buttons dropped |
+| `pin` | `chat`, `message` (a sent message's id), and optionally `replaces` (the id of the message pinned before it) | `pinChatMessage` with no notification, then `unpinChatMessage` on `replaces` |
 | `typing` | `chat` | `sendChatAction` (`typing`) |
 | `ack` | `callback` (a button press's id), optionally `text` (the toast, cut at 200) | `answerCallbackQuery` |
 
@@ -67,12 +68,22 @@ reaches nothing but the text and a button's label; a button's data is only
 the opaque reference.
 
 A `message` and an `edit` answer `200 {"message": <id>}`, the sent message's
-id, which the registry keeps to route a reply; the others `200 {}`. Other
+id, which the registry keeps to route a reply; a `pin` answers `200
+{"pinned": <boolean>}`; the others `200 {}`. Other
 answers are `/ring`'s: 400, 401, 502, 503, and for a `message` marked `ring`
 a 429 with `Retry-After` when the chat's ring budget is spent, so the
 registry holds that ring for the next hour. Messages that answer the person
 (no `ring`), edits, typing and acknowledgements are limited only by
 Telegram, and a ring's budget isn't spent on them.
+
+A `pin`'s `message` is one the relay answered for that chat; the relay keeps
+no list of them, so the registry pins only what it had sent. `{"pinned":
+true}`: it is pinned (or was already) and `replaces` is not. `{"pinned":
+false}`: the chat refuses the pin (the message is gone, the bot is blocked:
+Telegram's 400 or 403), nothing was unpinned, and sending it again changes
+nothing. A 429 or a 502 is worth another try, and the same request sent
+again is safe. A `message` or `replaces` that is no message id, or the two
+the same, is a 400, which is also what a relay from before `pin` answers.
 
 ### `POST /telegram`: the webhook
 
@@ -91,17 +102,17 @@ to deduplicate a resend), `chat` and `from` (the sender's Telegram id), and:
 | `not_text` | voice, a photo, a sticker, a file: a message with no text | `message` |
 | `start` | `/start` | `message` |
 
-Edited messages, updates from groups or channels, and anything malformed are
-acknowledged and dropped. Telegram resends an update until the webhook
+Edited messages, Telegram's note that a message was pinned, updates from
+groups or channels, and anything malformed are acknowledged and dropped. Telegram resends an update until the webhook
 answers 200. The webhook answers 502, so Telegram resends, while the
 registry is down, unreachable, slow (10 s) or misdeployed: it answered 5xx,
 401 (a secret it doesn't know), 404 (its route not in place), 408 or 429.
 Every other answer is final. So the registry takes an update it won't act on
 (a stranger's, one for a gone item) with a 200, never 401/403/404.
 
-The Worker calls only `sendMessage`, `editMessageText`, `sendChatAction` and
-`answerCallbackQuery`, and logs nothing: no message body is written
-anywhere.
+The Worker calls only `sendMessage`, `editMessageText`, `pinChatMessage`,
+`unpinChatMessage`, `sendChatAction` and `answerCallbackQuery`, and logs
+nothing: no message body is written anywhere.
 
 Rings (`/ring`, and a `/send` message marked `ring`) are limited per chat to
 one a second and 30 an hour, counted in one Durable Object per chat.

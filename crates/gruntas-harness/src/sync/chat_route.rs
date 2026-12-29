@@ -49,8 +49,12 @@
 //!
 //! **The pin (D17).** On the assistant's machine, the count of sessions is
 //! one message, sent and pinned once (`ChatSend::Pin`), then edited in place
-//! when the count changes (`PIN`). A machine no longer the assistant's
-//! edits its pin to say the count moved, and keeps it no longer.
+//! when the count changes (`PIN`). A pin the registry refused (one from
+//! before pins, say) leaves the message unpinned: it is still edited, and
+//! asked to be pinned again no more than once a day (`PIN_AGAIN`). A
+//! machine no longer the assistant's edits its message to say the count
+//! moved, and keeps it no longer; the registry unpins it as it pins the
+//! new machine's.
 //!
 //! Nothing here logs what the person wrote.
 
@@ -604,14 +608,37 @@ pub fn has_line(dir: &Path, session: &str, now: Timestamp) -> bool {
     Lines::load(dir, now).lines.iter().any(|l| l.session.as_deref() == Some(session) && l.decision.is_some())
 }
 
+/// How long a message whose pin was refused stays unpinned before it is
+/// asked again.
+const PIN_AGAIN: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
 /// The pinned count's message, as kept.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Pinned {
     id: String,
     text: String,
-    /// Whether its `Pin` was said: one that failed is said again.
+    /// Its `Pin` was said, and not refused since.
     #[serde(default)]
     pinned: bool,
+    /// When its `Pin` was last said, or refused, RFC 3339. None before the
+    /// first, and for one kept by a gruntas that took a refused pin for pinned:
+    /// said again, once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
+}
+
+impl Pinned {
+    /// As kept in `dir`; none when there is none, or it does not read.
+    fn read(dir: &Path) -> Option<Pinned> {
+        std::fs::read(lasting::path(dir, PIN)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    /// Whether its `Pin` is to be said at `now`. A clock set back by days
+    /// does not put it off for them.
+    fn due(&self, now: Timestamp) -> bool {
+        let asked = self.asked.as_deref().and_then(|a| a.parse::<Timestamp>().ok());
+        asked.is_none_or(|at| !self.pinned && now.duration_since(at).abs() >= PIN_AGAIN)
+    }
 }
 
 fn pinned_write(dir: &Path, p: &Pinned) -> std::io::Result<()> {
@@ -625,14 +652,12 @@ pub const PIN_MOVED: &str = "The count moved with the assistant to its machine";
 
 /// The pinned count (D17) said as `counts` says it: sent and pinned once,
 /// then edited in place when it changes, never sent again; a pin that
-/// could not be said is said again. Nothing while it was never pinned and
-/// nothing runs.
+/// could not be said is said again, and one refused is, a day later
+/// (`PIN_AGAIN`). Nothing while it was never pinned and nothing runs.
 pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    let kept: Option<Pinned> = std::fs::read(lasting::path(dir, PIN)).ok().and_then(|b| serde_json::from_slice(&b).ok());
     let text = counts.pin();
-    let mut p = match kept {
-        Some(p) if p.text == text && p.pinned => return Ok(()),
+    let mut p = match Pinned::read(dir) {
         Some(p) if p.text == text => p,
         Some(p) => {
             super::follow::say(dir, ChatSend::Edit { of: p.id.clone(), label: None, text: text.clone(), buttons: Vec::new() }, now)?;
@@ -646,25 +671,38 @@ pub fn pin(dir: &Path, counts: Counts, now: Timestamp) -> std::io::Result<()> {
             super::follow::say(dir, ChatSend::Message { id: id.clone(), label: None, text: text.clone(), buttons: Vec::new(), item: None, ring: None }, now)?;
             // Kept as soon as it is said, so a failure after never says a
             // second one.
-            let p = Pinned { id, text, pinned: false };
+            let p = Pinned { id, text, pinned: false, asked: None };
             pinned_write(dir, &p)?;
             p
         }
     };
-    if !p.pinned {
+    if p.due(now) {
         super::follow::say(dir, ChatSend::Pin { of: p.id.clone() }, now)?;
-        p.pinned = true;
+        (p.pinned, p.asked) = (true, Some(now.to_string()));
         pinned_write(dir, &p)?;
     }
     Ok(())
 }
 
+/// The `Pin` of the message `of` was refused at `now`, or never reached the
+/// registry (`follow::flush`): the count, when it is that message, is not
+/// pinned, and is asked again after `PIN_AGAIN`.
+pub(super) fn not_pinned(dir: &Path, of: &str, now: Timestamp) -> std::io::Result<()> {
+    let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    match Pinned::read(dir) {
+        Some(p) if p.id == of => pinned_write(dir, &Pinned { pinned: false, asked: Some(now.to_string()), ..p }),
+        _ => Ok(()),
+    }
+}
+
 /// The pinned count let go on a machine no longer the assistant's (D17):
 /// its message says where the count went, and it is kept no longer, so the
-/// count is pinned afresh if the assistant comes back.
+/// count is pinned afresh if the assistant comes back. Its `Pin`, if it
+/// still waits to be sent, is not: it would take the new machine's place.
 pub fn unpin(dir: &Path, now: Timestamp) -> std::io::Result<()> {
     let _held = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(p) = std::fs::read(lasting::path(dir, PIN)).ok().and_then(|b| serde_json::from_slice::<Pinned>(&b).ok()) else { return Ok(()) };
+    let Some(p) = Pinned::read(dir) else { return Ok(()) };
+    super::follow::unsay_pin(dir, &p.id)?;
     super::follow::say(dir, ChatSend::Edit { of: p.id, label: None, text: PIN_MOVED.into(), buttons: Vec::new() }, now)?;
     std::fs::remove_file(lasting::path(dir, PIN))
 }

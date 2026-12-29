@@ -206,6 +206,11 @@ pub fn say_all(dir: &Path, sends: Vec<ChatSend>, now: Timestamp) -> std::io::Res
     with(dir, |s| sends.into_iter().for_each(|send| queue(s, send, now)))
 }
 
+/// The `Pin` of the message `of`, if it still waits to be sent, dropped.
+pub(super) fn unsay_pin(dir: &Path, of: &str) -> std::io::Result<()> {
+    with(dir, |s| s.waiting.retain(|w| !matches!(&w.send, ChatSend::Pin { of: o } if o == of)))
+}
+
 fn queue(s: &mut State, send: ChatSend, now: Timestamp) {
     s.waiting.push(Waiting {
         send,
@@ -473,9 +478,19 @@ fn outcome(machine: &str, tasks: &[Task], p: &Pending, held: bool) -> Option<Cha
     ))
 }
 
+/// `send` was dropped at `now`: when it is a pin, its message is not pinned.
+fn unpinned(dir: &Path, send: &ChatSend, now: Timestamp) {
+    if let ChatSend::Pin { of } = send
+        && let Err(e) = super::chat_route::not_pinned(dir, of, now)
+    {
+        eprintln!("gruntas: the count of sessions is not pinned in the chat, and this machine could not note it: {e}");
+    }
+}
+
 /// What waits, sent as `to` takes it, in order: one `Later` stops the rest
-/// for this time; one refused as malformed goes (said in host.log). The
-/// failure, if any.
+/// for this time; one refused as malformed goes (said in host.log). A pin
+/// that goes unsent leaves its message unpinned (`chat_route::not_pinned`).
+/// The failure, if any.
 pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String> {
     let _flushing = FLUSHING.lock().unwrap_or_else(|p| p.into_inner());
     let due: Vec<Waiting> = {
@@ -487,12 +502,14 @@ pub fn flush(dir: &Path, to: &dyn Chatter, now: Timestamp) -> Result<(), String>
     for w in &due {
         if !at(&w.queued).is_some_and(|t| now < t + KEPT) {
             gone += 1;
+            unpinned(dir, &w.send, now);
             continue;
         }
         match to.send(&w.send) {
             Ok(()) => gone += 1,
             Err(Unsent::Final(e)) => {
                 gone += 1;
+                unpinned(dir, &w.send, now);
                 eprintln!(
                     "gruntas: the registry refused one of this machine's chat messages, which is dropped: {e}"
                 );

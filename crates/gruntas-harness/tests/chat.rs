@@ -2090,6 +2090,8 @@ mod u06 {
         routeless: Mutex<bool>,
         /// It takes what is sent, and its answer is lost.
         deaf: Mutex<bool>,
+        /// A registry from before pins: it refuses one as malformed.
+        pinless: Mutex<bool>,
     }
 
     impl Link for Bot {
@@ -2106,6 +2108,9 @@ mod u06 {
             self.sent.lock().unwrap().push(s.clone());
             if *self.deaf.lock().unwrap() {
                 return Err(gruntas_harness::sync::rings::Unsent::Later("the registry did not answer".into()));
+            }
+            if *self.pinless.lock().unwrap() && matches!(s, ChatSend::Pin { .. }) {
+                return Err(gruntas_harness::sync::rings::Unsent::Final("kind must be message, edit or typing (invalid)".into()));
             }
             Ok(())
         }
@@ -3139,6 +3144,93 @@ mod u06 {
         assert_eq!(bot.drain(), [ChatSend::Pin { of: id.into() }]);
         desk(&d).pass(&bot, &m, now());
         assert!(bot.drain().is_empty());
+    }
+
+    fn hours(n: i64) -> Timestamp {
+        now() + jiff::SignedDuration::from_hours(n)
+    }
+
+    fn running(m: &Machine, n: usize) {
+        *m.sessions.lock().unwrap() = Some(vec![HeldSession { state: SessionState::Running, ..fake::held_session() }; n]);
+    }
+
+    /// OC15: a refused pin is not taken for pinned: the count is still
+    /// edited in place, and pinned at most once a day until it is taken.
+    #[test]
+    fn oc15_a_refused_pin_is_asked_again_once_a_day_and_the_count_is_still_edited() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-refused"));
+        *bot.pinless.lock().unwrap() = true;
+        running(&m, 1);
+        desk(&d).pass(&bot, &m, now());
+        let sent = bot.drain();
+        let (id, _, _) = shown(&sent[0]);
+        let pin = ChatSend::Pin { of: id.clone() };
+        assert_eq!(sent[1..], *std::slice::from_ref(&pin));
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join(chat_route::PIN)).unwrap()).unwrap();
+        assert_eq!(kept["pinned"], false, "not taken for pinned: {kept}");
+        // Within the day: edited in place, never asked again.
+        for h in [1, 12, 23] {
+            running(&m, 1 + h as usize);
+            desk(&d).pass(&bot, &m, hours(h));
+            assert_eq!(bot.drain(), [ChatSend::Edit { of: id.clone(), label: None, text: format!("0 need you · 0 ready · {} running", h + 1), buttons: Vec::new() }]);
+        }
+        // A day on, once more; refused again, a day more.
+        desk(&d).pass(&bot, &m, hours(24));
+        assert_eq!(bot.drain(), std::slice::from_ref(&pin));
+        desk(&d).pass(&bot, &m, hours(47));
+        assert!(bot.drain().is_empty());
+        // The registry takes pins now: asked once more, and no more after.
+        *bot.pinless.lock().unwrap() = false;
+        desk(&d).pass(&bot, &m, hours(48));
+        assert_eq!(bot.drain(), [pin]);
+        desk(&d).pass(&bot, &m, hours(24 * 9));
+        assert!(bot.drain().is_empty(), "pinned");
+    }
+
+    /// OC15: a count an older gruntas kept as pinned, its refusal unseen,
+    /// is pinned once more, and only once.
+    #[test]
+    fn oc15_a_count_kept_as_pinned_before_refusals_were_seen_is_pinned_once_more() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-believed"));
+        running(&m, 1);
+        let id = "00000000-0000-4000-8000-00000000a1a2";
+        std::fs::write(d.join(chat_route::PIN), format!(r#"{{"id":"{id}","text":"0 need you · 0 ready · 1 running","pinned":true}}"#)).unwrap();
+        desk(&d).pass(&bot, &m, now());
+        assert_eq!(bot.drain(), [ChatSend::Pin { of: id.into() }], "the same message, not a new one");
+        desk(&d).pass(&bot, &m, hours(24 * 3));
+        assert!(bot.drain().is_empty());
+    }
+
+    /// OC15: a pin that waited a day for the registry and was dropped never
+    /// pinned the message: it is asked again.
+    #[test]
+    fn oc15_a_pin_dropped_unsent_is_asked_again() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-expired"));
+        *bot.deaf.lock().unwrap() = true;
+        running(&m, 1);
+        desk(&d).pass(&bot, &m, now());
+        *bot.deaf.lock().unwrap() = false;
+        bot.drain();
+        desk(&d).pass(&bot, &m, hours(25));
+        assert!(bot.drain().is_empty(), "too old to be said");
+        desk(&d).pass(&bot, &m, hours(49));
+        assert!(matches!(bot.drain()[..], [ChatSend::Pin { .. }]));
+    }
+
+    /// OC15: the assistant moved while this machine's pin still waited to be
+    /// sent: it is not sent after all, so the new machine's stays pinned.
+    #[test]
+    fn oc15_a_pin_still_waiting_when_the_assistant_moves_is_never_sent() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-moved"));
+        *bot.deaf.lock().unwrap() = true;
+        running(&m, 1);
+        desk(&d).pass(&bot, &m, now());
+        *bot.deaf.lock().unwrap() = false;
+        let id = shown(&bot.drain()[0]).0;
+        desk(&d).pass(&bot, &Machine::new(false, vec![]), hours(1));
+        let sent = bot.drain();
+        assert!(!sent.iter().any(|s| matches!(s, ChatSend::Pin { .. })), "{sent:?}");
+        assert_eq!(sent.last(), Some(&ChatSend::Edit { of: id, label: None, text: chat_route::PIN_MOVED.into(), buttons: Vec::new() }));
     }
 
     /// D16: the assistant's machine takes its own route lines with routing
