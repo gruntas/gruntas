@@ -11,7 +11,11 @@
 //! is lost: this machine's server writes so for its own (`settle`), and a
 //! reader here sees it without it (`standing`). One on a machine that went
 //! offline is unreachable for as long as it is (`unheard`): asleep, it may
-//! go on. A task whose turn ended with the work not done is failed, what it
+//! go on. Silent for longer, with no word that it sleeps, its task is taken
+//! over by another machine, once (OC09, `gruntas_harness::sync::takeover`);
+//! the run here of a task that was finds so, stops, and keeps what it did on
+//! a branch of its own (`copy_branch`), never writing over the other's end.
+//! A task whose turn ended with the work not done is failed, what it
 //! did do kept, never done.
 
 use super::sessions::emit_data;
@@ -21,9 +25,10 @@ use base64::Engine as _;
 use gruntas_api::{fail, Error};
 use gruntas_client::store::backlog::{BacklogTask, Priority, TaskState, MAX_JOB};
 use gruntas_harness::detached;
-use gruntas_harness::sync::backlog::{Backlog, Changed, Entry};
+use gruntas_harness::sync::backlog::{Backlog, Changed, Entry, Quiet, Read};
 use gruntas_harness::sync::handoff;
-use gruntas_harness::sync::placement::{Here, Progress, TaskSpec};
+use gruntas_harness::sync::placement::{self, Here, Placer, Progress, TaskSpec};
+use gruntas_harness::sync::takeover::{self, Peer, Standing};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -68,32 +73,33 @@ fn changed(e: Changed) -> Error {
 
 /// Every task of `b` as it stands now (OC07): this machine's own whose
 /// runner is gone is lost, its server up to say so (`settle`) or not, and
-/// one on a machine that is offline is unreachable for as long as it is.
-/// The records are left alone: that machine, back, says itself what became
-/// of it.
+/// one on a machine that is offline is unreachable for as long as it is,
+/// with what it waits for (OC09). The records are left alone: that machine,
+/// back, says itself what became of it, or another takes it over.
 fn standing(p: &Parts, b: &Backlog<'_>) -> Result<Vec<Entry>, Error> {
     // Looked at before the backlog is read: a runner says its end there
     // first, and is gone after.
     let runs = super::providers::gruntas_dir().map(|home| runners(&home, now_ms())).unwrap_or_default();
-    let mut all = b.all().map_err(|e| fail("backlog_unavailable", e))?;
+    let Read { mut tasks, silences } = b.read().map_err(|e| fail("backlog_unavailable", e))?;
     let me = b.me();
-    for e in &mut all {
+    for e in &mut tasks {
         if let Some(end) = orphaned(&e.task, &me, runs.get(&e.task.task).copied(), now_ms()) {
             e.task.state = end;
         }
     }
-    if !all.iter().any(|e| matches!(&e.task.state, TaskState::Running { by, .. } if *by != me)) {
-        return Ok(all);
+    if !tasks.iter().any(|e| e.task.held_by().is_some_and(|by| by != me)) {
+        return Ok(tasks);
     }
     // Not read, nothing is said of another machine.
-    let Ok(presences) = p.announcer.api.list_presences() else { return Ok(all) };
-    let online = |d: &str| presences.iter().any(|x| x.online && x.device.eq_ignore_ascii_case(d));
-    for e in &mut all {
-        if let Some(unheard) = unheard(&e.task.state, &me, &online, now_ms()) {
-            e.task.state = unheard;
-        }
+    let Ok(presences) = p.announcer.api.list_presences() else { return Ok(tasks) };
+    let peers = takeover::peers(&p.announcer, &presences);
+    // This machine too, as its server last announced it.
+    let own = presences.iter().find(|x| x.online && x.device.eq_ignore_ascii_case(&me)).and_then(|x| gruntas_client::presence::open(&x.sealed, &p.announcer.device, &p.announcer.keys, &p.announcer.chain).ok());
+    let there: Vec<placement::Candidate> = own.iter().chain(peers.iter().filter_map(|x| if let Standing::Here(a) = &x.standing { Some(&**a) } else { None })).map(takeover::candidate).collect();
+    for e in &mut tasks {
+        away(&mut e.task, &me, &peers, &silences, &there, now_ms());
     }
-    Ok(all)
+    Ok(tasks)
 }
 
 /// The tasks with a record of a runner in `home`, and whether it runs.
@@ -101,15 +107,36 @@ fn runners(home: &Path, now: i64) -> std::collections::HashMap<String, bool> {
     detached::all(home).into_iter().map(|(dir, r)| (r.id.clone(), r.ended.is_none() && !detached::gone(&dir, &r, now))).collect()
 }
 
-/// `state` as it reads when the machine that runs it is offline:
-/// unreachable, since it may be asleep and the task go on once it wakes.
-/// None for any other, this machine's own (`orphaned` says those), and one
-/// claimed within `CLAIMED`.
-fn unheard(state: &TaskState, me: &str, online: &dyn Fn(&str) -> bool, now: i64) -> Option<TaskState> {
-    match state {
-        TaskState::Running { by, at_ms, .. } if by != me && !online(by) && now - at_ms > CLAIMED.as_millis() as i64 => Some(TaskState::Running { by: by.clone(), at_ms: *at_ms, unreachable: true }),
-        _ => None,
+/// `t` as it reads when the machine that runs it is offline: unreachable,
+/// since it may be asleep and the task go on once it wakes, with what it
+/// waits for (`BacklogTask::waits`). Left as it is for any other, this
+/// machine's own (`orphaned` says those), one claimed within `CLAIMED`, and
+/// one whose own process says it lives. `there`: the machines that could
+/// take it over.
+fn away(t: &mut BacklogTask, me: &str, peers: &[Peer], silences: &[Quiet], there: &[placement::Candidate], now: i64) {
+    let Some(by) = t.held_by().filter(|by| *by != me) else { return };
+    let standing = peers.iter().find(|p| p.device.eq_ignore_ascii_case(by)).map(|p| &p.standing);
+    // It said it sleeps, and is not gone yet.
+    if matches!(standing, Some(Standing::Here(_))) || silences.iter().any(|q| !q.silence.over && q.silence.silent.eq_ignore_ascii_case(by) && q.silence.lives.contains(&t.task)) {
+        return;
     }
+    let minutes = takeover::SILENT_FOR.as_secs() / 60;
+    let waits = match standing {
+        Some(Standing::Asleep) => Some("That machine said it was going to sleep, and goes on with the task when it wakes.".to_string()),
+        Some(Standing::Silent { .. } | Standing::Gone) if t.moved.is_some() => Some(format!("It was taken over from another machine once already, so nothing starts it again: it is lost once its machine has been silent for {minutes} minutes.")),
+        Some(Standing::Silent { .. } | Standing::Gone) => Some(match takeover::waits_for(there, t) {
+            Ok(()) => format!("Another of your machines takes it over once its machine has been silent for {minutes} minutes."),
+            Err(why) => format!("Nothing can take it over now: {why}."),
+        }),
+        _ => None,
+    };
+    if let TaskState::Running { at_ms, unreachable, .. } = &mut t.state {
+        if now - *at_ms <= CLAIMED.as_millis() as i64 {
+            return;
+        }
+        *unreachable = true;
+    }
+    t.waits = waits;
 }
 
 /// How long after a task is claimed its runner may not be there yet.
@@ -133,6 +160,10 @@ pub(super) fn settle(ctx: &mut Ctx) -> bool {
     let mut done = true;
     for e in &all {
         let runs = runners.get(&e.task.task).copied();
+        // Another's now, and nothing here goes on with it (OC09).
+        if runs == Some(false) && e.task.moved.as_ref().is_some_and(|m| m.from == me) {
+            keep_copy(&home, &e.task.task);
+        }
         let Some(end) = orphaned(&e.task, &me, runs, now) else {
             // One just claimed whose runner is not there yet is looked at
             // again.
@@ -176,6 +207,12 @@ fn age(ms: i64) -> String {
 /// A task as `--json` and gruntas-mcp show it: everything but its job.
 pub(crate) fn row(t: &BacklogTask, full: bool) -> Value {
     let mut v = json!({ "task_id": t.task, "description": t.description, "priority": t.priority, "state": t.state.word(), "detail": t.state, "origin": t.origin, "model": t.model, "needs": t.needs, "queued_at_ms": t.queued_at_ms, "queued_by": t.queued_by });
+    if let Some(m) = &t.moved {
+        v["taken_over_from"] = json!(m.from);
+    }
+    if let Some(why) = &t.waits {
+        v["waits"] = json!(why);
+    }
     if full {
         v["prompt"] = json!(t.prompt);
     }
@@ -210,9 +247,15 @@ pub(super) fn list(ctx: &mut Ctx) -> Result<(), Error> {
 
 /// The lines that say how a task ended, or where it is.
 pub(crate) fn told(t: &BacklogTask) -> String {
+    let moved = t.moved.as_ref().map(|m| format!("\n\nIt was taken over from device {}, which went silent, and started again from the beginning.", &m.from[..m.from.len().min(8)])).unwrap_or_default();
+    format!("{}{moved}", stands(t))
+}
+
+/// `told`, but for where it was taken over from.
+fn stands(t: &BacklogTask) -> String {
     match &t.state {
-        TaskState::Waiting => "Waiting for a machine to run it.".into(),
-        TaskState::Running { by, unreachable: true, .. } => format!("Unreachable: device {}, which runs it, is offline, asleep or gone. When it is back, it says what became of the task.", &by[..by.len().min(8)]),
+        TaskState::Waiting => format!("Waiting for a machine to run it.{}", t.waits.as_ref().map(|w| format!(" The machine that queued it is offline. {w}")).unwrap_or_default()),
+        TaskState::Running { by, unreachable: true, .. } => format!("Unreachable: device {}, which runs it, is offline, asleep or gone. {}", &by[..by.len().min(8)], t.waits.as_deref().unwrap_or("When it is back, it says what became of the task.")),
         TaskState::Running { by, .. } => format!("Running, on device {}.", &by[..by.len().min(8)]),
         TaskState::Stopping { .. } => "Asked to stop; the machine running it is stopping it.".into(),
         TaskState::Done { summary, branch, worktree, account, by, .. } => {
@@ -359,7 +402,7 @@ pub(crate) fn queue(ctx: &mut Ctx, q: Queued) -> Result<String, Error> {
     let p = parts(ctx)?;
     let b = opened(&p)?;
     let description: String = q.prompt.trim().lines().next().unwrap_or_default().chars().take(80).collect();
-    let t = BacklogTask { task: task.clone(), description, prompt: q.prompt, origin, clone_url, model: q.model, needs: q.needs, commands: q.commands, mode: q.mode, priority: q.priority, queued_at_ms: now_ms(), queued_by: b.me(), asked_by: q.asked_by, job: base64::engine::general_purpose::STANDARD.encode(&job), state: TaskState::Waiting };
+    let t = BacklogTask { task: task.clone(), description, prompt: q.prompt, origin, clone_url, model: q.model, needs: q.needs, commands: q.commands, mode: q.mode, priority: q.priority, queued_at_ms: now_ms(), queued_by: b.me(), asked_by: q.asked_by, yields: false, moved: None, waits: None, job: base64::engine::general_purpose::STANDARD.encode(&job), state: TaskState::Waiting };
     let queued = b.queue(&t).map_err(changed)?;
     // The session that queued it hears how it ends (OC08).
     super::handles::queued(&t);
@@ -399,7 +442,7 @@ fn clone_of(origin: &str) -> Option<PathBuf> {
 /// record is held for as long as it runs, and only let go with its end said
 /// in the backlog, so that an end nobody was told of reads as lost. Killed,
 /// it is started again once (OC08), and goes on with the task as it left it
-/// (`execute`).
+/// (`execute`), unless another machine took it over meanwhile (OC09).
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let id = args.first().ok_or_else(|| fail("missing_argument", "name the task"))?;
     let instance = args.get(1).cloned();
@@ -427,19 +470,49 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 /// reached: its work is done, and only this process knows.
 const SAY_FOR: Duration = Duration::from_secs(30 * 60);
 
+/// `f` until it answers, for `SAY_FOR` at most, where `f` says it only did
+/// not reach the registry (`Changed::Failed`) and this run comes `back`: a
+/// machine just started may have no network yet, and a run that gave up for
+/// that would use up those it has to come back in (OC09).
+fn reached<R>(back: bool, mut f: impl FnMut() -> Result<R, String>) -> Result<R, String> {
+    let until = std::time::Instant::now() + SAY_FOR;
+    loop {
+        match f() {
+            Err(why) if back && !gone_from(&why) && std::time::Instant::now() < until => std::thread::sleep(LOOK_EVERY),
+            r => return r,
+        }
+    }
+}
+
+/// Whether `why` a task was not found is that it is in the backlog no more.
+fn gone_from(why: &str) -> bool {
+    why.starts_with("no backlog task")
+}
+
 fn run_claimed(ctx: &mut Ctx, id: &str, instance: Option<String>) -> Result<(), Error> {
     let p = parts(ctx)?;
-    let b = opened(&p)?;
-    let e = b.find(id).map_err(|e| fail("unknown_task", e))?;
-    let me = b.me();
     // Killed, and started again: it is this machine's already (OC08).
     let back = detached::own().and_then(|d| detached::read(&d)).is_some_and(|r| r.back.is_some());
+    let b = reached(back, || opened(&p).map_err(|e| e.fix())).map_err(|e| fail("backlog_unavailable", e))?;
+    let e = reached(back, || b.find(id)).map_err(|e| fail("unknown_task", e))?;
+    let me = b.me();
+    if back && e.task.lost_to(&me) {
+        // Not where the run before this one said its end, and was killed
+        // with nothing left to do.
+        if !matches!(&e.task.state, TaskState::Done { by, .. } | TaskState::Canceled { by, .. } if *by == me) {
+            yielded(ctx, &e.task, true);
+        }
+        return Ok(());
+    }
     if back && matches!(&e.task.state, TaskState::Stopping { by, .. } if *by == me) {
         return b.change(&e, |t| t.state = TaskState::Canceled { by: me.clone(), at_ms: now_ms() }).map(drop).map_err(changed);
     }
+    // Claimed for this run by the server: on spare tokens (FL20), or taken
+    // over from a machine gone silent (OC09); or by the run before this one.
+    let mine = matches!(&e.task.state, TaskState::Running { by, .. } if *by == me);
     let e = match &instance {
-        None if back && matches!(&e.task.state, TaskState::Running { by, .. } if *by == me) => e,
-        Some(_) if matches!(&e.task.state, TaskState::Running { by, .. } if *by == me) => e,
+        None if mine && (back || e.task.moved.is_some()) => e,
+        Some(_) if mine => e,
         Some(_) => {
             let _ = writeln!(ctx.io.stdout, "Backlog task {id} is not claimed by this machine.");
             return Ok(());
@@ -457,29 +530,106 @@ fn run_claimed(ctx: &mut Ctx, id: &str, instance: Option<String>) -> Result<(), 
         Ok(Ran::Done { summary, branch, worktree, account }) => TaskState::Done { by: me.clone(), at_ms: now_ms(), summary, branch, worktree, account },
         Ok(Ran::Unfinished { why, summary, branch, worktree }) => TaskState::Failed { by: me.clone(), at_ms: now_ms(), reason: format!("{NOT_DONE}{why}\n\n{}", summary.trim()), lost: false, branch, worktree },
         Ok(Ran::Canceled) => TaskState::Canceled { by: me.clone(), at_ms: now_ms() },
+        Ok(Ran::Yielded) => {
+            yielded(ctx, &e.task, true);
+            return Ok(());
+        }
         Err(reason) => TaskState::failed(&me, now_ms(), reason),
     };
-    // Written over whatever it is now: a stop asked meanwhile is answered.
+    match say_end(&b, &e.task.task, &end) {
+        Ok(true) => {}
+        // Another run's by now: its result stands, and this one's is kept.
+        Ok(false) => {
+            yielded(ctx, &e.task, !matches!(end, TaskState::Done { branch: Some(_), .. }));
+            return Ok(());
+        }
+        Err(c) => return Err(changed(c)),
+    }
+    let_go(&e.task.task);
+    let _ = writeln!(ctx.io.stdout, "Backlog task {}: {}", e.task.task, end.word());
+    Ok(())
+}
+
+/// The task `id`'s end is said: nothing takes up what it had placed any
+/// more.
+fn let_go(id: &str) {
+    if let Ok(home) = gruntas_api::home::get() {
+        gruntas_harness::handles::unplaced(&home, id);
+    }
+}
+
+/// `end` said of the task `id`, tried for `SAY_FOR`, over whatever this
+/// machine's run is by then, a stop asked meanwhile included: whether it
+/// stands. Not where the task is another machine's by now, or its end was
+/// said for it (OC09): that is never written over.
+fn say_end(b: &Backlog<'_>, id: &str, end: &TaskState) -> Result<bool, Changed> {
+    let me = b.me();
     let until = std::time::Instant::now() + SAY_FOR;
     let mut conflicts = 0;
     loop {
-        let said = b.find(&e.task.task).map_err(Changed::Failed).and_then(|now| b.change(&now, |t| t.state = end.clone()));
-        match said {
-            Ok(_) => break,
+        let now = match b.find(id) {
+            // Written before, though its answer was not heard.
+            Ok(now) if now.task.state == *end => return Ok(true),
+            Ok(now) if now.task.lost_to(&me) => return Ok(false),
+            now => now.map_err(Changed::Failed),
+        };
+        match now.and_then(|now| b.change(&now, |t| t.state = end.clone())) {
+            Ok(_) => return Ok(true),
             Err(Changed::Conflict) if conflicts < 5 => conflicts += 1,
-            Err(c @ Changed::Conflict) => return Err(changed(c)),
+            Err(c @ Changed::Conflict) => return Err(c),
             // Taken out of the backlog while it ran: nobody asks any more.
-            Err(Changed::Failed(why)) if why.starts_with("no backlog task") => break,
-            Err(c) if std::time::Instant::now() >= until => return Err(changed(c)),
+            Err(Changed::Failed(why)) if gone_from(&why) => return Ok(true),
+            Err(c) if std::time::Instant::now() >= until => return Err(c),
             Err(_) => std::thread::sleep(LOOK_EVERY),
         }
     }
-    // Its end is said: nothing takes up what it had placed any more.
-    if let Ok(home) = gruntas_api::home::get() {
-        gruntas_harness::handles::unplaced(&home, &e.task.task);
+}
+
+/// The run here of `t` stops, as the task is not its own any more (OC09):
+/// what it had done is kept, where there is a `copy` that is on no branch.
+fn yielded(ctx: &mut Ctx, t: &BacklogTask, copy: bool) {
+    let_go(&t.task);
+    let kept = gruntas_api::home::get().ok().filter(|_| copy).and_then(|home| keep_copy(&home, &t.task));
+    let kept = kept.map(|b| format!(" What it had done here is on branch {b}.")).unwrap_or_default();
+    let _ = writeln!(ctx.io.stdout, "Backlog task {} is not this machine's any more: another took it over, or its end was said for it, while this one was silent. It stops here.{kept}", t.task);
+}
+
+/// The branch what a run here of `task` did is kept on, once another machine
+/// took the task over: never the one a result is.
+fn copy_branch(task: &str) -> String {
+    format!("{}-copy", gruntas_client::store::backlog::branch(task))
+}
+
+/// What the run of `task` in `home` had done kept on `copy_branch`, its
+/// commits and what it had not committed: the branch, or none where it had
+/// done nothing.
+fn keep_copy(home: &Path, task: &str) -> Option<String> {
+    let rec = detached::read(&detached::dir(home, task)?)?;
+    let tree = PathBuf::from(rec.worktree?);
+    if !tree.is_dir() {
+        return None;
     }
-    let _ = writeln!(ctx.io.stdout, "Backlog task {}: {}", e.task.task, end.word());
-    Ok(())
+    let branch = copy_branch(task);
+    let git = |args: &[&str]| gruntas_api::git::command(&tree).ok()?.args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    if git(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_some() {
+        return Some(branch);
+    }
+    match commit(&tree, &branch, &format!("{} (stopped: another machine took it over)", rec.description)) {
+        Ok(true) => return Some(branch),
+        Ok(false) => {}
+        Err(why) => {
+            eprintln!("gruntas: what backlog task {task} had done here is not on a branch: {why}. It is in the worktree {}", tree.display());
+            return None;
+        }
+    }
+    // It committed all of it itself; where it began is not always known, and
+    // a branch too many loses nothing.
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let base = gruntas_api::home::worktrees_root(&env).and_then(|root| gruntas_harness::worktree::manage::find(&root, &tree.to_string_lossy()).ok()?.base);
+    if git(&["rev-parse", "HEAD"]) == base && base.is_some() {
+        return None;
+    }
+    git(&["branch", &branch, "HEAD"]).map(|_| branch)
 }
 
 enum Ran {
@@ -487,6 +637,48 @@ enum Ran {
     /// Its turn ended with the work not done (OC07): what it did is kept.
     Unfinished { why: String, summary: String, branch: Option<String>, worktree: Option<String> },
     Canceled,
+    /// It is not this machine's any more (OC09): its agent was stopped.
+    Yielded,
+}
+
+/// What a running task's record asks of its run, read as it runs.
+enum Asked {
+    Nothing,
+    Stop,
+    /// The task is another machine's, or ended.
+    Yield,
+}
+
+/// What is asked of the run here of `task`. This machine taken for silent
+/// by the others while the run lives (its server is stopped, OC07) is
+/// answered (OC09, `takeover`).
+fn asked(b: &Backlog<'_>, task: &str) -> Asked {
+    let Ok(read) = b.read() else { return Asked::Nothing };
+    let Some(now) = read.task(task) else { return Asked::Nothing };
+    let me = b.me();
+    if now.task.lost_to(&me) {
+        return Asked::Yield;
+    }
+    if let Some(q) = read.silence(&me).filter(|q| !q.silence.lives.iter().any(|t| t == task)) {
+        let mut lives = q.silence.clone();
+        lives.lives.push(task.into());
+        // Not written, it is again at the next look.
+        let _ = b.say_silence(Some(q), &lives);
+    }
+    if matches!(now.task.state, TaskState::Stopping { .. }) { Asked::Stop } else { Asked::Nothing }
+}
+
+/// The run of `h` stopped now, its agent here or on another machine with it.
+fn stop_now(placer: &Placer, h: &placement::Handle) {
+    placer.cancel(h);
+    // What is killed now is this run's own doing.
+    detached::winding_up();
+    for _ in 0..3 {
+        gruntas_harness::group::kill_all();
+        if placer.wait(h, Duration::from_secs(10)).map_or(true, |p| matches!(p, Progress::Done(_))) {
+            return;
+        }
+    }
 }
 
 /// Runs `e`'s job through placement, in a worktree of this machine's clone
@@ -540,9 +732,16 @@ fn execute(b: &Backlog<'_>, e: &Entry, instance: Option<&str>) -> Result<Ran, St
             Err(_) if stopping => return Ok(Ran::Canceled),
             Err(f) => return Err(f.to_string()),
         }
-        if !stopping && b.find(&t.task).is_ok_and(|now| matches!(now.task.state, TaskState::Stopping { .. })) {
-            placer.cancel(&h);
-            stopping = true;
+        match asked(b, &t.task) {
+            Asked::Yield => {
+                stop_now(&placer, &h);
+                return Ok(Ran::Yielded);
+            }
+            Asked::Stop if !stopping => {
+                placer.cancel(&h);
+                stopping = true;
+            }
+            _ => {}
         }
     };
     let path = &landing.worktree;
@@ -607,7 +806,7 @@ mod tests {
         let running = |by: &str, at_ms: i64| TaskState::Running { by: by.into(), at_ms, unreachable: false };
         let now = 1_000_000;
         let old = now - 60_000;
-        let t = |state| BacklogTask { task: "t".into(), description: "d".into(), prompt: "p".into(), origin: "o".into(), clone_url: "u".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority: Priority::Now, queued_at_ms: 0, queued_by: "me".into(), asked_by: None, job: String::new(), state };
+        let t = |state| BacklogTask { task: "t".into(), description: "d".into(), prompt: "p".into(), origin: "o".into(), clone_url: "u".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority: Priority::Now, queued_at_ms: 0, queued_by: "me".into(), asked_by: None, yields: false, moved: None, waits: None, job: String::new(), state };
         // Its record says the runner is gone: at once, however new.
         let lost = orphaned(&t(running("me", now - 1_000)), "me", Some(false), now).unwrap();
         assert_eq!((lost.word(), lost.ended()), ("lost", true));
@@ -620,16 +819,86 @@ mod tests {
         // nobody; an idle one waits for its release.
         assert_eq!(orphaned(&t(TaskState::Waiting), "me", Some(false), now).map(|s| s.word()), Some("lost"));
         assert_eq!(orphaned(&BacklogTask { priority: Priority::Idle, ..t(TaskState::Waiting) }, "me", None, now), None);
-        let away = unheard(&running("desk", old), "me", &|_| false, now).unwrap();
-        assert_eq!((away.word(), away.ended()), ("unreachable", false), "it may be asleep, and the task go on");
-        assert!(told(&t(away)).starts_with("Unreachable: device desk"));
-        assert_eq!(unheard(&running("desk", old), "me", &|d| d == "desk", now), None, "it is there");
-        assert_eq!(unheard(&running("me", old), "me", &|_| false, now), None);
+        let seen = |state: TaskState, standing: Standing| {
+            let mut t = t(state);
+            away(&mut t, "me", &[Peer { device: "desk".into(), heard: String::new(), standing }], &[], &[], now);
+            t
+        };
+        let gone = seen(running("desk", old), Standing::Gone);
+        assert_eq!((gone.state.word(), gone.state.ended()), ("unreachable", false), "it may be asleep, and the task go on");
+        assert!(told(&gone).starts_with("Unreachable: device desk"));
+        assert_eq!(seen(running("desk", old), Standing::Here(Box::default())).state.word(), "running", "it is there");
+        assert_eq!(seen(running("me", old), Standing::Gone).state.word(), "running");
+        assert_eq!(seen(running("desk", now - 1_000), Standing::Gone).state.word(), "running", "just claimed");
         const { assert!(CLAIMED.as_secs() + detached::EVERY.as_secs() < 60) };
         // Told so, with what it had done where it had done any.
         assert!(told(&t(lost)).starts_with("Lost: its process is gone"));
         let short = told(&t(TaskState::Failed { by: "me".into(), at_ms: 1, reason: "it ended, and is not done: no Xcode".into(), lost: false, branch: Some("gruntas/backlog/t".into()), worktree: Some("/w".into()) }));
         assert_eq!(short, "Failed: it ended, and is not done: no Xcode\n\nWhat it had done is on branch gruntas/backlog/t, in the worktree /w on device me.");
+    }
+
+    /// OC09: a task on a machine that is offline reads as unreachable with
+    /// what it waits for: that machine to wake, another to take it over, or
+    /// none, and why; one whose own process says it lives runs on.
+    #[test]
+    fn oc09_an_unreachable_task_says_what_it_waits_for() {
+        const DESK: &str = "desk0123456";
+        let running = TaskState::Running { by: DESK.into(), at_ms: 1, unreachable: false };
+        let t = BacklogTask { task: "t".into(), description: "d".into(), prompt: "p".into(), origin: "github.com/acme/app".into(), clone_url: "u".into(), model: None, needs: Vec::new(), commands: false, mode: None, priority: Priority::Now, queued_at_ms: 0, queued_by: DESK.into(), asked_by: None, yields: true, moved: None, waits: None, job: String::new(), state: running };
+        let quiet = |lives: &[&str]| Quiet { silence: gruntas_client::store::backlog::Silence { silent: DESK.into(), id: "s".into(), lives: lives.iter().map(|s| s.to_string()).collect(), told: None, over: false }, version: 1, sealed: Vec::new() };
+        let reads = |t: &BacklogTask, standing: Standing, q: &[Quiet]| {
+            let mut t = t.clone();
+            away(&mut t, "me", &[Peer { device: DESK.into(), heard: String::new(), standing }], q, &[], 1_000_000);
+            t
+        };
+        let waits = |standing: Standing, q: &[Quiet]| told(&reads(&t, standing, q)).strip_prefix("Unreachable: device desk0123, which runs it, is offline, asleep or gone. ").map(String::from);
+        assert_eq!(waits(Standing::Asleep, &[]).as_deref(), Some("That machine said it was going to sleep, and goes on with the task when it wakes."));
+        assert_eq!(waits(Standing::Silent { working: true }, &[quiet(&[])]).as_deref(), Some("Nothing can take it over now: no other machine of yours is online."));
+        assert_eq!(waits(Standing::Unread, &[]).as_deref(), Some("When it is back, it says what became of the task."));
+        assert_eq!(row(&reads(&t, Standing::Asleep, &[]), false)["waits"], "That machine said it was going to sleep, and goes on with the task when it wakes.");
+        assert_eq!(reads(&t, Standing::Gone, &[quiet(&["t"])]).state.word(), "running", "its process says it lives");
+        let moved = BacklogTask { moved: Some(gruntas_client::store::backlog::Moved { from: "mini0123456".into(), silence: "s".into(), lost_in: None }), ..t.clone() };
+        let said = told(&reads(&moved, Standing::Gone, &[]));
+        assert!(said.ends_with("it is lost once its machine has been silent for 5 minutes.\n\nIt was taken over from device mini0123, which went silent, and started again from the beginning."), "{said}");
+        let queued = told(&reads(&BacklogTask { state: TaskState::Waiting, ..t.clone() }, Standing::Gone, &[]));
+        assert!(queued.starts_with("Waiting for a machine to run it. The machine that queued it is offline. Nothing can take it over now"), "{queued}");
+    }
+
+    /// OC09: what a run here did of a task another machine took over is kept
+    /// on a branch of its own, beside the one a result would be on: what it
+    /// had not committed, or the commits it had made; once, however often it
+    /// is asked for.
+    #[test]
+    fn oc09_a_stopped_copys_work_is_kept_on_a_branch() {
+        let home = std::env::temp_dir().join(format!("gruntas-backlog-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for committed in [false, true] {
+            let id = gruntas_store::new_id();
+            let tree = home.join(&id);
+            std::fs::create_dir_all(&tree).unwrap();
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git").current_dir(&tree).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+                assert!(out.status.success(), "git {args:?}");
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            };
+            git(&["init", "--quiet", "-b", "main"]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
+            std::fs::write(tree.join("half.md"), "half\n").unwrap();
+            if committed {
+                git(&["add", "."]);
+                git(&["commit", "--quiet", "-m", "half of it"]);
+            }
+            let rec = detached::Record { worktree: Some(tree.display().to_string()), ..detached::Record::new(&id, detached::Kind::Backlog, "tidy the docs") };
+            detached::create(&home, &rec, None).unwrap();
+            let branch = format!("gruntas/backlog/{id}-copy");
+            assert_eq!(keep_copy(&home, &id), Some(branch.clone()));
+            assert_eq!(git(&["show", "--name-only", "--format=", &branch]), "half.md");
+            let at = git(&["rev-parse", &branch]);
+            std::fs::write(tree.join("later.md"), "later\n").unwrap();
+            assert_eq!((keep_copy(&home, &id), git(&["rev-parse", &branch])), (Some(branch), at));
+        }
+        assert_eq!(keep_copy(&home, "0190f3c2-0000-7000-8000-000000000001"), None, "no run of it here");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// FL19: a backlog result is everything in its worktree, committed on a

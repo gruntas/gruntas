@@ -185,6 +185,19 @@ fn r_host_3_the_stand_in_keeps_only_the_device_the_bytes_and_the_times() {
     assert_eq!(keys, ["created_at", "device", "expires_at", "sealed", "updated_at"]);
 }
 
+/// OC09: a host says beside its sealed bytes whether it runs work, true or
+/// false, each refresh in place of the last; no device reads it back.
+#[test]
+fn oc09_a_host_says_whether_it_works() {
+    let p = person();
+    let host = p.host.client(&p.url);
+    for working in [true, false] {
+        host.put_presence_working(&[0xab, 0xcd], 30, working).unwrap();
+        assert_eq!(stored(p.addr)["presences"][0]["working"], working);
+    }
+    assert_eq!(p.phone.client(&p.url).list_presences().unwrap()[0].sealed, [0xab, 0xcd]);
+}
+
 /// R-HOST-3: only the device the key speaks for publishes or clears its
 /// presence: the phone's key signed by the host is `device_mismatch`, and the
 /// key alone, unsigned, is refused — by the client before it sends, and by

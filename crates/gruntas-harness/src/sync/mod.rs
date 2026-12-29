@@ -72,6 +72,7 @@ pub mod status_store;
 pub mod store;
 pub mod tailscale;
 pub mod task_trust;
+pub mod takeover;
 pub mod team;
 pub mod teammates;
 pub mod triggers;

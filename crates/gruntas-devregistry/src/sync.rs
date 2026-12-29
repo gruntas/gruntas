@@ -326,6 +326,9 @@ pub struct HostCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presence {
     pub sealed: Vec<u8>,
+    /// Whether the machine said, in the clear, that it runs work (OC09);
+    /// none when it said nothing of it.
+    pub working: Option<bool>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub expires_at: Timestamp,
