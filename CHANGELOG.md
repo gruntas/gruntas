@@ -23,6 +23,71 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.35] - 2026-12-29
+
+### Added
+
+- **When one of your machines dies, its backlog tasks go on on another, and
+  you hear about it once.** A machine not heard from for 5 minutes, that did
+  not say it was going to sleep, has its backlog tasks taken over by your
+  other machines, each once and from the start, where one has room, a clone
+  and what the task needs. One Telegram message names the machine, how many
+  tasks moved and where, and any that could not, with why. If the machine
+  that took a task over dies too, the task is lost, and is not started again.
+  A machine that comes back stops its own copy within a minute, keeps what
+  that did on the branch `gruntas/backlog/<id>-copy`, and never writes over
+  the other's result. One that is asleep, or whose server alone is stopped,
+  keeps its tasks. `gruntas backlog show` says what a task on an offline
+  machine waits for. A task running on a gruntas older than this one is not
+  taken over: update your machines.
+- **After a restart with no network yet, tasks wait for it.** A killed
+  backlog task comes back once the registry is reached, and a machine that is
+  offline itself no longer takes the machine it sent a task to for gone.
+- **Your machines tell the registry one new thing: whether they are working.**
+  Each announcement carries one bit in the clear, never what runs, so that
+  the registry can tell you when all your machines are gone and one of them
+  was at work.
+
+### Changed
+
+- **A follow-up in your chat reaches the session it is about, however long
+  it runs.** The chat keeps to the session you last started or wrote to
+  while it is queued, running or waiting, and for 15 minutes after. Naming
+  a project ("make the hero darker in cloud") goes to the one session your
+  chat started there instead of starting a second, with `Not that one` to
+  take it back. When it could be more than one, or new work, gruntas asks,
+  with new work as a choice. To start something separate, open with "new
+  work: …"; saying so in other words ("I have a separate request: …",
+  "…, completely separate"), or asking for a harness the running one does
+  not use, asks first. "Stop the health check if the database is down" asks
+  too, and stops nothing. The terminal and agents start work as before,
+  except that a project's name now matches in any case: work in "docs" also
+  asks when a session is waiting for you in "Docs". Until your other
+  machines are upgraded too, naming a project with a session running on one
+  of them asks first.
+
+### Fixed
+
+- **Machines no longer send the registry sessions nobody is shown.** A
+  session that has stopped and was last active more than a week ago,
+  which every status view already hides, is no longer sealed and sent with
+  each refresh; on a busy machine that was two thirds of what it sent. It
+  is still listed on the machine itself, and sent again if it comes back.
+
+- **Work you started from a sentence survives a restart, a reboot, a crash
+  or a hang.** A session that was running when Gruntas stopped goes on in
+  its own worktree, on its branch, once Gruntas is back, and the chat (or
+  wherever you asked) says so. One that goes quiet for 15 minutes is
+  interrupted and goes on too; a long command still at work, or a question
+  waiting for you, is not quiet. If it fails again, you get one message
+  with why and a Try again button. A queued start keeps its sentence and
+  begins when there is room, and a question open at the restart still takes
+  your answer. A session you stopped stays stopped. Before, a restart ended
+  the work, and a reboot forgot it.
+- **What Gruntas keeps about these sessions and the chat now lives in
+  `daemon/` in its home** (`~/.gruntas`), where a reboot does not clear it.
+  It is moved there the first time the server starts after you upgrade.
+
 ## [2026.12.34] - 2026-12-29
 
 ### Changed
