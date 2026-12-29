@@ -3217,6 +3217,45 @@ mod u06 {
         assert!(matches!(bot.drain()[..], [ChatSend::Pin { .. }]));
     }
 
+    /// OC15: as in the daemon, where the announcer looks at what the messaged
+    /// sessions did (`follow::observe`) before the flush: the pin too old to
+    /// be said is still noted as not pinned, and asked again.
+    #[test]
+    fn oc15_a_pin_too_old_when_the_announcer_looks_first_is_asked_again() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-expired-observed"));
+        *bot.deaf.lock().unwrap() = true;
+        running(&m, 1);
+        desk(&d).pass(&bot, &m, now());
+        *bot.deaf.lock().unwrap() = false;
+        bot.drain();
+        gruntas_harness::sync::follow::observe(&d, "studio", &[], None, hours(25)).unwrap();
+        desk(&d).pass(&bot, &m, hours(25));
+        assert!(bot.drain().is_empty(), "too old to be said");
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join(chat_route::PIN)).unwrap()).unwrap();
+        assert_eq!(kept["pinned"], false, "not taken for pinned: {kept}");
+        desk(&d).pass(&bot, &m, hours(49));
+        assert!(matches!(bot.drain()[..], [ChatSend::Pin { .. }]));
+    }
+
+    /// OC15: more waits than the outbox holds: the oldest messages go, never
+    /// the pin, which would leave the count taken for pinned.
+    #[test]
+    fn oc15_a_full_outbox_keeps_the_pin() {
+        let (bot, m, d) = (Bot::default(), Machine::new(true, vec![]), dir("pin-crowded"));
+        *bot.deaf.lock().unwrap() = true;
+        running(&m, 1);
+        desk(&d).pass(&bot, &m, now());
+        bot.drain();
+        let line = |n: usize| ChatSend::Message { id: format!("00000000-0000-4000-8000-{n:012}"), label: None, text: n.to_string(), buttons: Vec::new(), item: None, ring: None };
+        gruntas_harness::sync::follow::say_all(&d, (0..210).map(line).collect(), now()).unwrap();
+        *bot.deaf.lock().unwrap() = false;
+        desk(&d).pass(&bot, &m, hours(1));
+        let sent = bot.drain();
+        assert_eq!(sent.len(), 200);
+        assert!(matches!(sent[0], ChatSend::Pin { .. }), "{:?}", sent[0]);
+        assert_eq!(sent[1..], (11..210).map(line).collect::<Vec<_>>());
+    }
+
     /// OC15: the assistant moved while this machine's pin still waited to be
     /// sent: it is not sent after all, so the new machine's stays pinned.
     #[test]

@@ -481,8 +481,9 @@ const refusedByChat = (c: Called) => c.status === 400 || c.status === 403;
  * A message pinned without a notification, then the one it replaces unpinned,
  * so the chat has one pinned count. A chat that refuses the pin is an answer
  * (`pinned: false`), not an error to try again, and what was pinned stays.
- * Safe to send again: a message pinned already is pinned, and one that can't
- * be unpinned (gone, or unpinned by the person) is no longer in the way.
+ * Safe to send again: a message pinned already is pinned, and one Telegram
+ * refuses to unpin (gone, or unpinned by the person) is taken to be no longer
+ * in the way: asking again would change nothing.
  */
 async function pin(env: Env, r: Extract<Send, { kind: "pin" }>): Promise<Response> {
   const on = await call(env, "pinChatMessage", { chat_id: r.chat, message_id: r.message, disable_notification: true });

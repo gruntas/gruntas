@@ -78,12 +78,14 @@ Telegram, and a ring's budget isn't spent on them.
 
 A `pin`'s `message` is one the relay answered for that chat; the relay keeps
 no list of them, so the registry pins only what it had sent. `{"pinned":
-true}`: it is pinned (or was already) and `replaces` is not. `{"pinned":
-false}`: the chat refuses the pin (the message is gone, the bot is blocked:
-Telegram's 400 or 403), nothing was unpinned, and sending it again changes
-nothing. A 429 or a 502 is worth another try, and the same request sent
-again is safe. A `message` or `replaces` that is no message id, or the two
-the same, is a 400, which is also what a relay from before `pin` answers.
+true}`: it is pinned (or was already), and `replaces` was unpinned, or
+Telegram refused to unpin it (400 or 403: it is gone, say), which is not
+tried again. `{"pinned": false}`: the chat refuses the pin (the message is
+gone, the bot is blocked: Telegram's 400 or 403), nothing was unpinned, and
+sending it again changes nothing. A 429 or a 502 is worth another try, and
+the same request sent again is safe. A `message` or `replaces` that is no
+message id, or the two the same, is a 400, which is also what a relay from
+before `pin` answers.
 
 ### `POST /telegram`: the webhook
 

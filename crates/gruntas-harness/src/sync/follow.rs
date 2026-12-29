@@ -52,7 +52,8 @@ pub const PENDING_KEPT: SignedDuration = SignedDuration::from_hours(7 * 24);
 pub const KEPT: SignedDuration = SignedDuration::from_hours(24);
 /// The most decisions remembered as followed.
 const MOST_ASKED: usize = 200;
-/// The most messages waiting to be sent; past it the oldest go.
+/// The most messages waiting to be sent; past it the oldest go, but a pin,
+/// whose message would stay taken for pinned (`chat_route::pin`).
 const MOST_WAITING: usize = 200;
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -216,8 +217,12 @@ fn queue(s: &mut State, send: ChatSend, now: Timestamp) {
         send,
         queued: now.to_string(),
     });
-    let over = s.waiting.len().saturating_sub(MOST_WAITING);
-    s.waiting.drain(..over);
+    let mut over = s.waiting.len().saturating_sub(MOST_WAITING);
+    s.waiting.retain(|w| {
+        let goes = over > 0 && !matches!(w.send, ChatSend::Pin { .. });
+        over -= usize::from(goes);
+        !goes
+    });
 }
 
 /// The project a session's Task names.
@@ -362,7 +367,8 @@ fn follows(p: &Pending, d: &Decision) -> bool {
 /// for `flush`): the decisions it opened after the message, each as one
 /// "Asks" with its buttons, else its Task's state set after it. `machine` is
 /// this machine's name. Sessions the board does not show wait; a message
-/// older than `PENDING_KEPT` is forgotten.
+/// older than `PENDING_KEPT` is forgotten. What waited past `KEPT` is left
+/// to `flush`, which notes a pin that goes unsent.
 pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>, now: Timestamp) -> std::io::Result<()> {
     let held = |s: &str| store.is_some_and(|st| st.decisions().iter().any(|d| d.opened_by == s && d.state == DecisionState::Open && d.permission.is_some()));
     let failed = with(dir, |s| {
@@ -396,7 +402,6 @@ pub fn observe(dir: &Path, machine: &str, tasks: &[Task], store: Option<&Store>,
                 queue(s, send, now);
             }
         }
-        s.waiting.retain(|w| at(&w.queued).is_some_and(|t| now < t + KEPT));
         failed
     })?;
     if let Some(e) = failed {
