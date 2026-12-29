@@ -243,6 +243,10 @@ pub fn args(setup: &Setup, model: &str, extension: &Path, sessions: &Path, resum
     }
     a.extend(["-e".into(), extension.display().to_string()]);
     a.extend(["--model".into(), format!("gruntas/{model}")]);
+    // What a chat's session can't deliver, as gruntas's own words.
+    if setup.chat_started() {
+        a.extend(["--append-system-prompt".into(), gruntas_client::direction::ship::TOLD.into()]);
+    }
     a
 }
 
@@ -1122,6 +1126,19 @@ mod tests {
         assert_eq!(pair("--session-dir"), Some("/s/pi"));
         assert_eq!(pair("--session"), Some("/s/pi/x.jsonl"));
         assert_eq!(pair("-e"), Some("/c/gruntas.js"));
+    }
+
+    /// OC12: a chat's session is told, in pi's own instructions, that it
+    /// can't deliver; no other is.
+    #[test]
+    fn oc12_a_chats_pi_is_told_it_cannot_deliver() {
+        let told = |s: Setup| {
+            let v = args(&s, "m", Path::new("/c/gruntas.js"), Path::new("/s/pi"), None, None);
+            v.iter().position(|x| x == "--append-system-prompt").map(|i| v[i + 1].clone())
+        };
+        assert_eq!(told(setup(Profile::Chat, true)).as_deref(), Some(gruntas_client::direction::ship::TOLD));
+        assert_eq!(told(Setup { profile: Profile::Safe, started_by: StartedBy::Chat, trusted: true }).as_deref(), Some(gruntas_client::direction::ship::TOLD));
+        assert_eq!(told(setup(Profile::Safe, true)), None);
     }
 
     /// Sandboxed, the model gets the sandbox's `bash` alone: no built-in

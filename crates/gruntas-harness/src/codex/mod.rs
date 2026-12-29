@@ -1388,6 +1388,10 @@ impl Proc {
             Some(thread) => ("thread/resume", json!({"threadId": thread, "model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "excludeTurns": true})),
             None => ("thread/start", json!({"model": ctx.model.model, "cwd": cwd, "approvalPolicy": pol.approval, "approvalsReviewer": "user", "sandbox": pol.sandbox, "dynamicTools": dynamic_tools()})),
         };
+        // What a chat's session can't deliver, as gruntas's own words.
+        if let Some(told) = ctx.gate.policy().told() {
+            params["developerInstructions"] = json!(told);
+        }
         // Codex takes a profile or a sandbox, never both.
         if self.fence.is_some() {
             params.as_object_mut().expect("an object").remove("sandbox");

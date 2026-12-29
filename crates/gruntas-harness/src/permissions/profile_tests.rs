@@ -1074,6 +1074,16 @@ fn r_dir_5_a_started_session_is_given_the_projects_instructions() {
     assert!(text.contains("small functions") && text.contains("not trusted") && !text.contains("the project's instructions"), "{text}");
 }
 
+/// OC12: only a session under a chat's limits is told that it can't deliver.
+#[test]
+fn oc12_only_a_chats_session_is_told_it_cannot_deliver() {
+    let d = worktree("told");
+    let told = |profile| start(loaded(&d), profile, Some(BRANCH)).told();
+    assert_eq!(told(Profile::Chat), Some(gruntas_client::direction::ship::TOLD));
+    assert_eq!(told(Profile::Unknown), told(Profile::Chat), "the narrowest");
+    assert_eq!((told(Profile::Safe), told(Profile::SafeAllow), loaded(&d).told()), (None, None, None));
+}
+
 /// Under a profile the mode is default or plan: bypassPermissions would
 /// skip "anything else asks". A deny rule still wins over the layer.
 #[test]
