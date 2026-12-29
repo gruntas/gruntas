@@ -326,7 +326,7 @@ fn wait_of(req: &Req) -> Result<Duration, Resp> {
     Ok(Duration::from_secs(n).min(LONGEST_WAIT))
 }
 
-/// GET /v1/users/:user_id/state/feed?since=N[&wait=S], signed by `device`:
+/// GET /v1/users/:user_id/state/feed?since=N[&wait=S][&kinds=K,…], signed by `device`:
 /// with `since` 0 (or none) every live record; with a cursor the records
 /// changed after it in `records` and those removed in `removed`, in
 /// sequence order. `commands` carries the host commands sent `device` after
@@ -352,6 +352,10 @@ pub fn feed_in(app: &App, req: &Req, device: &str, at: Option<&str>) -> Resp {
             s => s.parse::<u64>().ok().filter(|n| *n <= MOST_VERSION).ok_or_else(|| invalid("since", "must be a whole number"))?,
         };
         let deadline = Instant::now() + wait_of(req)?;
+        let kinds: Vec<String> = req.query_get("kinds").split(',').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect();
+        if let Some(k) = kinds.iter().find(|k| !KINDS.contains(&k.as_str())) {
+            return Err(invalid("kinds", &format!("names {k}, which is no kind: they are among {}", KINDS.join(", "))));
+        }
         let who = person(req);
         let mut s = app.lock();
         loop {
@@ -367,7 +371,9 @@ pub fn feed_in(app: &App, req: &Req, device: &str, at: Option<&str>) -> Resp {
                 return Err(invalid("since", &format!("is past this feed's last sequence ({}); start again from 0", store.head())));
             }
             // Records and commands, one sequence: (seq, bytes, the JSON).
-            let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed) && !store.hostile.hides(r)).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
+            // Only the kinds asked for, when some are: a poll waits on while
+            // only others come, and its empty answer's `next` passes them.
+            let records = store.records.iter().filter(|(_, r)| r.seq > since && !(since == 0 && r.removed) && !store.hostile.hides(r) && (kinds.is_empty() || kinds.contains(&r.kind))).map(|(id, r)| (r.seq, r.sealed.len(), Item::Record(id, r)));
             let commands = crate::commands::after(&s.sync, device, since, now).filter(|_| at.is_none()).map(|(id, c)| (c.seq, c.sealed.len(), Item::Command(id, c)));
             let mut after: Vec<(u64, usize, Item)> = records.chain(commands).collect();
             let left = deadline.saturating_duration_since(Instant::now());
