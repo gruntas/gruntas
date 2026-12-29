@@ -114,7 +114,18 @@ pub(crate) mod cs03 {
 
         /// Its presence, naming the `state` capability or not.
         pub(crate) fn announce(&self, capable: bool) {
-            let a = Announcement { device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, assistant_record: 0, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() }, teammates: None, auto_upgrade: None, ..Default::default() };
+            self.presence(capable, None);
+        }
+
+        /// Its presence as this release sends it: with its word on the head
+        /// it wrote last, once it wrote one.
+        pub(crate) fn beat(&self) {
+            self.presence(true, self.publisher.beat(jiff::Timestamp::now()));
+        }
+
+        fn presence(&self, capable: bool, head_beat: Option<gruntas_client::store::head::Beat>) {
+            let a = Announcement {
+                head_beat, device: self.a.device.to_string(), name: self.name.into(), os: "linux".into(), version: "dev".into(), online_since_ms: 0, instances: Vec::new(), directories: Vec::new(), sessions: Vec::new(), capacity: None, repositories: Vec::new(), accepting: false, not_accepting_reason: None, steer: None, form: None, assistant_record: 0, capabilities: if capable { vec![presence::STATE.into()] } else { Vec::new() }, teammates: None, auto_upgrade: None, ..Default::default() };
             let sealed = presence::seal(&a, &self.a.keys, self.a.chain.generation(), &self.a.device).unwrap();
             self.a.api.put_presence(&sealed, 30).unwrap();
         }
@@ -267,6 +278,54 @@ pub(crate) mod cs03 {
         assert_eq!(states(b), [("b-1".to_string(), TaskState::Working)]);
         let a = machine(&reading, &p.alpha);
         assert!(a.live.is_some() && !a.needs_update, "{a:?}");
+    }
+
+    /// A head that would name what the last one did waits, once every other
+    /// machine's heartbeat shows it reads one; while one is older, it goes
+    /// with each refresh as before. One a session's change left behind goes
+    /// with the next refresh, and an unchanged one every `HEAD_EVERY`.
+    #[test]
+    fn cs03_a_head_nothing_changed_in_waits_once_every_machine_reads_heartbeats() {
+        let mut p = person("head-rests");
+        let start = Instant::now();
+        let mut t = task("a-1", TaskState::Working);
+        // One refresh as the daemon makes it, `s` seconds on.
+        let refresh = |d: &mut Daemon, t: &Task, s: u64| {
+            d.beat();
+            d.publisher.refreshed();
+            let b = d.board(vec![t.clone()]);
+            d.publisher.publish(&b, &d.a, start + Duration::from_secs(s)).unwrap();
+        };
+        let head = |d: &Daemon| d.a.api.state_feed(0, Duration::ZERO).unwrap().records.into_iter().find(|r| r.kind == gruntas_api::state::Kind::Head && r.device == d.a.device.to_string()).unwrap().version;
+
+        // bravo is older: online, with no word on its head.
+        p.bravo.announce(true);
+        refresh(&mut p.alpha, &t, 0);
+        assert_eq!(head(&p.alpha), 1);
+        refresh(&mut p.alpha, &t, 10);
+        assert_eq!(head(&p.alpha), 2, "an older machine takes an old head for a machine gone");
+
+        // bravo is updated: it writes a head, and its heartbeat vouches for it.
+        p.bravo.publisher.refreshed();
+        let b = p.bravo.board(Vec::new());
+        p.bravo.publisher.publish(&b, &p.bravo.a, start).unwrap();
+        p.bravo.beat();
+        for s in [20, 30, 40] {
+            refresh(&mut p.alpha, &t, s);
+        }
+        assert_eq!(head(&p.alpha), 2, "nothing changed");
+
+        // A change leaves the head behind: the next refresh writes it.
+        t.status.state = TaskState::InputRequired;
+        refresh(&mut p.alpha, &t, 50);
+        assert_eq!(head(&p.alpha), 3);
+        refresh(&mut p.alpha, &t, 60);
+        assert_eq!(head(&p.alpha), 3);
+        refresh(&mut p.alpha, &t, 50 + status_store::HEAD_EVERY.as_secs());
+        assert_eq!(head(&p.alpha), 4, "and an unchanged one every five minutes");
+
+        let reading = p.bravo.read_from(&p.cache, None);
+        assert!(machine(&reading, &p.alpha).live.as_ref().unwrap().fresh && machine(&reading, &p.alpha).reports.is_empty(), "{reading:?}");
     }
 
     /// A daemon that starts again writes only the sessions that changed

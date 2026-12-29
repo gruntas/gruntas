@@ -7,8 +7,11 @@
 //! (`store::session`), written when its Task changes, at most once every
 //! `boards::COALESCE` per session; a session that left the board has its
 //! record removed. The daemon's head (`store::head`), naming every session
-//! record it writes at its version, goes with each presence refresh and
-//! whenever the records it names change. Each write names the version it
+//! record it writes at its version, goes whenever the records it names
+//! change, a version within a presence refresh; one that would say what the
+//! last did goes every `HEAD_EVERY`, the heartbeat vouching for it between
+//! (`Beat`), once every machine of the person's reads one, and with each
+//! refresh until then. Each write names the version it
 //! replaces and chains from its sealed bytes; the versions are learnt from
 //! the store's snapshot when the publisher starts and after a conflict.
 //! A session taken from another machine keeps its record (one id per
@@ -58,6 +61,13 @@ use std::time::{Duration, Instant};
 pub const LAPSE: Duration = Duration::from_secs(super::announce::TTL);
 /// The file under gruntas's home the reader's cache is kept in (D20).
 pub const CACHE_FILE: &str = "state-cache.json";
+/// How often a head is written that names what the last one did, while the
+/// machine's heartbeat vouches for it in between (`Beat`). A browser reads
+/// no heartbeat and gives a head a minute more than this.
+pub const HEAD_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How recently a machine must have announced itself to count as one that
+/// reads heads.
+const READS_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 /// How many pages of the feed one catch-up reads at most.
 const PAGES: usize = 64;
 /// How many session records one tick removes at most.
@@ -137,6 +147,8 @@ struct Mine {
     conflicted: bool,
     /// The ids and versions the last head named.
     named: Option<Vec<HeadEntry>>,
+    /// When it was written.
+    headed: Option<Instant>,
     /// This device's own ledger records as last read or written, by id
     /// (projects D21): what a write compares its figures with, and what
     /// retention removes.
@@ -261,6 +273,7 @@ impl Publisher {
             mine.generation = a.chain.generation();
             mine.written.values_mut().for_each(|w| *w = (None, None));
             mine.segments.values_mut().for_each(|w| (w.1, w.2) = (None, None));
+            mine.named = None;
             self.head_owed = true;
         }
         if !mine.synced {
@@ -268,6 +281,8 @@ impl Publisher {
         }
         let owed = self.head_owed;
         mine.conflicted = false;
+        // Whether a head that would say nothing new may wait.
+        let rests = owed && mine.head_rests(now) && beats_everywhere(a, jiff::Timestamp::now());
         let sessions = mine.write_sessions(board, a, now);
         // The first session this machine publishes is kept on disk: the
         // recovery-kit reminder waits for it (R-ONB-10).
@@ -278,7 +293,7 @@ impl Publisher {
             self.recorded = record_first_publish(home);
         }
         let log = mine.write_log(&self.log, a, now);
-        let head = if owed || mine.head_stale() { mine.write_head(a) } else { Ok(()) };
+        let head = if mine.head_stale() || (owed && (!rests || mine.head_behind())) { mine.write_head(a, now) } else { Ok(()) };
         if head.is_ok() {
             self.head_owed = false;
         }
@@ -321,7 +336,7 @@ impl Publisher {
         let writer = store::Writer { device: a.device, signing: &signing, keys: &a.keys, current_generation: a.chain.generation() };
         let reader = store::Reader { keys: &a.keys, chain: &a.chain };
         let (ids, _) = id_key::establish(&Registry(&a.api), &person, &writer, &reader).map_err(|e| ("id_key".to_string(), e.to_string()))?;
-        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, ledger: BTreeMap::new(), ledger_generation: a.chain.generation(), ledger_unreadable: BTreeSet::new() })
+        Ok(Mine { device: a.device, generation: a.chain.generation(), signing, ids, synced: false, stored: BTreeMap::new(), written: BTreeMap::new(), segments: BTreeMap::new(), taken: BTreeMap::new(), conflicted: false, named: None, headed: None, ledger: BTreeMap::new(), ledger_generation: a.chain.generation(), ledger_unreadable: BTreeSet::new() })
     }
 }
 
@@ -419,6 +434,17 @@ impl Mine {
     fn head_stale(&self) -> bool {
         let ids = |e: &[HeadEntry]| e.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
         self.named.as_deref().is_none_or(|named| ids(named) != ids(&self.live()))
+    }
+
+    /// Whether a record it named has a version since: the next refresh
+    /// writes it, so a reader is told within seconds what it must be served.
+    fn head_behind(&self) -> bool {
+        self.named.as_deref() != Some(&self.live()[..])
+    }
+
+    /// Whether the last head was written within `HEAD_EVERY`.
+    fn head_rests(&self, now: Instant) -> bool {
+        self.headed.is_some_and(|at| now.saturating_duration_since(at) < HEAD_EVERY)
     }
 
     /// The sessions on `board` written as due, and the records of those
@@ -645,13 +671,13 @@ impl Mine {
 
     /// The head, naming every session record this daemon writes at its
     /// version, with its publish time (D8).
-    fn write_head(&mut self, a: &Announcer) -> Result<(), Failed> {
+    fn write_head(&mut self, a: &Announcer, now: Instant) -> Result<(), Failed> {
         let records = self.live();
         let head = Head { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), records: records.clone() };
         let writer = store::Writer { device: self.device, signing: &self.signing, keys: &a.keys, current_generation: a.chain.generation() };
         let ids = &self.ids;
         put(&mut self.stored, a, wire::Kind::Head, ids.head(&self.device), wire::Hint::None, |version, previous| seal_head(&head, version, previous, ids, &writer).map(|(_, s)| s))?;
-        self.named = Some(records);
+        (self.named, self.headed) = (Some(records), Some(now));
         Ok(())
     }
 }
@@ -1198,6 +1224,21 @@ pub(super) fn beats(presences: &[gruntas_api::sync::Presence], keys: &UserKeys, 
     presences.iter().filter(|p| p.online).filter_map(beat).collect()
 }
 
+/// Whether every other machine of the person's that announced itself lately
+/// carries a beat, so reads one too (they came in one release). One that
+/// does not would take a head not written for `LAPSE` for a machine gone.
+fn beats_everywhere(a: &Announcer, now: jiff::Timestamp) -> bool {
+    a.api.list_presences().is_ok_and(|all| all.iter().all(|p| reads_beats(p, a, now)))
+}
+
+fn reads_beats(p: &gruntas_api::sync::Presence, a: &Announcer, now: jiff::Timestamp) -> bool {
+    let Some(device) = DeviceId::parse(&p.device).filter(|d| *d != a.device) else { return true };
+    if p.updated_at.parse::<jiff::Timestamp>().is_ok_and(|at| now.duration_since(at) > READS_WITHIN) {
+        return true;
+    }
+    presence::open(&p.sealed, &device, &a.keys, &a.chain).is_ok_and(|x| x.head_beat.is_some())
+}
+
 /// Whether `beat` makes a head served at `version` fresh `now`: said within
 /// `LAPSE`, by clocks a few minutes apart at most.
 pub(super) fn vouches(beat: &Beat, version: u64, now: jiff::Timestamp) -> bool {
@@ -1272,7 +1313,9 @@ fn from_store(device: String, online: bool, of: &Opened, beat: Option<&Beat>, ev
     changes.sort_by_key(|c| c.at.parse::<jiff::Timestamp>().unwrap_or(jiff::Timestamp::UNIX_EPOCH));
     // A change moved between two parts as the log was cut, served in both.
     changes.dedup_by(|a, b| a.at == b.at && a.session == b.session);
-    let published_at = of.head.as_ref().map_or_else(|| of.sessions.iter().map(|(_, _, s, _)| s.published_at.clone()).max().unwrap_or_default(), |(h, ..)| h.published_at.clone());
+    // As of the heartbeat, when it is what says the head still stands.
+    let as_of = beat.filter(|_| vouched).and_then(|b| jiff::Timestamp::from_millisecond(b.at_ms).ok()).map(|at| at.to_string());
+    let published_at = as_of.unwrap_or_else(|| of.head.as_ref().map_or_else(|| of.sessions.iter().map(|(_, _, s, _)| s.published_at.clone()).max().unwrap_or_default(), |(h, ..)| h.published_at.clone()));
     let board = Board { device: device.clone(), published_at, sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
     (Read { device, online, received_at: head_received_at.unwrap_or(now), board: Ok(board), live: Some(Live { fresh, head_received_at, sessions }), needs_update: false, reports, changes: Some(changes) }, short)
 }
@@ -1306,6 +1349,7 @@ mod tests {
     fn a_heartbeat_keeps_a_head_nothing_changed_in_fresh() {
         let fresh = |b: Option<&Beat>, online| read(b, online).0.live.unwrap().fresh;
         assert!(fresh(Some(&beat(7, "2026-12-29T12:09:55Z")), true));
+        assert_eq!(read(Some(&beat(7, "2026-12-29T12:09:55Z")), true).0.board.unwrap().published_at, "2026-12-29T12:09:55Z");
         assert!(!fresh(None, true), "an older machine's: fresh only as it was just written");
         assert!(!fresh(Some(&beat(7, "2026-12-29T12:00:05Z")), true), "an old heartbeat replayed");
         assert!(!fresh(Some(&beat(7, "2026-12-29T12:09:55Z")), false), "offline");
