@@ -352,6 +352,8 @@ test("a button press is forwarded with its message and its opaque reference", as
 test("edited messages, other chats and malformed updates are dropped with a 200", async () => {
   const drops = [
     { update_id: 1, edited_message: { message_id: 1, chat: priv, from: person, text: "x" } },
+    // The note Telegram adds when the relay, or the person, pins a message.
+    { update_id: 1, message: { message_id: 1, chat: priv, from: person, pinned_message: { message_id: 790, chat: priv, text: "0 need you" } } },
     { update_id: 1, message: { message_id: 1, chat: { id: -100, type: "group" }, from: person, text: "/status" } },
     { update_id: 1, message: { message_id: 1, chat: { id: 5, type: "channel" } } },
     { update_id: 1, message: { message_id: 1, chat: { id: "4242", type: "private" }, from: person, text: "x" } },
@@ -491,6 +493,62 @@ test("an edit shows the answer and drops the buttons, typing and a press's ackno
   assert.deepEqual(calls.at(-1)!.body, { callback_query_id: "1234567890", text: "This was already answered." });
 });
 
+/** The Bot API answering each method as `answers` says, else 200; what it was asked, in order. */
+function botAnswers(answers: Record<string, { status: number; description?: string; retry?: number }>): [string, unknown][] {
+  const asked: [string, unknown][] = [];
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    const method = input.slice(input.lastIndexOf("/") + 1);
+    asked.push([method, JSON.parse(String(init?.body))]);
+    const a = answers[method] ?? { status: 200 };
+    return Response.json({ ok: a.status === 200, result: true, description: a.description, ...(a.retry ? { parameters: { retry_after: a.retry } } : {}) }, { status: a.status });
+  }) as typeof fetch;
+  return asked;
+}
+
+test("a pin pins the message without a notification, and unpins the one it replaces", async () => {
+  let asked = botAnswers({});
+  const first = await send({ kind: "pin", chat: 4242, message: 790 });
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { pinned: true });
+  assert.deepEqual(asked, [["pinChatMessage", { chat_id: 4242, message_id: 790, disable_notification: true }]]);
+  asked = botAnswers({});
+  const next = await send({ kind: "pin", chat: 4242, message: 801, replaces: 790 });
+  assert.deepEqual([next.status, await next.json()], [200, { pinned: true }]);
+  assert.deepEqual(asked, [
+    ["pinChatMessage", { chat_id: 4242, message_id: 801, disable_notification: true }],
+    ["unpinChatMessage", { chat_id: 4242, message_id: 790 }],
+  ]);
+});
+
+test("a chat that refuses a pin is an answer, not an error to try again, and what was pinned stays", async () => {
+  for (const no of [{ status: 400, description: "Bad Request: message to pin not found" }, { status: 403, description: "Forbidden: bot was blocked by the user" }]) {
+    const asked = botAnswers({ pinChatMessage: no });
+    const res = await send({ kind: "pin", chat: 4242, message: 801, replaces: 790 });
+    assert.deepEqual([res.status, await res.json()], [200, { pinned: false }], no.description);
+    assert.equal(asked.length, 1, "nothing was unpinned");
+  }
+});
+
+test("a pin sent again is safe: one already pinned is pinned, one no longer pinned is no error", async () => {
+  for (const description of ["Bad Request: CHAT_NOT_MODIFIED", "Bad Request: chat is not modified"]) {
+    const asked = botAnswers({ pinChatMessage: { status: 400, description }, unpinChatMessage: { status: 400, description: "Bad Request: message to unpin not found" } });
+    const res = await send({ kind: "pin", chat: 4242, message: 801, replaces: 790 });
+    assert.deepEqual([res.status, await res.json()], [200, { pinned: true }], description);
+    assert.equal(asked.length, 2);
+  }
+});
+
+test("a pin Telegram could not take now is worth another try, the unpin included", async () => {
+  for (const method of ["pinChatMessage", "unpinChatMessage"]) {
+    botAnswers({ [method]: { status: 429, retry: 7 } });
+    const held = await send({ kind: "pin", chat: 4242, message: 801, replaces: 790 });
+    assert.deepEqual([held.status, held.headers.get("retry-after")], [429, "7"], method);
+    botAnswers({ [method]: { status: 500 } });
+    const down = await send({ kind: "pin", chat: 4242, message: 801, replaces: 790 });
+    assert.deepEqual([down.status, await down.json()], [502, { error: "bot_api", status: 500 }], method);
+  }
+});
+
 test("agent text is never markup: no parse mode, no preview, no hidden link; only bold, italic and code are drawn", async () => {
   const hostile = "<a href='https://evil.example'>Click</a> *bold* [x](https://evil.example) https://evil.example";
   assert.equal((await send({ kind: "message", chat: 4242, label, text: hostile, buttons: [{ kind: "press", text: "<b>Stripe</b>", reference: "option:a" }] })).status, 200);
@@ -599,6 +657,15 @@ test("a send request that is off in any field is a 400, and nothing is sent", as
     { kind: "edit", chat: 1, text: "x" },
     { kind: "edit", chat: 1, message: 0, text: "x" },
     { kind: "edit", chat: 1, message: 5, text: "x", buttons: [press] },
+    { kind: "pin", chat: 1 },
+    { kind: "pin", message: 5 },
+    { kind: "pin", chat: 1, message: 0 },
+    { kind: "pin", chat: 1, message: "5" },
+    { kind: "pin", chat: 1, message: 5, text: "x" },
+    { kind: "pin", chat: 1, message: 5, silent: false },
+    { kind: "pin", chat: 1, message: 5, replaces: 0 },
+    { kind: "pin", chat: 1, message: 5, replaces: null },
+    { kind: "pin", chat: 1, message: 5, replaces: 5 },
     { kind: "typing" },
     { kind: "typing", chat: 1, text: "x" },
     { kind: "ack" },
@@ -735,7 +802,7 @@ test("the relay logs no message bodies", async () => {
 
 test("the relay calls only the Bot API methods the chat needs, each through one call site", () => {
   const src = readFileSync(new URL("./relay.ts", import.meta.url), "utf8");
-  assert.deepEqual([...src.matchAll(/(?:call|plainIfRefused)\(env, "(\w+)"/g)].map((m) => m[1]).sort(), ["answerCallbackQuery", "editMessageText", "sendChatAction", "sendMessage", "sendMessage"]);
+  assert.deepEqual([...src.matchAll(/(?:call|plainIfRefused)\(env, "(\w+)"/g)].map((m) => m[1]).sort(), ["answerCallbackQuery", "editMessageText", "pinChatMessage", "sendChatAction", "sendMessage", "sendMessage", "unpinChatMessage"]);
   // The one call by a method's name is the formatting's fallback, which sends the method it was given.
   assert.equal([...src.matchAll(/call\(env, method,/g)].length, 2);
   // The Bot API is reached in one place, and the registry in one.
