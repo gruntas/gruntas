@@ -815,7 +815,7 @@ mod tests {
             self.asked.lock().unwrap().push(request.clone());
             let project = request.project.clone().unwrap_or_else(|| "gruntas".into());
             let ask = PolicyAsk { turn: Turn::Start, project: project.clone(), entrance: request.entrance.or_narrowest(), started_by: request.started_by(), harness: gruntas_client::direction::Harness::Claude, session: None, origin: request.origin.clone(), from_here: !request.remote };
-            match self.policy.may(&ask) {
+            match self.policy.take(&ask) {
                 PolicyAnswer::Allow(profile) => {
                     assert_eq!(profile, gruntas_client::direction::Profile::Chat, "the assistant's start is a chat's");
                     let title = gruntas_client::direction::words::title(&request.sentence, None);
@@ -855,9 +855,9 @@ mod tests {
         let r = action.asked.lock().unwrap()[0].clone();
         assert_eq!((r.entrance, r.started_by(), &r.intent, &r.origin), (Entrance::Assistant, gruntas_client::direction::StartedBy::Chat, &Some(Intent::New), &Some(Origin::Chat { chat: "telegram".into(), message: 42 })));
         assert!(!r.remote, "this machine's own entrance");
-        // The 21st of the day.
+        // The 51st of the day.
         let e = acts_for(99, Some(action)).call(tool::START, &start).unwrap_err();
-        assert!(e.contains("You started 20 sessions from a chat today") && e.contains("gruntas sessions new"), "{e}");
+        assert!(e.contains("This machine's limit of 50 sessions a day from a chat is reached") && e.contains("gruntas sessions new"), "{e}");
         // Not opted in; no sandbox (a Mac).
         let action: &'static Policed<'static> = Box::leak(Box::new(policed(false, true)));
         let e = acts_for(42, Some(action)).call(tool::START, &start).unwrap_err();

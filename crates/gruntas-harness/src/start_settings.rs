@@ -16,13 +16,19 @@
 //!   does not say when it was given is over.
 //! - **The day's count** of chat starts (D13's cap), counted here, on the
 //!   machine that runs the work (`Count`).
+//! - **The day's limit** of them (OC14): `chatStarts` in the global config,
+//!   `failure::CHAT_STARTS_A_DAY` when unset, from 1 to
+//!   `failure::MOST_CHAT_STARTS_A_DAY`. Set, up or down, only by a person at
+//!   a terminal (`AtTerminal`): no agent, chat, browser or repository
+//!   changes it. Read at each start; one that does not read refuses every
+//!   chat start.
 //!
 //! `policy` builds the start policy (`direction::policy`) over them.
 
 use gruntas_client::add_machine::AtTerminal;
 use gruntas_client::direction::failure::{self, Refusal};
 use gruntas_client::direction::hooks::HeldSessions;
-use gruntas_client::direction::policy::{self, ChatStarts, OptIn, Policy};
+use gruntas_client::direction::policy::{self, ChatStarts, OptIn, Policy, Tally};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -88,6 +94,48 @@ pub fn set_dial(home: &Path, dial: Dial, at: Option<AtTerminal>) -> Result<(), S
     let path = home.join(gruntas_api::home::CONFIG);
     let mut raw = crate::connect::read_config(&path)?;
     raw.insert(KEY.into(), Value::String(dial.name().into()));
+    crate::connect::write_config(&path, &raw).map_err(|e| format!("could not write {}: {e}", path.display()))
+}
+
+/// The day's limit of chat starts' key in the global config.
+pub const LIMIT_KEY: &str = "chatStarts";
+
+/// A limit as typed, or as the config holds it: 1 to
+/// `MOST_CHAT_STARTS_A_DAY`.
+fn limit_in_range(n: Option<u64>) -> Option<usize> {
+    n.and_then(|n| usize::try_from(n).ok()).filter(|n| (1..=failure::MOST_CHAT_STARTS_A_DAY).contains(n))
+}
+
+/// The day's limit of chat starts as typed.
+pub fn parse_limit(s: &str) -> Result<usize, String> {
+    limit_in_range(s.trim().parse().ok()).ok_or_else(|| format!("{:?} is not a number of sessions a day. Use 1 to {}", s.escape_debug().to_string(), failure::MOST_CHAT_STARTS_A_DAY))
+}
+
+/// The day's limit of chat starts as the global config names it, and
+/// whether it does. A value that is no whole number in range is an error,
+/// never the default, which could be higher than the one meant.
+pub fn limit_of(raw: &serde_json::Map<String, Value>) -> Result<(usize, bool), String> {
+    match raw.get(LIMIT_KEY).filter(|v| !v.is_null()) {
+        None => Ok((failure::CHAT_STARTS_A_DAY, false)),
+        Some(v) => limit_in_range(v.as_u64()).map(|n| (n, true)).ok_or_else(|| format!("{LIMIT_KEY} is not a number from 1 to {}, so this machine starts no sessions from a chat", failure::MOST_CHAT_STARTS_A_DAY)),
+    }
+}
+
+/// The day's limit of chat starts in force, read from `home`'s global
+/// config.
+pub fn limit(home: &Path) -> Result<usize, String> {
+    let path = home.join(gruntas_api::home::CONFIG);
+    crate::connect::read_config(&path).and_then(|raw| limit_of(&raw).map(|(n, _)| n).map_err(|e| format!("{}: {e}", path.display())))
+}
+
+/// Sets the day's limit of chat starts in `home`'s global config, at a
+/// terminal (`at`).
+pub fn set_limit(home: &Path, limit: usize, at: AtTerminal) -> Result<(), String> {
+    let _ = at;
+    let limit = parse_limit(&limit.to_string())?;
+    let path = home.join(gruntas_api::home::CONFIG);
+    let mut raw = crate::connect::read_config(&path)?;
+    raw.insert(LIMIT_KEY.into(), limit.into());
     crate::connect::write_config(&path, &raw).map_err(|e| format!("could not write {}: {e}", path.display()))
 }
 
@@ -319,14 +367,16 @@ fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Day {
     day: String,
-    count: usize,
+    #[serde(flatten)]
+    tally: Tally,
 }
 
 /// The day's count of chat starts, kept in gruntas's home: per day from
 /// midnight in this machine's local time, as the assistant's caps count.
-/// A clock set back keeps the count, now counted as that day's.
+/// A clock set back keeps the count, now counted as that day's. Its limit
+/// is the home's (`limit`), read each time.
 pub struct Count {
-    path: PathBuf,
+    home: PathBuf,
     /// Today, `YYYY-MM-DD`.
     today: Box<dyn Fn() -> String + Send + Sync>,
 }
@@ -334,38 +384,55 @@ pub struct Count {
 impl Count {
     pub fn new(home: &Path) -> Count {
         let tz = jiff::tz::TimeZone::system();
-        Count { path: home.join(COUNT_FILE), today: Box::new(move || jiff::Timestamp::now().to_zoned(tz.clone()).date().to_string()) }
+        Count { home: home.to_path_buf(), today: Box::new(move || jiff::Timestamp::now().to_zoned(tz.clone()).date().to_string()) }
     }
 
     /// As `new`, on a clock the caller sets.
     pub fn on(home: &Path, today: impl Fn() -> String + Send + Sync + 'static) -> Count {
-        Count { path: home.join(COUNT_FILE), today: Box::new(today) }
+        Count { home: home.to_path_buf(), today: Box::new(today) }
     }
-}
 
-impl ChatStarts for Count {
-    fn take(&self, cap: usize) -> Result<(), Refusal> {
+    /// Today's starts changed by `f`, given the limit in force, and kept
+    /// before it answers when `f` says to; refused when any of it can't be
+    /// read or kept.
+    fn change(&self, f: impl FnOnce(&mut Tally, usize) -> Result<bool, Refusal>) -> Result<(), Refusal> {
         // The daemon asks from the threads it answers on: one count at a
         // time.
         // And from other processes on this home (a CLI, a daemon being
         // replaced), by a lock on the disk.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-        let _disk = crate::usage::lock(&self.path.with_extension("lock")).map_err(|_| policy::uncounted())?;
-        let mut d: Day = match std::fs::read(&self.path) {
+        let path = self.home.join(COUNT_FILE);
+        let _disk = crate::usage::lock(&path.with_extension("lock")).map_err(|_| policy::uncounted())?;
+        let cap = limit(&self.home).map_err(|_| policy::no_limit(&format!("gruntas config set {LIMIT_KEY} {}", failure::CHAT_STARTS_A_DAY)))?;
+        let mut d: Day = match std::fs::read(&path) {
             Ok(raw) => serde_json::from_slice(&raw).map_err(|_| policy::uncounted())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Day::default(),
             Err(_) => return Err(policy::uncounted()),
         };
         let today = (self.today)();
         if today > d.day {
-            d = Day { day: today, count: 0 };
+            d = Day { day: today, tally: Tally::default() };
         }
-        if d.count >= cap {
-            return Err(failure::at_cap(cap, ""));
+        if !f(&mut d.tally, cap)? {
+            return Ok(());
         }
-        d.count += 1;
-        write_private(&self.path, &serde_json::to_vec(&d).expect("the count serializes")).map_err(|_| policy::uncounted())
+        write_private(&path, &serde_json::to_vec(&d).expect("the count serializes")).map_err(|_| policy::uncounted())
+    }
+}
+
+impl ChatStarts for Count {
+    fn room(&self, start: Option<&str>) -> Result<(), Refusal> {
+        self.change(|t, cap| t.take(cap, start).map(|()| false))
+    }
+
+    fn take(&self, start: Option<&str>) -> Result<(), Refusal> {
+        self.change(|t, cap| t.take(cap, start).map(|()| true))
+    }
+
+    fn came_to_nothing(&self, start: &str) {
+        // Not kept: it stays counted.
+        let _ = self.change(|t, _| Ok(t.came_to_nothing(start)));
     }
 }
 
@@ -533,27 +600,89 @@ mod tests {
     }
 
     /// D13: the cap is counted on this machine's disk, by the local day;
-    /// a later day counts again, and a count that does not read refuses.
+    /// a later day counts again, and a count that does not read, or can't
+    /// be kept, refuses.
     #[test]
     fn d13_the_day_s_count_is_kept_on_the_machine() {
         let home = base("count");
         let day = Arc::new(std::sync::Mutex::new("2026-12-19".to_string()));
         let d = day.clone();
         let count = Count::on(&home, move || d.lock().unwrap().clone());
-        for _ in 0..failure::CHAT_STARTS_A_DAY {
-            count.take(failure::CHAT_STARTS_A_DAY).unwrap();
+        // As the gruntas before this one kept it.
+        std::fs::write(home.join(COUNT_FILE), r#"{"day":"2026-12-19","count":1}"#).unwrap();
+        for _ in 1..failure::CHAT_STARTS_A_DAY {
+            count.take(None).unwrap();
         }
-        let r = count.take(failure::CHAT_STARTS_A_DAY).unwrap_err();
+        let r = count.take(None).unwrap_err();
         assert_eq!(r.failure(), Some(failure::Failure::AtCap));
         // Another process, the same count.
         let d = day.clone();
-        assert!(Count::on(&home, move || d.lock().unwrap().clone()).take(failure::CHAT_STARTS_A_DAY).is_err());
+        assert!(Count::on(&home, move || d.lock().unwrap().clone()).take(None).is_err());
         *day.lock().unwrap() = "2026-12-18".into();
-        assert!(count.take(failure::CHAT_STARTS_A_DAY).is_err(), "a clock set back keeps the count");
+        assert!(count.take(None).is_err(), "a clock set back keeps the count");
         *day.lock().unwrap() = "2026-12-20".into();
-        count.take(failure::CHAT_STARTS_A_DAY).unwrap();
+        count.take(None).unwrap();
         std::fs::write(home.join(COUNT_FILE), "nope").unwrap();
-        assert_eq!(count.take(failure::CHAT_STARTS_A_DAY).unwrap_err().code, policy::UNCOUNTED);
+        assert_eq!(count.take(None).unwrap_err().code, policy::UNCOUNTED);
+        assert_eq!(count.room(None).unwrap_err().code, policy::UNCOUNTED);
+        // Read, but not to be written: a directory where its copy goes.
+        std::fs::remove_file(home.join(COUNT_FILE)).unwrap();
+        std::fs::create_dir(home.join(COUNT_FILE).with_extension(format!("tmp{}", std::process::id()))).unwrap();
+        count.room(None).unwrap();
+        assert_eq!(count.take(None).unwrap_err().code, policy::UNCOUNTED);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC14: a start that ran nothing is known again on the disk, by
+    /// another process too, and a look writes nothing; but one of yesterday
+    /// takes none of today's.
+    #[test]
+    fn oc14_a_start_that_ran_nothing_is_counted_once_across_processes() {
+        let home = base("again");
+        let on = |day: &'static str| Count::on(&home, move || day.to_string());
+        let kept = || serde_json::from_slice::<Value>(&std::fs::read(home.join(COUNT_FILE)).unwrap()).unwrap()["count"].clone();
+        on("2026-12-19").room(Some("telegram 7 shop")).unwrap();
+        assert!(!home.join(COUNT_FILE).exists(), "a look");
+        on("2026-12-19").take(Some("telegram 7 shop")).unwrap();
+        on("2026-12-19").came_to_nothing("telegram 7 shop");
+        on("2026-12-19").take(Some("telegram 7 shop")).unwrap();
+        assert_eq!(kept(), 1);
+        on("2026-12-20").take(Some("telegram 8 shop")).unwrap();
+        on("2026-12-20").came_to_nothing("telegram 7 shop");
+        on("2026-12-20").take(Some("telegram 7 shop")).unwrap();
+        assert_eq!(kept(), 2, "begun before midnight, counted again after it");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// OC14: the limit is 50 unless a person set another, from 1 to 500,
+    /// and is read at each start; one that does not read refuses, with the
+    /// command that sets it. A browser's `lower` names no such setting.
+    #[test]
+    fn oc14_the_limit_is_50_unless_set_and_one_unread_refuses() {
+        let home = base("limit");
+        let config = home.join(gruntas_api::home::CONFIG);
+        let count = Count::on(&home, || "2026-12-19".into());
+        assert_eq!(limit(&home), Ok(50));
+        for bad in ["0", "501", "-1", "2.5", "", "many"] {
+            assert!(parse_limit(bad).unwrap_err().contains("1 to 500"), "{bad}");
+        }
+        assert_eq!((parse_limit("1"), parse_limit("500")), (Ok(1), Ok(500)));
+        assert!(set_limit(&home, 501, at()).is_err() && !config.exists());
+        std::fs::write(&config, r#"{"start": "go"}"#).unwrap();
+        set_limit(&home, 2, at()).unwrap();
+        assert_eq!((limit(&home), dial(&home)), (Ok(2), Dial::Go), "the rest kept");
+        count.take(None).unwrap();
+        count.take(None).unwrap();
+        assert_eq!(count.take(None), Err(failure::at_cap(2, "")), "the number in force");
+        set_limit(&home, 3, at()).unwrap();
+        count.take(None).unwrap();
+        assert_eq!(count.take(None), Err(failure::at_cap(3, "")));
+        for bad in [r#"{"chatStarts": 0}"#, r#"{"chatStarts": 501}"#, r#"{"chatStarts": "100"}"#, r#"{"chatStarts": 9.5}"#, "{"] {
+            std::fs::write(&config, bad).unwrap();
+            let r = count.take(None).unwrap_err();
+            assert_eq!((r.code.as_str(), r.fix.command.as_str()), (policy::UNCOUNTED, "gruntas config set chatStarts 50"), "{bad}");
+        }
+        assert!(gruntas_client::remote::Lowered::ALL.iter().all(|l| l.key() != LIMIT_KEY));
         let _ = std::fs::remove_dir_all(&home);
     }
 
