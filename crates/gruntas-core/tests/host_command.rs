@@ -343,6 +343,25 @@ fn oc07_what_a_run_and_a_lost_task_say_reads_both_ways() {
     assert_ne!(branch("0190f3c2-0000-7000-8000-000000000001"), branch("0190f3c2-0000-7000-8000-000000000002"), "alike in their first digits");
 }
 
+/// OC09: a backlog task from an older gruntas reads as one no other machine
+/// may take over; what a reader says it waits for is never written; and a
+/// machine's silence, kept beside the tasks, does not read as a task, so an
+/// older gruntas passes it by.
+#[test]
+fn oc09_a_backlog_task_and_a_silence_read_both_ways() {
+    use gruntas_core::store::backlog::{BacklogTask, Moved, Silence};
+    let old = serde_json::json!({"task": "t", "description": "d", "prompt": "p", "origin": "o", "cloneUrl": "u", "priority": "now", "queuedAtMs": 1, "queuedBy": "desk", "state": {"state": "running", "by": "desk", "atMs": 2}});
+    let t: BacklogTask = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!((t.yields, &t.moved, t.held_by()), (false, &None, Some("desk")));
+    assert_eq!(serde_json::to_value(BacklogTask { waits: Some("a machine".into()), ..t.clone() }).unwrap(), old);
+    let moved = BacklogTask { yields: true, moved: Some(Moved { from: "desk".into(), silence: "s".into(), lost_in: None }), ..t };
+    assert_eq!(serde_json::from_value::<BacklogTask>(serde_json::to_value(&moved).unwrap()).unwrap(), moved);
+
+    let silence = serde_json::to_value(Silence { silent: "desk".into(), id: "s".into(), lives: Vec::new(), told: None, over: false }).unwrap();
+    assert_eq!(silence, serde_json::json!({"silent": "desk", "id": "s"}));
+    assert!(serde_json::from_value::<BacklogTask>(silence).is_err());
+}
+
 /// R-ALLOC-3: a job named as no stored job is is answered `bad_job`, and a
 /// `run` that says it is from another device than its sender's is refused.
 #[test]

@@ -111,6 +111,9 @@
 //! while the child's own process is seen to renew its session's lease
 //! (`Fleet::child_lease`, OC07): it runs on when its machine's server, which
 //! is who announces, is stopped, and is never stopped or run again for that.
+//! Nor for as long as this machine itself does not reach the registry
+//! (`Fleet::reached`, OC09): after a restart with its network not up yet, the
+//! result it waits for is still to come.
 //!
 //! **A lost machine** (FL11) is not the code's failure. Gone or asleep
 //! before the child's result, it has `LOST_GRACE` to come back, streaming or
@@ -175,6 +178,10 @@ pub const OFFLINE_AFTER: Duration = Duration::from_secs(60);
 /// before it runs here anyway, saying so (FL09): it never waits for ever,
 /// but for memory (OC07).
 pub const MAX_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long a task is followed with the registry not reached from here
+/// (OC09): past it, its machine is judged as if it were.
+pub const CUT_OFF_MOST: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// How long a lost machine (asleep, or gone) has to come back before its
 /// task runs again elsewhere (FL11).
 pub const LOST_GRACE: Duration = Duration::from_secs(2 * 60);
@@ -1921,6 +1928,11 @@ pub trait Fleet: Send + Sync {
     /// When the machine last announced, in ms by the registry's clock;
     /// none when it never has.
     fn seen(&self, device: &str) -> Option<i64>;
+    /// Whether the registry answers this machine now (OC09): where it does
+    /// not, that nothing is heard of another says nothing of that one.
+    fn reached(&self) -> bool {
+        true
+    }
     /// What a task of the repository `origin` is learned to need on this
     /// machine (FL16, FL17); none where nothing was learned.
     fn task_memory(&self, _origin: &str) -> Option<u64> {
@@ -2901,6 +2913,9 @@ impl Placer {
         // How far its session's lease went when last read, and when its
         // process was last seen to have renewed it (OC07).
         let (mut lease, mut renewed) = (None::<i64>, None::<Instant>);
+        // When it was last looked at, and for how long this machine itself
+        // has reached nothing (OC09).
+        let (mut looked, mut cut_off) = (Instant::now(), Duration::ZERO);
         let done = loop {
             std::thread::sleep(t.poll);
             if task.is_cancelled() {
@@ -2926,8 +2941,17 @@ impl Placer {
                         None => {}
                     }
                 }
-                Err(e) if read.elapsed() >= t.offline_after * 3 => return Err(failed(format!("its log could not be read: {e}"))),
+                Err(e) if read.elapsed() >= t.offline_after * 3 && f.reached() => return Err(failed(format!("its log could not be read: {e}"))),
                 Err(_) => {}
+            }
+            // While this machine reaches nothing, no time passes for the
+            // other: it is not lost for that, nor its log unreadable (OC09).
+            let since = std::mem::replace(&mut looked, Instant::now()).elapsed();
+            cut_off = if f.reached() { Duration::ZERO } else { cut_off + since };
+            if !cut_off.is_zero() && cut_off < CUT_OFF_MOST {
+                (alive, read, grew) = (alive + since, read + since, grew + since);
+                lost = lost.map(|(at, l)| (at + since, l));
+                continue;
             }
             // Its machine may be there and its process not (OC07). What it
             // logged before it went still counts.
@@ -3826,6 +3850,8 @@ mod tests {
         asked: AtomicUsize,
         /// The child's process renews its session's lease (OC07).
         renews: std::sync::atomic::AtomicBool,
+        /// This machine reaches nothing (OC09).
+        cut_off: std::sync::atomic::AtomicBool,
         /// Each job packed (OC07): its prompt and the changes it carries.
         packed: Mutex<Vec<(String, Option<crate::worktree::frozen::Frozen>)>>,
         /// Where each task's child was started, by the task (OC08), and the
@@ -3935,12 +3961,21 @@ mod tests {
             self.0.answers.lock().unwrap().get_mut(&to.name).and_then(|a| a.pop_front()).ok_or_else(|| "no answer scripted".to_string())
         }
         fn watch(&self, child: &str) -> Result<Vec<Value>, String> {
+            if !self.reached() {
+                return Err("no route to host".into());
+            }
             if let Some(log) = self.0.logs.lock().unwrap().get(child) {
                 return Ok(log.clone());
             }
             Ok(self.0.events.lock().unwrap().clone())
         }
+        fn reached(&self) -> bool {
+            !self.0.cut_off.load(Ordering::SeqCst)
+        }
         fn seen(&self, _: &str) -> Option<i64> {
+            if !self.reached() {
+                return None;
+            }
             if let Some((since, every)) = self.0.announcing {
                 let times = since.elapsed().as_nanos() / every.as_nanos();
                 return Some(times as i64 * every.as_millis() as i64);
@@ -4388,6 +4423,25 @@ mod tests {
             *later.events.lock().unwrap() = completed_child();
         });
         assert!(matches!(p.wait(&h, Duration::from_secs(10)), Ok(Progress::Done(_))), "still online");
+    }
+
+    /// OC09: a machine that reaches nothing itself takes no other for gone,
+    /// nor its log for unreadable: the task is waited for, once and where it
+    /// is, and its result lands once the network is back.
+    #[test]
+    fn oc09_a_machine_cut_off_itself_takes_no_other_for_gone() {
+        let f = announcing(fleet(true, &["b"], &[("b", vec![started()])]));
+        let t = Timing { offline_after: Duration::from_millis(500), ..quick() };
+        let p = Placer::with(Box::new(Shared(f.clone())), t);
+        let h = p.start(spec(), Here::Caller);
+        assert!(matches!(p.placed(&h, Duration::from_secs(5)), Ok(Progress::Running { .. })));
+        f.cut_off.store(true, Ordering::SeqCst);
+        // Past where its log is unreadable, and its machine lost.
+        assert!(matches!(p.wait(&h, Duration::from_secs(4)), Ok(Progress::Running { .. })), "followed all the same");
+        *f.events.lock().unwrap() = completed_child();
+        f.cut_off.store(false, Ordering::SeqCst);
+        assert!(matches!(p.wait(&h, Duration::from_secs(5)), Ok(Progress::Done(_))));
+        assert_eq!((f.sent.lock().unwrap().len(), f.stopped.lock().unwrap().len()), (1, 0), "never sent again, nor stopped");
     }
 
     /// D11: after the child started, its failure comes back as the result.
