@@ -814,6 +814,9 @@ enum Next {
 
 /// The publisher's state across ticks.
 struct Ticks {
+    /// This machine's word on its head in the central store, as of this
+    /// refresh (`status_store::Publisher::beat`).
+    beat: Option<gruntas_client::store::head::Beat>,
     /// Announced since the last take-down: one is owed on stop or off.
     published: bool,
     /// How many refreshes went out: the board is owed one with each.
@@ -899,7 +902,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     if let Some(home) = c.gruntas_home.clone() {
         super::fetchable::spawn(home, stopping.clone());
     }
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), watch: super::takeover::Watch::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), watch: super::takeover::Watch::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None, beat: None };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -930,6 +933,7 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     loop {
         if Instant::now() >= refresh_at {
             let refreshes = t.refreshes;
+            t.beat = board.store.beat(jiff::Timestamp::now());
             match tick(c, o, &rt, &mut t, &mut last, commands) {
                 Next::After(d) => refresh_at = Instant::now() + d,
                 Next::Over(revoked) => return revoked,
@@ -1087,6 +1091,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
     let capacity = if attended { crate::keyboard::reserved(capacity) } else { capacity };
     fill(&mut record, &policy, capacity, (o.on_battery)());
     record.attended = attended;
+    record.head_beat = t.beat.take();
     // The clones gruntas made for tasks (FL21): warm for the next.
     record.cloned = gruntas_api::home::worktrees_root(&gruntas_api::home::process_env).map(|r| super::clones::origins(&r, MAX_REPOSITORIES)).unwrap_or_default();
     // What a task can book here, and what one of each repository needs

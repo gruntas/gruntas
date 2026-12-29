@@ -42,7 +42,7 @@ use gruntas_client::host_command::Change;
 use gruntas_client::presence;
 use gruntas_client::status::{self, Board, Health, Task, TaskState};
 use gruntas_client::store::changes::{open_segment, seal_segment, segments, Segment};
-use gruntas_client::store::head::{open_head, seal_head, Head, HeadEntry};
+use gruntas_client::store::head::{open_head, seal_head, Beat, Head, HeadEntry};
 use gruntas_client::store::ledger::{self as day_ledger, open_ledger, seal_ledger, LedgerProject, LedgerRecord};
 use gruntas_client::store::session::{open_session, seal_session, SessionRecord};
 use gruntas_client::store::{self, id_key, IdKey, Kind, Pin, RecordId, Refusal, Stored};
@@ -53,7 +53,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long a head stays fresh after it was received, by the reader's
-/// clock (D8): the presence's lapse.
+/// clock (D8): the presence's lapse. Past it, it is fresh while its
+/// machine's heartbeat vouches for it (`Beat`).
 pub const LAPSE: Duration = Duration::from_secs(super::announce::TTL);
 /// The file under gruntas's home the reader's cache is kept in (D20).
 pub const CACHE_FILE: &str = "state-cache.json";
@@ -207,6 +208,14 @@ impl Publisher {
     /// A publisher signing with `signing` (its secret), not the keystore's.
     pub fn signed_by(signing: &SigningKey) -> Publisher {
         Publisher { signing: SigningKey::from_secret(&signing.secret_bytes()[..]).ok(), ..Publisher::new(None) }
+    }
+
+    /// This machine's signed word that the head it wrote last is its head at
+    /// `now`, for its heartbeat to carry; none before it wrote one.
+    pub fn beat(&self, now: jiff::Timestamp) -> Option<Beat> {
+        let m = self.mine.as_ref().filter(|m| m.named.is_some())?;
+        let (version, _) = m.stored.get(&m.ids.head(&m.device)).filter(|(_, bytes)| !bytes.is_empty())?;
+        Some(Beat::sign(&m.device, *version, now.as_millisecond(), &m.signing))
     }
 
     /// A presence refresh went out: a head is owed with it (D8).
@@ -893,6 +902,7 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
         }
     };
     let mut capable = HashSet::new();
+    let beats = beats(&presences, r.keys, r.chain);
     for p in &presences {
         let Some(d) = DeviceId::parse(&p.device) else { continue };
         let a = presence::open(&p.sealed, &d, r.keys, r.chain).ok();
@@ -938,7 +948,7 @@ pub fn read_from(r: &Reader<'_>, source: &dyn Source) -> Result<Reading, gruntas
     for (device, online) in devices {
         let key = device.to_ascii_lowercase();
         if let Some(of) = opened.get(&key) {
-            let (read, short) = from_store(device, online, of, &everywhere, now);
+            let (read, short) = from_store(device, online, of, beats.get(&key), &everywhere, now);
             // A record the head names and the feed did not carry is asked
             // for again in the next read's snapshot.
             if short {
@@ -1048,7 +1058,8 @@ fn catch_up(cache: &mut Cache, source: &dyn Source, now: jiff::Timestamp) -> Res
 /// segments with their ids and versions.
 #[derive(Default)]
 struct Opened {
-    head: Option<(Head, jiff::Timestamp)>,
+    /// Its head, at its version, and when it was received.
+    head: Option<(Head, u64, jiff::Timestamp)>,
     sessions: Vec<(RecordId, u64, SessionRecord, jiff::Timestamp)>,
     segments: Vec<(RecordId, u64, Segment)>,
     reports: Vec<String>,
@@ -1123,7 +1134,7 @@ fn open_all(cache: &mut Cache, changed: &Changed, ids: &IdKey, reader: &store::R
         }
         let of = by.entry(o.signer.to_string()).or_default();
         match body {
-            Body::Head(head) => of.head = Some((head, at)),
+            Body::Head(head) => of.head = Some((head, o.version, at)),
             Body::Session(s) => of.sessions.push((id, o.version, *s, at)),
             Body::Segment(s) => of.segments.push((id, o.version, s)),
             Body::Ledger(_) => {}
@@ -1174,19 +1185,45 @@ fn id_key_of(api: &gruntas_api::Client, person: &str, reader: &store::Reader<'_>
     }
 }
 
+/// Each machine's word on its head, by device id in lower case: what its
+/// heartbeat carries, signed by it, while the registry has it online. The
+/// presences are read before the feed, so a head served after is at that
+/// version or later.
+pub(super) fn beats(presences: &[gruntas_api::sync::Presence], keys: &UserKeys, chain: &Chain) -> BTreeMap<String, Beat> {
+    let beat = |p: &gruntas_api::sync::Presence| {
+        let device = DeviceId::parse(&p.device)?;
+        let beat = presence::open(&p.sealed, &device, keys, chain).ok()?.head_beat?;
+        beat.verified(&device, chain).then(|| (device.to_string().to_ascii_lowercase(), beat))
+    };
+    presences.iter().filter(|p| p.online).filter_map(beat).collect()
+}
+
+/// Whether `beat` makes a head served at `version` fresh `now`: said within
+/// `LAPSE`, by clocks a few minutes apart at most.
+pub(super) fn vouches(beat: &Beat, version: u64, now: jiff::Timestamp) -> bool {
+    beat.vouches(version, now.as_millisecond(), LAPSE.as_millis() as i64, store::fold::CLOCK_SKEW_SECONDS * 1000)
+}
+
 /// A machine read from the store: its sessions as one board, held to its
 /// head (a record its head names served signed by another machine at that
 /// version or later was taken there, not withheld); last known when its
 /// head is not fresh. Whether the head named a record not served, or one
 /// at an older version.
-fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<RecordId, (u64, String)>, now: jiff::Timestamp) -> (Read, bool) {
+fn from_store(device: String, online: bool, of: &Opened, beat: Option<&Beat>, everywhere: &BTreeMap<RecordId, (u64, String)>, now: jiff::Timestamp) -> (Read, bool) {
     let mut reports = of.reports.clone();
-    let head_received_at = of.head.as_ref().map(|(_, at)| *at);
+    // The heartbeat the registry has of it now vouches for the head served:
+    // as good as one written this moment.
+    let vouched = online && of.head.as_ref().zip(beat).is_some_and(|((_, version, _), b)| vouches(b, *version, now));
+    let head_received_at = of.head.as_ref().map(|(_, _, at)| if vouched { now } else { *at });
     let fresh = online && head_received_at.is_some_and(|at| now.duration_since(at) <= jiff::SignedDuration::try_from(LAPSE).unwrap_or_default());
     let mut short = false;
     let mut resurrected: Vec<RecordId> = Vec::new();
     match &of.head {
-        Some((head, _)) => {
+        Some((head, version, _)) => {
+            if let Some(b) = beat.filter(|b| b.version > *version) {
+                short = true;
+                reports.push(format!("the registry served its head at version {version}, though the machine says it is at {}", b.version));
+            }
             let named = head;
             let mut served: Vec<(RecordId, u64)> = of.sessions.iter().map(|(id, v, ..)| (*id, *v)).chain(of.segments.iter().map(|(id, v, _)| (*id, *v))).collect();
             for e in &named.records {
@@ -1198,7 +1235,7 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
                 }
             }
             let check = named.compare(&served);
-            short = !check.withheld.is_empty() || !check.behind.is_empty();
+            short |= !check.withheld.is_empty() || !check.behind.is_empty();
             let published = |id: &RecordId| of.sessions.iter().find(|(i, ..)| i == id).map(|(_, _, s, _)| s.published_at.clone()).or_else(|| of.segments.iter().find(|(i, ..)| i == id).map(|(_, _, s)| s.published_at.clone()));
             let head_at = head.published_at.parse::<jiff::Timestamp>().ok();
             // One newer than the head (written since it) is not resurrected.
@@ -1235,11 +1272,51 @@ fn from_store(device: String, online: bool, of: &Opened, everywhere: &BTreeMap<R
     changes.sort_by_key(|c| c.at.parse::<jiff::Timestamp>().unwrap_or(jiff::Timestamp::UNIX_EPOCH));
     // A change moved between two parts as the log was cut, served in both.
     changes.dedup_by(|a, b| a.at == b.at && a.session == b.session);
-    let published_at = of.head.as_ref().map_or_else(|| of.sessions.iter().map(|(_, _, s, _)| s.published_at.clone()).max().unwrap_or_default(), |(h, _)| h.published_at.clone());
+    let published_at = of.head.as_ref().map_or_else(|| of.sessions.iter().map(|(_, _, s, _)| s.published_at.clone()).max().unwrap_or_default(), |(h, ..)| h.published_at.clone());
     let board = Board { device: device.clone(), published_at, sessions: tasks.iter().map(|t| t.id.clone()).collect(), tasks, load_history: Vec::new() };
     (Read { device, online, received_at: head_received_at.unwrap_or(now), board: Ok(board), live: Some(Live { fresh, head_received_at, sessions }), needs_update: false, reports, changes: Some(changes) }, short)
 }
 
 fn joined<'a>(ids: impl Iterator<Item = &'a RecordId>) -> String {
     ids.map(|id| id.to_string()[..12].to_string()).collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEVICE: &str = "00112233445566778899aabbccddeeff";
+
+    fn read(beat: Option<&Beat>, online: bool) -> (Read, bool) {
+        let now: jiff::Timestamp = "2026-12-29T12:10:00Z".parse().unwrap();
+        // Written ten minutes ago, at version 7, and not since.
+        let written: jiff::Timestamp = "2026-12-29T12:00:00Z".parse().unwrap();
+        let head = Head { device: DEVICE.into(), published_at: written.to_string(), records: Vec::new() };
+        from_store(DEVICE.into(), online, &Opened { head: Some((head, 7, written)), ..Default::default() }, beat, &BTreeMap::new(), now)
+    }
+
+    fn beat(version: u64, at: &str) -> Beat {
+        Beat { version, at_ms: at.parse::<jiff::Timestamp>().unwrap().as_millisecond(), signature: String::new() }
+    }
+
+    /// A head not written for a while is fresh while its machine's heartbeat
+    /// vouches for it, and only then: not with none, not with an old one
+    /// replayed, not once the machine is offline.
+    #[test]
+    fn a_heartbeat_keeps_a_head_nothing_changed_in_fresh() {
+        let fresh = |b: Option<&Beat>, online| read(b, online).0.live.unwrap().fresh;
+        assert!(fresh(Some(&beat(7, "2026-12-29T12:09:55Z")), true));
+        assert!(!fresh(None, true), "an older machine's: fresh only as it was just written");
+        assert!(!fresh(Some(&beat(7, "2026-12-29T12:00:05Z")), true), "an old heartbeat replayed");
+        assert!(!fresh(Some(&beat(7, "2026-12-29T12:09:55Z")), false), "offline");
+    }
+
+    /// The heartbeat names a later head than the registry served: said, the
+    /// store read whole again, and the old one not taken as fresh.
+    #[test]
+    fn a_head_older_than_the_heartbeat_names_is_reported() {
+        let (r, again) = read(Some(&beat(9, "2026-12-29T12:09:55Z")), true);
+        assert!(again && !r.live.unwrap().fresh);
+        assert!(r.reports.iter().any(|m| m.contains("version 7") && m.contains("at 9")), "{:?}", r.reports);
+    }
 }

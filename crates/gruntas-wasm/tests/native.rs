@@ -309,7 +309,7 @@ mod store {
         let view = serde_json::to_value(cold.store_open(USER, Some(cache), now).unwrap()).unwrap();
         let mine: Vec<&str> = view["lists"][0]["decisions"][0]["answers"].as_array().unwrap().iter().filter(|p| p["mine"] == true).filter_map(|p| p["state"].as_str()).collect();
         assert_eq!(mine, ["queued"], "{view}");
-        let later = now + 5 * 60_000;
+        let later = now + 7 * 60_000;
         let reserved = jiff::Timestamp::from_millisecond(later).unwrap().to_string();
         let view = serde_json::to_value(cold.store_feed(4, &page(vec![rec(hid, Kind::Head, 1, sealed_head, &reserved)], 5), later).unwrap()).unwrap();
         let studio = view["machines"].as_array().unwrap().iter().find(|m| m["device"] == host).unwrap();
@@ -355,9 +355,9 @@ mod store {
         let cache = b.store_cache().unwrap();
         assert!(!String::from_utf8_lossy(&cache).contains("Which store?"), "the cache holds sealed bytes only");
         let Native(mut again) = kept.load::<Native>();
-        let view = serde_json::to_value(again.store_open(USER, Some(&cache), now + 60_000).unwrap()).unwrap();
+        let view = serde_json::to_value(again.store_open(USER, Some(&cache), now + 7 * 60_000).unwrap()).unwrap();
         assert_eq!((view["keyed"].as_bool(), view["lists"][0]["decisions"][0]["decision"]["id"].as_str()), (Some(true), Some("d-1")));
-        assert_eq!(view["lists"][0]["holderOnline"], false, "a head received a minute ago is not fresh");
+        assert_eq!(view["lists"][0]["holderOnline"], false, "a head received seven minutes ago is not fresh");
         // Another person's cache is not used.
         assert_eq!(serde_json::to_value(again.store_open("someone-else", Some(&cache), now).unwrap()).unwrap()["keyed"], false);
 
