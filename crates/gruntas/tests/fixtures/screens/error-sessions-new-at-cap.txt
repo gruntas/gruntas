@@ -1,5 +1,5 @@
 $ gruntas sessions new 'fix the login test at_cap'
-✗ You started 20 sessions from a chat today
+✗ This machine's limit of 50 sessions a day from a chat is reached
 
 → Start it at a terminal:
     gruntas sessions new 'fix the login test in gruntas'

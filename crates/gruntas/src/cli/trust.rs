@@ -12,7 +12,7 @@ use super::Ctx;
 use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
-use gruntas_client::direction::failure::{CHAT_STARTS_A_DAY, OPT_IN_COMMAND, OPT_IN_DAYS};
+use gruntas_client::direction::failure::{OPT_IN_COMMAND, OPT_IN_DAYS};
 use gruntas_client::direction::policy::OptIn;
 use gruntas_harness::start_settings::{self, ChatOptIns};
 use gruntas_harness::trust;
@@ -132,6 +132,9 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     } else {
         None
     };
+    // The most a day it says it takes: one that does not read takes none,
+    // so nothing is let in until it does.
+    let limit = at.map(|_| start_settings::limit(&super::providers::gruntas_dir()?).map_err(|e| fail("bad_config", e))).transpose()?;
     // The opt-in first: one that fails leaves the repository as it was,
     // never trusted by a command that errored.
     // On failure, what was there before it is put back.
@@ -154,6 +157,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
             data["chat_asks_because"] = json!(asks.as_ref().map(|(why, _)| why));
             data["chat_asks_on"] = json!(asks.as_ref().map(|(_, claude_only)| if *claude_only { vec!["claude"] } else { vec!["claude", "pi"] }));
             data["chat"] = json!(true);
+            data["chat_starts_a_day"] = json!(limit);
             data["chat_expires"] = json!(chats.ends_ms(&root).and_then(stamp));
         }
         return super::sessions::emit_data(ctx, data, format!("{shown} is trusted"));
@@ -163,9 +167,9 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     if !runs.is_empty() {
         let _ = writeln!(ctx.io.stdout, "It has {}, which a backend or gruntas's agent may now run there.", runs.join(", "));
     }
-    if at.is_some() {
+    if let Some(limit) = limit {
         let until = chats.ends_ms(&root).map(day).unwrap_or_default();
-        let _ = writeln!(ctx.io.stdout, "It takes sessions from a chat now, for {OPT_IN_DAYS} days, until {until}, at most {CHAT_STARTS_A_DAY} a day.");
+        let _ = writeln!(ctx.io.stdout, "It takes sessions from a chat now, for {OPT_IN_DAYS} days, until {until}. This machine starts at most {limit} a day from a chat, all projects together. To change that, gruntas config set {} <number>.", start_settings::LIMIT_KEY);
         let _ = match &asks {
             None => writeln!(ctx.io.stdout, "On Claude Code and pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Codex they ask you about every command."),
             Some((why, true)) => writeln!(ctx.io.stdout, "On pi they run any command without asking, in a sandbox that reaches this project and the public internet, not your keys, logins or other projects. On Claude Code, as things are, they ask you about every command: {why}. Once that is put right, they run any there too. On Codex they always ask."),

@@ -133,6 +133,9 @@ fn config_set_global(ctx: &mut Ctx, key: &str, value: Option<&str>) -> Result<()
     if key == gruntas_harness::start_settings::KEY {
         return config_set_start(ctx, value);
     }
+    if key == gruntas_harness::start_settings::LIMIT_KEY {
+        return config_set_chat_starts(ctx, value);
+    }
     if key == autoupgrade::MODE_KEY || key == autoupgrade::WINDOW_KEY {
         return config_set_auto_upgrade(ctx, key, value);
     }
@@ -199,6 +202,27 @@ fn config_set_start(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
     let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     start_settings::set_dial(&home, dial, at).map_err(|e| fail("config_unwritable", e))?;
     let rendered = render::config_wrote(start_settings::KEY, dial.name(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
+    ctx.emit(&rendered)
+}
+
+/// `config set chatStarts <1-500>` (OC14): the most sessions this machine
+/// starts from a chat in a day. Set, up or down, only by a person at a
+/// terminal, never an agent or a script.
+#[cfg(feature = "harness")]
+fn config_set_chat_starts(ctx: &mut Ctx, value: Option<&str>) -> Result<(), Error> {
+    use gruntas_client::direction::failure::{CHAT_STARTS_A_DAY, MOST_CHAT_STARTS_A_DAY};
+    use gruntas_harness::start_settings::{self, LIMIT_KEY};
+    let Some(value) = value else {
+        return Err(Problem::new("missing_argument", format!("Pass the number of sessions, from 1 to {MOST_CHAT_STARTS_A_DAY}")).fix("Like this", format!("gruntas config set {LIMIT_KEY} {CHAT_STARTS_A_DAY}")).into());
+    };
+    let limit = start_settings::parse_limit(value).map_err(|e| fail("bad_config_value", e))?;
+    let person = super::origin::of(ctx) == super::origin::Origin::Person;
+    let at = gruntas_client::add_machine::AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
+    let at = at.ok_or_else(|| Problem::new("needs_a_person", "How many sessions a chat may start is set at a terminal only").fix("In a terminal, run", format!("gruntas config set {LIMIT_KEY} {limit}")))?;
+    let path = config::global_path()?;
+    let home = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    start_settings::set_limit(&home, limit, at).map_err(|e| fail("config_unwritable", e))?;
+    let rendered = render::config_wrote(LIMIT_KEY, &limit.to_string(), &path.display().to_string(), ctx.format, ctx.f.quiet, ctx.colour);
     ctx.emit(&rendered)
 }
 
@@ -673,6 +697,11 @@ pub(super) fn effective_global(ctx: &Ctx, key: &str) -> Result<(String, String),
         // when it says go.
         let source = if raw.get(key).is_some_and(|v| !v.is_null()) { "global" } else { "default" };
         return Ok((gruntas_harness::start_settings::Dial::of(&raw).name().into(), source.into()));
+    }
+    if key == gruntas_harness::start_settings::LIMIT_KEY {
+        // As a start reads it; a value that does not read is said.
+        let (limit, set) = gruntas_harness::start_settings::limit_of(&raw).map_err(|e| fail("bad_config", format!("{}: {e}", config::global_text())))?;
+        return Ok((limit.to_string(), if set { "global" } else { "default" }.into()));
     }
     if key == "steer" || key == "decide" || key == RENAME_KEY {
         // Global only: no repository or environment layer names it.

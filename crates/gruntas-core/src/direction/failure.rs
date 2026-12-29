@@ -149,16 +149,21 @@ pub fn not_opted_in(project: &str) -> Refusal {
     Refusal::new(Failure::NotOptedIn, format!("{project} does not take sessions from a chat yet"), "At a terminal, in its clone, run", OPT_IN_COMMAND)
 }
 
-/// The most sessions a person starts from a chat in a day, counted by the
-/// machine that runs the work (D13, assumed).
-pub const CHAT_STARTS_A_DAY: usize = 20;
+/// The most sessions a machine starts from a chat in a day, unless its
+/// person set another number there (D13, OC14), counted by the machine that
+/// runs the work.
+pub const CHAT_STARTS_A_DAY: usize = 50;
+
+/// The most a person can set that number to.
+pub const MOST_CHAT_STARTS_A_DAY: usize = 500;
 
 /// The longest sentence the cap's fix echoes, in characters: past it the
 /// fix is bare `gruntas sessions new`, so the refusal stays one short line
 /// and one fix.
 pub const MAX_ECHOED: usize = 80;
 
-/// The person has started `cap` sessions from a chat today (D13): the one
+/// This machine started the `cap` sessions from a chat it starts in a day
+/// (D13), `cap` the number in force there: the one
 /// fix is to start `sentence` at a terminal, which the cap does not count.
 /// A terminal command by design: no entrance makes it a button that runs
 /// it, and no agent runs it for the person (it would start an unsigned
@@ -168,7 +173,7 @@ pub fn at_cap(cap: usize, sentence: &str) -> Refusal {
     // No sentence (the start policy is not handed one) or a long one: the
     // bare command.
     let command = if sentence.trim().is_empty() || sentence.chars().count() > MAX_ECHOED { "gruntas sessions new".to_string() } else { format!("gruntas sessions new {}", operand(&sentence)) };
-    Refusal::new(Failure::AtCap, format!("You started {cap} sessions from a chat today"), "Start it at a terminal", command)
+    Refusal::new(Failure::AtCap, format!("This machine's limit of {cap} session{} a day from a chat is reached", if cap == 1 { "" } else { "s" }), "Start it at a terminal", command)
 }
 
 /// `machine`, where the assistant runs, is asleep.

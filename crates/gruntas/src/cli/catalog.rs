@@ -271,16 +271,18 @@ const CONFIG_ABOUT: &str = concat!(
     "HH:MM-HH:MM sets the local time the server restarts onto a new release in,\n",
     "03:00-06:00 by default; it may cross midnight. config set start ask|go sets\n",
     "whether a start from a sentence asks first (ask, the default) or goes ahead\n",
-    "at once (go). go is set at a terminal only; ask from anywhere."
+    "at once (go). go is set at a terminal only; ask from anywhere. config set\n",
+    "chatStarts <1-500> sets the most sessions this machine starts from your chat\n",
+    "in a day (50 unless set). It is set at a terminal only."
 );
 #[cfg(not(feature = "harness"))]
 const CONFIG_ABOUT: &str = "Pins a repository, or the machine, to a workspace: gruntas help workspaces.\nconfig get <key> prints one key's effective value and its source.";
 #[cfg(feature = "harness")]
-const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade or autoUpgradeWindow";
+const CONFIG_GET_KEYS: &str = "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, chatStarts, autoUpgrade or autoUpgradeWindow";
 #[cfg(not(feature = "harness"))]
 const CONFIG_GET_KEYS: &str = "workspace";
 #[cfg(feature = "harness")]
-const CONFIG_SET_KEYS: &str = "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only";
+const CONFIG_SET_KEYS: &str = "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, chatStarts, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only";
 #[cfg(not(feature = "harness"))]
 const CONFIG_SET_KEYS: &str = "A configuration key, e.g. workspace";
 

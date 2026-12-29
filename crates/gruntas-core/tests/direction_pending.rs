@@ -17,7 +17,7 @@ use gruntas_core::direction::fake::{self, FakeHeld, FakeRouter, OTHER, SESSION};
 use gruntas_core::direction::hooks::*;
 use gruntas_core::direction::routing::{Project, Routing};
 use gruntas_core::direction::{choice, words, Act, Answer, AskKind, Decision, Entrance, Harness, Intent, Not, Origin, ReplyTo, Request, SessionState, Undo};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// U02's router, over the person's sessions on every machine (the board's
 /// view U11 hands it, `HeldSessions`).
@@ -66,7 +66,7 @@ fn real_action_acts(router: &dyn Router, request: Request) -> Decision {
 /// On a machine with an OS sandbox.
 fn real_policy<'a>(opted_in: bool, chat_starts_today: usize, held: &'a dyn HeldSessions) -> Box<dyn StartPolicy + 'a> {
     use gruntas_core::direction::policy::{Counted, OptIn, Policy};
-    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed: true, starts: Box::new(Counted(Mutex::new(chat_starts_today))) })
+    Box::new(Policy { held: Box::new(move |s| held.get(s)), opted_in: Box::new(move |_| if opted_in { OptIn::Yes } else { OptIn::No }), sandboxed: true, starts: Box::new(Counted::of(chat_starts_today)) })
 }
 
 /// U06's Telegram adapter: the message it sends for a decision, and its

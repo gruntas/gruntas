@@ -749,7 +749,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade or autoUpgradeWindow",
+              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, chatStarts, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -762,7 +762,7 @@ stdout:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, chatStarts, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
               "required": true
             },
             {
@@ -4777,7 +4777,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade or autoUpgradeWindow",
+              "summary": "workspace, defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, chatStarts, autoUpgrade or autoUpgradeWindow",
               "required": true
             }
           ],
@@ -4790,7 +4790,7 @@ tty:
           "args": [
             {
               "name": "key",
-              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
+              "summary": "A configuration key: workspace, or defaultMode, rollover, steer, decide, rename, assistant, remote, permissions, start, chatStarts, autoUpgrade and autoUpgradeWindow, which always write the global config; or join, code or link, at a terminal only",
               "required": true
             },
             {

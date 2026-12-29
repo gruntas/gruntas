@@ -584,8 +584,21 @@ pub enum PolicyAnswer {
 /// (`Request::started_by`). The residual, for canon beside D13's: an
 /// enrolled, non-browser device is trusted to stamp `entrance` and
 /// `origin` honestly.
+///
+/// **The day's cap** counts what is taken, not what is asked: a start is
+/// run only on `take`'s answer.
 pub trait StartPolicy: Send + Sync {
+    /// Whether `ask` may run now, counting nothing: what a turn asks, and
+    /// a look before a start.
     fn may(&self, ask: &PolicyAsk) -> PolicyAnswer;
+
+    /// `may`, for a start about to be made: an allowed chat start is
+    /// counted toward the day's cap, or refused when it can't be.
+    fn take(&self, ask: &PolicyAsk) -> PolicyAnswer;
+
+    /// The start `take` allowed for `ask` ran nothing: the same start asked
+    /// again is not counted twice.
+    fn came_to_nothing(&self, ask: &PolicyAsk);
 }
 
 /// A started session's question, handed to the daemon to hold: the
