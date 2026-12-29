@@ -141,7 +141,7 @@ struct OptIns {
 /// again, even at the same path, has another, even where an inode number
 /// is reused. None where there is no `.git`, or on a system with no inodes
 /// (nothing is opted in there).
-fn identity(root: &Path) -> Option<String> {
+pub(crate) fn identity(root: &Path) -> Option<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -304,7 +304,7 @@ impl ChatOptIns {
 }
 
 /// `body` written to `path`, `0600`, replaced by rename.
-fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
     crate::log::private_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));

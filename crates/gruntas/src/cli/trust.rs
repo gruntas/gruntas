@@ -7,14 +7,22 @@
 //! never in the repository, given only by a person at a terminal, for
 //! `failure::OPT_IN_DAYS` days, and renewed by the same command. `--list`
 //! says when each ends. `--revoke` takes it back, from anywhere.
+//!
+//! `gruntas trust --ship-check <command>` (OC12) sets the command that makes
+//! the repository's missing checks pass before gruntas merges a pull request
+//! the person approved: kept in gruntas's home, set only by a person at a
+//! terminal, since it runs the approved code as them, outside any sandbox.
+//! `--ship-check off` takes it back, from anywhere.
 
 use super::Ctx;
 use crate::output::problem::Problem;
 use crate::output::Format;
 use gruntas_api::{fail, Error};
+use gruntas_client::add_machine::AtTerminal;
 use gruntas_client::direction::failure::{CHAT_STARTS_A_DAY, OPT_IN_COMMAND, OPT_IN_DAYS};
 use gruntas_client::direction::policy::OptIn;
 use gruntas_harness::start_settings::{self, ChatOptIns};
+use gruntas_harness::ship_checks::ShipChecks;
 use gruntas_harness::trust;
 use gruntas_harness::worktree::manage;
 use serde_json::json;
@@ -55,7 +63,48 @@ fn stamp(ms: i64) -> Option<String> {
     jiff::Timestamp::from_millisecond(ms).ok().map(|t| t.to_string())
 }
 
+/// Proof that a person is at this terminal, and no agent or script.
+fn person(ctx: &Ctx) -> Option<AtTerminal> {
+    let person = super::origin::of(ctx) == super::origin::Origin::Person;
+    AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person)
+}
+
+/// `gruntas trust --ship-check <command>`, or `off`.
+fn ship_check(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if ctx.f.list || ctx.f.revoke || ctx.f.chat || args.len() > 1 {
+        return Err(fail("bad_flag", "--ship-check takes one command and at most one directory: pass it alone"));
+    }
+    let checks = ShipChecks::new(&super::providers::gruntas_dir()?);
+    let command = ctx.f.ship_check.trim().to_string();
+    let off = command == "off";
+    let root = repository(ctx, args.first().map(String::as_str), off)?;
+    let shown = root.display().to_string();
+    if off {
+        let had = checks.unset(&root).map_err(|e| fail("trust_not_saved", e))?;
+        let said = if had { format!("{shown} has no check command any more") } else { format!("{shown} had no check command") };
+        if ctx.format != Format::Human {
+            return super::sessions::emit_data(ctx, json!({ "directory": shown, "ship_check": null }), said);
+        }
+        let _ = writeln!(ctx.io.stdout, "{said}");
+        return Ok(());
+    }
+    let at = person(ctx).ok_or_else(|| Problem::new("needs_a_person", "A check command is set at a terminal only").fix("In a terminal, in its clone, run", "gruntas trust --ship-check '<command>'"))?;
+    checks.set(&root, &command, at).map_err(|e| fail("trust_not_saved", e))?;
+    if ctx.format != Format::Human {
+        return super::sessions::emit_data(ctx, json!({ "directory": shown, "ship_check": command }), format!("{shown} is checked with {command}"));
+    }
+    let out = &mut *ctx.io.stdout;
+    let _ = writeln!(out, "Before gruntas merges a pull request of {shown} that you approved, and a check it requires has not run, this machine runs:");
+    let _ = writeln!(out, "  {command}");
+    let _ = writeln!(out, "It runs the approved commit's code as you, outside the chat's sandbox: it reaches your keys, logins and files, as it does when you run it. The command posts the check itself.");
+    let _ = writeln!(out, "To take it back, gruntas trust --ship-check off.");
+    Ok(())
+}
+
 pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
+    if ctx.f.given.contains("ship-check") {
+        return ship_check(ctx, args);
+    }
     let (list, revoke) = (ctx.f.list, ctx.f.revoke);
     if list && revoke {
         return Err(fail("bad_flag", "--list and --revoke do different things: pass one"));
@@ -71,6 +120,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     }
     let store = store(ctx)?;
     let chats = ChatOptIns::new(&super::providers::gruntas_dir()?);
+    let checks = ShipChecks::new(&super::providers::gruntas_dir()?);
     if list {
         let dirs = store.recorded().map_err(|e| fail("bad_config", e))?;
         if ctx.format != Format::Human {
@@ -99,7 +149,8 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
                 (OptIn::Expired, Some(ended)) => format!(" · took sessions from a chat until {ended}. Renew it there with {OPT_IN_COMMAND}"),
                 (OptIn::Expired, None) => format!(" · its sessions from a chat have expired. Renew it there with {OPT_IN_COMMAND}"),
             };
-            let _ = writeln!(out, "{}{chat}", d.display());
+            let check = checks.command(d).map(|c| format!(" · before a merge, runs {c}")).unwrap_or_default();
+            let _ = writeln!(out, "{}{chat}{check}", d.display());
         }
         return Ok(());
     }
@@ -126,9 +177,7 @@ pub(super) fn run(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     // Sessions from a chat are let in by a person at a terminal only
     // (D13): never an agent, a script or a chat.
     let at = if ctx.f.chat {
-        let person = super::origin::of(ctx) == super::origin::Origin::Person;
-        let at = gruntas_client::add_machine::AtTerminal::confirm(ctx.io.stdin_tty, ctx.io.err_tty, !ctx.env("CI").is_empty()).filter(|_| person);
-        Some(at.ok_or_else(|| Problem::new("needs_a_person", "Sessions from a chat are let in at a terminal only").fix("In a terminal, in its clone, run", OPT_IN_COMMAND))?)
+        Some(person(ctx).ok_or_else(|| Problem::new("needs_a_person", "Sessions from a chat are let in at a terminal only").fix("In a terminal, in its clone, run", OPT_IN_COMMAND))?)
     } else {
         None
     };

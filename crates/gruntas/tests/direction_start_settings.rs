@@ -278,6 +278,34 @@ fn d13_the_chat_opt_in_is_set_at_a_terminal_and_kept_on_the_machine() {
     assert!(listed.contains(&repo), "{listed}");
 }
 
+/// OC12: the check command is set by a person at a terminal alone, which is
+/// told that it runs the approved code as them, outside the sandbox; it is
+/// kept in gruntas's home, and taken back from anywhere.
+#[test]
+fn oc12_the_check_command_is_set_at_a_terminal_which_says_what_it_runs_as() {
+    let b = Sandbox::new("ship-check");
+    let kept = b.root.join("home/.gruntas/ship-checks.json");
+    for agent in [false, true] {
+        let out = b.piped(&["trust", "--ship-check", "make signoff"], agent);
+        assert!(!out.status.success() && said(&out).contains("at a terminal only"), "agent={agent}: {}", said(&out));
+    }
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-check", "make signoff"], true);
+    assert!(!ok && !kept.exists(), "an agent at a pty: {screen}");
+    let (ok, screen) = b.at_terminal(&b.repo(), &["trust", "--ship-check", "make signoff"], false);
+    let flat = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(ok, "{screen}");
+    for said in ["make signoff", "the approved commit's code as you, outside the chat's sandbox", "your keys, logins and files", "gruntas trust --ship-check off"] {
+        assert!(flat.contains(said), "{said:?}: {screen}");
+    }
+    assert!(std::fs::read_to_string(&kept).unwrap().contains("make signoff"));
+    assert_eq!(std::fs::read_dir(b.repo()).unwrap().count(), 1, "nothing in the repository");
+    for args in [&["trust", "--ship-check", "x", "--chat"][..], &["trust", "--ship-check", "x", "--list"], &["status", "--ship-check", "x"]] {
+        assert!(!b.piped(args, false).status.success(), "{args:?}");
+    }
+    let out = b.piped(&["trust", "--ship-check", "off"], true);
+    assert!(out.status.success() && !std::fs::read_to_string(&kept).unwrap().contains("make signoff"), "{}", said(&out));
+}
+
 /// D13, D18: the start policy's own refusals are one line and one fix, and
 /// pass the CLI language's lint for an error screen.
 #[test]

@@ -119,6 +119,10 @@ pub struct Flags {
     /// `trust --chat`: take sessions started from a chat (Direction D13).
     #[cfg(feature = "harness")]
     pub chat: bool,
+    /// `trust --ship-check <command>`: what makes the repository's missing
+    /// checks pass before gruntas merges a pull request (OC12); `off` for none.
+    #[cfg(feature = "harness")]
+    pub ship_check: String,
     /// `sync take --from-log`: continue a session whose host is asleep
     /// from its synced log (central state D18).
     #[cfg(feature = "harness")]
@@ -498,6 +502,8 @@ impl Flags {
             }
             #[cfg(feature = "harness")]
             "brief" => text(&mut self.brief),
+            #[cfg(feature = "harness")]
+            "ship-check" => text(&mut self.ship_check),
             #[cfg(feature = "harness")]
             "wrap" => text(&mut self.wrap),
             #[cfg(feature = "harness")]
