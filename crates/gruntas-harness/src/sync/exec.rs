@@ -452,14 +452,22 @@ impl Lease {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// A sealed bundle stored under the session.
-    fn put_transport(&self, sealed: &[u8]) -> Result<gruntas_api::sync::Transport, gruntas_api::Error> {
-        match self.api.put_transport(&self.session, sealed, &self.now().0) {
-            Err(e) if e.code() == "lease_stale" => {
-                self.renew()?;
-                self.api.put_transport(&self.session, sealed, &self.now().0)
+    /// Waits before a write is tried again, the lease renewed or taken
+    /// again. False when no wait helps: the session is gone, or this device
+    /// may not write. A lease held is waited for: it may be this device's
+    /// own, whose token was lost with the answer that carried it.
+    fn again(&self) -> bool {
+        std::thread::sleep(Duration::from_secs(3));
+        self.renew().err().is_none_or(|e| e.retryable() || e.code() == "lease_held")
+    }
+
+    /// A sealed bundle stored under the session, tried until `until`.
+    fn put_transport(&self, sealed: &[u8], until: Instant) -> Result<gruntas_api::sync::Transport, gruntas_api::Error> {
+        loop {
+            match self.api.put_transport(&self.session, sealed, &self.now().0) {
+                Err(e) if (e.retryable() || e.code() == "lease_stale") && Instant::now() < until && self.again() => {}
+                other => return other,
             }
-            other => other,
         }
     }
 }
@@ -557,12 +565,13 @@ impl Log {
     /// said in the text; the answer still comes back.
     pub fn finish(self, ran: &Ran, artifacts: Result<Vec<Untracked>, String>) -> Result<(), String> {
         let mut summary = ran.summary.clone();
+        let until = Instant::now() + STORE_FOR;
         let stored = match artifacts {
             Ok(files) if files.is_empty() => None,
             Ok(files) => {
                 let key: [u8; 32] = gruntas_client::e2e::random();
                 let sealed = gruntas_client::e2e::seal_transport(&key, &crate::daemon::ws::uuid(&self.id), &bundle(&self.id, files).encode());
-                match self.lease.put_transport(&sealed) {
+                match self.lease.put_transport(&sealed, until) {
                     Ok(t) => Some((t.slug, handoff::key_hex(&key))),
                     Err(e) => {
                         summary.push_str(&format!("\n\nIts artifacts did not come back: they could not be stored ({}): {}", e.code(), e.fix()));
@@ -576,13 +585,14 @@ impl Log {
             }
         };
         let (transport, key) = stored.unzip();
-        self.over(summary, (Usage::default(), ran.took, ran.peak_memory_bytes), |turn_id| LogBody::TaskResult { turn_id, transport, key, against: String::new(), denied: Vec::new(), error: None })
+        self.over(until, summary, (Usage::default(), ran.took, ran.peak_memory_bytes), |turn_id| LogBody::TaskResult { turn_id, transport, key, against: String::new(), denied: Vec::new(), error: None })
     }
 
     /// The end of a task that went on elsewhere (OC08), logged as its
     /// child's bridge logs one that ended here: `done`'s answer, and what
     /// its worktree now holds against the job's state.
     pub fn finish_task(self, task: &super::commands::TaskRun, done: &super::placement::Outcome) -> Result<(), String> {
+        let until = Instant::now() + STORE_FOR;
         let stored = || -> Result<Option<(String, String)>, String> {
             let b = handoff::pack_result(Path::new(&task.worktree), &task.snapshot, &self.id)?;
             if b.diff.is_empty() && b.untracked.is_empty() {
@@ -590,31 +600,27 @@ impl Log {
             }
             let key: [u8; 32] = gruntas_client::e2e::random();
             let sealed = gruntas_client::e2e::seal_transport(&key, &crate::daemon::ws::uuid(&self.id), &b.encode());
-            let t = self.lease.put_transport(&sealed).map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
+            let t = self.lease.put_transport(&sealed, until).map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
             Ok(Some((t.slug, handoff::key_hex(&key))))
         };
         let (transport, key) = stored()?.unzip();
         let denied = task.denied.iter().chain(&done.denied).cloned().collect();
         let against = task.snapshot.clone();
-        self.over(done.summary.clone(), (done.usage, Duration::ZERO, done.peak_memory_bytes), |turn_id| LogBody::TaskResult { turn_id, transport, key, against, denied, error: None })
+        self.over(until, done.summary.clone(), (done.usage, Duration::ZERO, done.peak_memory_bytes), |turn_id| LogBody::TaskResult { turn_id, transport, key, against, denied, error: None })
     }
 
     /// A turn that ended logged: its answer `summary`, what it took, and
-    /// its `result`.
-    fn over(mut self, summary: String, (usage, took, peak): (Usage, Duration, Option<u64>), result: impl FnOnce(String) -> LogBody) -> Result<(), String> {
+    /// its `result`, tried until `until`.
+    fn over(mut self, until: Instant, summary: String, (usage, took, peak): (Usage, Duration, Option<u64>), result: impl FnOnce(String) -> LogBody) -> Result<(), String> {
         let turn_id = gruntas_store::new_id();
         self.push(LogBody::ItemCompleted { turn_id: turn_id.clone(), item_id: gruntas_store::new_id(), item: Item::AssistantText { text: summary } });
         self.push(LogBody::TurnCompleted { turn_id: turn_id.clone(), status: TurnStatus::Completed, usage, duration_ms: took.as_millis() as u64, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: peak });
         self.push(result(turn_id));
         // Tried again for a while: the answer is what the run was for.
-        let since = Instant::now();
         loop {
             match self.flush() {
                 Ok(()) => return Ok(()),
-                Err(_) if since.elapsed() < STORE_FOR => {
-                    std::thread::sleep(Duration::from_secs(3));
-                    let _ = self.lease.renew();
-                }
+                Err(_) if Instant::now() < until && self.lease.again() => {}
                 Err(e) => return Err(e),
             }
         }

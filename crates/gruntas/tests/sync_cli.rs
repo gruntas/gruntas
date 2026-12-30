@@ -3601,15 +3601,12 @@ fn fl25_gruntas_run_runs_a_command_on_the_machine_with_room_and_brings_back_its_
 
 /// A command that outlasts its session's lease still answers, with its
 /// artifacts: the lease is renewed under it, and taken again when it lapsed
-/// meanwhile, as on a network that was gone. It is not told as lost.
+/// meanwhile, as on a network that was gone, whether its renewal finds that
+/// or its end does. It is not told as lost.
 #[test]
 fn fl25_a_long_gruntas_run_answers_after_its_lease_was_renewed_and_after_it_lapsed() {
     let w = World::new("fl25-long");
     let (mut a, b, serve) = allocating(&w);
-    drop(serve);
-    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    a.env.push(("GRUNTAS_TEST_RUN_RENEW_SECS".into(), "1".into()));
-    let _serve = Running::spawn(a.command(&["host", "serve"]));
     let mut mcp = Mcp::start(&b);
     let begun = a.home.join("begun");
     let command = format!("touch '{}'; sleep 6; mkdir -p out; echo report > out/r.txt; echo ran", begun.display());
@@ -3631,6 +3628,12 @@ fn fl25_a_long_gruntas_run_answers_after_its_lease_was_renewed_and_after_it_laps
         assert_eq!(done["artifacts"], serde_json::json!(["out/r.txt"]), "lapsed {lapse}: {said}");
         std::fs::remove_dir_all(b.repo.join("out")).unwrap();
     };
+    // It ends before its first renewal: storing its end finds the lapse.
+    collected(true);
+    drop(serve);
+    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    a.env.push(("GRUNTAS_TEST_RUN_RENEW_SECS".into(), "1".into()));
+    let _serve = Running::spawn(a.command(&["host", "serve"]));
     collected(false);
     collected(true);
 }
