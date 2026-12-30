@@ -1552,6 +1552,7 @@ mod cs06 {
         use gruntas_client::store::session::{seal_session, SessionRecord};
         let p = person();
         let laptop = p.shared(&p.laptop);
+        p.head(&p.desk, &p.shared(&p.desk), &[], now());
         p.head(&p.laptop, &laptop, &[HOLDER], now());
         let mut task = super::cs03::task(HOLDER, gruntas_client::status::TaskState::Completed);
         task.metadata.gruntas.health = Some(gruntas_client::status::Field::harness(gruntas_client::status::Health::NotServing));
