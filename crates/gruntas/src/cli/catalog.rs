@@ -331,7 +331,10 @@ too. On Linux that is /var/run/tailscale/tailscaled.sock. On macOS gruntas tries
 the open-source tailscaled's socket (/var/run/tailscaled.socket or the Linux
 path), then the Tailscale app's LocalAPI on 127.0.0.1, whose port and token it
 finds in the app's sameuserproof file: the App Store app's group container,
-or /Library/Tailscale for the standalone app. To name one yourself:
+or /Library/Tailscale for the standalone app. Where macOS holds that folder
+back from gruntas, it asks the app's own program instead, the one inside
+/Applications/Tailscale.app and never a tailscale on your PATH. gruntas doctor
+says whether gruntas sees Tailscale here, and why not. To name one yourself:
 
   GRUNTAS_TAILSCALE_SOCKET=/path/to/tailscaled.sock
   GRUNTAS_TAILSCALE_LOCALAPI=http://127.0.0.1:<port>

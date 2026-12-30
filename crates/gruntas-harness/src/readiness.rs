@@ -660,23 +660,30 @@ pub(crate) fn kill_group(child: &std::process::Child) {
 /// it past the deadline. Each stream is kept to `OUTPUT_CAP`; stdout past
 /// it stops the command and is an error.
 pub(crate) fn output_within(cmd: &mut Command, probe: &Probe) -> std::io::Result<Option<Output>> {
-    output_as(cmd, probe, false)
+    output_as(cmd, probe, false, OUTPUT_CAP)
 }
 
 /// `output_within`, with no controlling terminal (`probing_as`): a stored
 /// key's command.
 pub(crate) fn output_detached(cmd: &mut Command, probe: &Probe) -> std::io::Result<Option<Output>> {
-    output_as(cmd, probe, true)
+    output_as(cmd, probe, true, OUTPUT_CAP)
 }
 
-fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Result<Option<Output>> {
+/// `output_within`, each stream kept to `cap` instead: for an answer that
+/// may be larger than a vendor's.
+#[cfg(unix)]
+pub(crate) fn output_upto(cmd: &mut Command, probe: &Probe, cap: usize) -> std::io::Result<Option<Output>> {
+    output_as(cmd, probe, false, cap)
+}
+
+fn output_as(cmd: &mut Command, probe: &Probe, detached: bool, cap: usize) -> std::io::Result<Option<Output>> {
     use std::io::Read;
     use std::sync::{mpsc, Arc};
     let within = probe.within;
     let mut child = probing_as(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()), probe, detached)?;
     // Each pipe is read into a buffer shared with this thread, and says
     // when it reached its end.
-    // Each stream is kept to OUTPUT_CAP: past it stdout is an overflow the
+    // Each stream is kept to `cap`: past it stdout is an overflow the
     // check fails on, and stderr is read on and dropped — a vendor's answer
     // and a key are both far smaller, and nothing may grow without bound.
     let overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -692,7 +699,7 @@ fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Resul
                         break;
                     }
                     let mut b = into.lock().unwrap_or_else(|e| e.into_inner());
-                    if b.len() + n > OUTPUT_CAP {
+                    if b.len() + n > cap {
                         if let Some(o) = &over {
                             o.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
@@ -729,7 +736,7 @@ fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Resul
         }
         if overflow.load(std::sync::atomic::Ordering::Relaxed) {
             stop(&mut child);
-            return Err(std::io::Error::other(format!("it printed more than {} KiB", OUTPUT_CAP / 1024)));
+            return Err(std::io::Error::other(format!("it printed more than {} KiB", cap / 1024)));
         }
         if started.elapsed() > within {
             stop(&mut child);
@@ -748,7 +755,7 @@ fn output_as(cmd: &mut Command, probe: &Probe, detached: bool) -> std::io::Resul
     };
     let (stdout, stderr) = (take(out), take(err));
     if overflow.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(std::io::Error::other(format!("it printed more than {} KiB", OUTPUT_CAP / 1024)));
+        return Err(std::io::Error::other(format!("it printed more than {} KiB", cap / 1024)));
     }
     Ok(Some(Output { status, stdout, stderr }))
 }

@@ -66,6 +66,8 @@ impl Sandbox {
             .env("PATH", format!("{}:/usr/bin:/bin", self.root.join("bin").display()))
             .env("HOME", self.home())
             .env("GRUNTAS_NO_UPDATE_CHECK", "1")
+            // Never this machine's own Tailscale.
+            .env("GRUNTAS_TAILSCALE_SOCKET", self.root.join("no-tailscale.sock"))
             .env("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")
             .env("FAKE_CLAUDE_LOG", self.root.join("fake.log"))
             .env("FAKE_CODEX_LOG", self.root.join("fake.log"))
@@ -271,8 +273,13 @@ fn doctor_checks_everything_names_the_fix_and_exits_non_zero_exactly_when_a_chec
     let ours: Vec<String> = names(&d).into_iter().filter(|n| !n.starts_with("plugin_")).collect();
     // Whether heavy commands are memory-capped (FL15): a skip naming why
     // where they are not, never a failure.
-    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "memory_cap", "store", "pricing", "rollover", "sandbox", "agent_plugins"], "{d}");
+    assert_eq!(ours, ["account", "machine", "always_on", "providers", "trust", "recovery_kit", "plan", "memory_cap", "tailscale", "store", "pricing", "rollover", "sandbox", "agent_plugins"], "{d}");
     assert_ne!(check(&d, "memory_cap")["status"], "fail", "{d}");
+    // A Tailscale named and not answering (R-NET-1): worth knowing, with
+    // the reason, and nothing broken.
+    let tailscale = check(&d, "tailscale");
+    assert_eq!((tailscale["status"].as_str(), tailscale["fix"].as_str()), (Some("warn"), Some("gruntas help tailscale")), "{d}");
+    assert!(tailscale["message"].as_str().is_some_and(|m| m.contains("no-tailscale.sock") && !m.contains("isn't running")), "{d}");
     let plugins = check(&d, "agent_plugins");
     assert_eq!(plugins["status"], "fail", "{d}");
     let rows = plugins["rows"].as_array().unwrap();

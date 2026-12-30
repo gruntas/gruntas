@@ -39,7 +39,9 @@ pub struct Config {
     pub lan: bool,
     /// Where the LAN addresses to offer are read, at the start and every
     /// `LAN_CHECK` after; None for this machine's own: what tailscaled says
-    /// when it is up, else its interfaces' private IPv4 addresses.
+    /// when it is up, else its interfaces' private IPv4 addresses; those too
+    /// where asking Tailscale starts a process, too much for every
+    /// `LAN_CHECK`.
     pub lan_at: Option<LanAt>,
     /// Stops the listener when it turns true; without it the listener goes
     /// with the bridge.
@@ -98,10 +100,7 @@ impl Drop for Listening {
 /// node that answered as down, else what asking it gave, as said.
 pub fn running(socket: &tailscale::LocalApi) -> Result<tailscale::Status, String> {
     let status = tailscale::status(socket).map_err(|e| format!("Tailscale: {e}"))?;
-    if !status.running() {
-        return Err(if status.backend_state.is_empty() { "Tailscale isn't running".into() } else { format!("Tailscale isn't running: it is {}", status.backend_state) });
-    }
-    Ok(status)
+    status.down().map_or(Ok(status), Err)
 }
 
 /// The tailnet user the same-user check holds a connection's far end to:
@@ -179,11 +178,11 @@ pub fn listen(c: &Config, session: [u8; 16], host: gruntas_client::e2e::DeviceId
     }
     let read_lan: LanAt = match (&c.lan_at, &status) {
         (Some(at), _) => at.clone(),
-        (None, Some(_)) => {
+        (None, Some(_)) if !matches!(c.socket, tailscale::LocalApi::App { .. }) => {
             let socket = c.socket.clone();
             std::sync::Arc::new(move || tailscale::status(&socket).map(|s| s.lan()).unwrap_or_default())
         }
-        (None, None) => std::sync::Arc::new(super::mdns::lan_addresses),
+        (None, _) => std::sync::Arc::new(super::mdns::lan_addresses),
     };
     let mut bound = Vec::new();
     if lan {

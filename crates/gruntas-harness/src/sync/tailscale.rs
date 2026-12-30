@@ -1,7 +1,8 @@
 //! What the local `tailscaled` says of this machine and its tailnet, read
 //! through its LocalAPI (R-NET-1): a unix socket on Linux and for the
 //! open-source daemon on macOS, 127.0.0.1 behind a password for the macOS
-//! app. Two `GET`s and their JSON are all gruntas asks of it: `status`, for
+//! app, or that app's own program where macOS holds its files back from
+//! gruntas. Two `GET`s and their JSON are all gruntas asks of it: `status`, for
 //! this node's addresses, its MagicDNS name and its peers, and `whois`, for
 //! who is on the far end of a connection. The daemon answers HTTP/1.0 and
 //! closes, so a request is one write and one read to the end, with no client
@@ -15,7 +16,8 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Where `tailscaled` listens on Linux.
 pub const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
@@ -24,6 +26,24 @@ pub const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
 /// hand-installed daemons take either path, by version.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MACOS_SOCKETS: [&str; 2] = ["/var/run/tailscaled.socket", SOCKET];
+
+/// The macOS app's own program, which acts as tailscale's CLI under
+/// `TAILSCALE_BE_CLI`. Only this one is run, never a `tailscale` on PATH.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const APP_PROGRAM: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
+/// How long the app's program has to answer before it is stopped.
+const APP_WITHIN: Duration = Duration::from_secs(3);
+
+/// How long the app's program is believed: each answer is a process
+/// started, and one command, or a server's threads, ask several times over.
+const APP_KEPT: Duration = Duration::from_secs(10);
+
+/// The most read of an answer: a large tailnet's status is megabytes.
+const ANSWER_CAP: usize = 8 << 20;
+
+/// Between what went wrong and `OPTIONS`.
+const TO_FIX: &str = ". To fix it, ";
 
 /// The three ways to name a LocalAPI gruntas found none of, for every error
 /// that ends a search.
@@ -39,6 +59,9 @@ pub enum LocalApi {
     /// extension serves no socket outside its sandbox. The token goes as
     /// HTTP Basic auth with an empty user, as tailscale's own CLI sends it.
     Tcp { port: u16, token: String },
+    /// The macOS app's own program (`APP_PROGRAM`), entitled to the group
+    /// container macOS holds back from gruntas; and why the files were no use.
+    App { program: PathBuf, why: String },
     /// None was found, and why.
     NotFound(String),
 }
@@ -49,6 +72,7 @@ impl std::fmt::Debug for LocalApi {
         match self {
             LocalApi::Unix(p) => write!(f, "Unix({})", p.display()),
             LocalApi::Tcp { port, .. } => write!(f, "Tcp(127.0.0.1:{port})"),
+            LocalApi::App { program, why } => write!(f, "App({}: {why})", program.display()),
             LocalApi::NotFound(why) => write!(f, "NotFound({why})"),
         }
     }
@@ -76,10 +100,26 @@ pub fn socket(env: &dyn Fn(&str) -> String) -> LocalApi {
     {
         let home = env("HOME");
         let containers = (!home.is_empty()).then(|| Path::new(&home).join("Library/Group Containers"));
-        discover(&MACOS_SOCKETS.map(PathBuf::from), containers.as_deref(), Path::new("/Library/Tailscale"))
+        or_app(discover(&MACOS_SOCKETS.map(PathBuf::from), containers.as_deref(), Path::new("/Library/Tailscale")), Path::new(APP_PROGRAM))
     }
     #[cfg(not(target_os = "macos"))]
     LocalApi::Unix(PathBuf::from(SOCKET))
+}
+
+/// Whether this machine has a Tailscale, answering or not: one named in the
+/// environment, or a program or socket where an install puts it. Without
+/// any, that gruntas sees none is no fault to report.
+pub fn installed(env: &dyn Fn(&str) -> String) -> bool {
+    const DIRS: [&str; 6] = ["/usr/sbin", "/usr/bin", "/usr/local/sbin", "/usr/local/bin", "/opt/homebrew/bin", "/run/current-system/sw/bin"];
+    let mut at: Vec<PathBuf> = DIRS.iter().map(|d| Path::new(d).join("tailscaled")).collect();
+    at.extend(MACOS_SOCKETS.map(PathBuf::from));
+    #[cfg(target_os = "macos")]
+    at.push(APP_PROGRAM.into());
+    installed_at(env, &at)
+}
+
+fn installed_at(env: &dyn Fn(&str) -> String, at: &[PathBuf]) -> bool {
+    ["GRUNTAS_TAILSCALE_SOCKET", "GRUNTAS_TAILSCALE_LOCALAPI"].iter().any(|k| !env(k).is_empty()) || at.iter().any(|p| p.exists())
 }
 
 /// `GRUNTAS_TAILSCALE_LOCALAPI`: `http://127.0.0.1:<port>` with the token in
@@ -166,12 +206,9 @@ fn discover(sockets: &[PathBuf], containers: Option<&Path>, macsys: &Path) -> Lo
         return LocalApi::Unix(s.clone());
     }
     let containers_shown = containers.map(|c| c.display().to_string()).unwrap_or_else(|| "~/Library/Group Containers".into());
-    let mut found = Vec::new();
-    let mut notes = Vec::new();
-    match containers.map(app_store) {
-        Some(Ok(apis)) => found.extend(apis),
-        Some(Err(e)) => notes.push(e),
-        None => {}
+    let (mut found, mut notes) = (Vec::new(), Vec::new());
+    if let Some(c) = containers {
+        (found, notes) = app_store(c);
     }
     match std::fs::read_link(macsys.join("ipnport")) {
         Ok(port) => match proof_file(&macsys.join(format!("sameuserproof-{}", port.display()))) {
@@ -206,6 +243,17 @@ fn discover(sockets: &[PathBuf], containers: Option<&Path>, macsys: &Path) -> Lo
     LocalApi::NotFound(why)
 }
 
+/// What `discover` found; where that is nothing, the macOS app's own
+/// `program`, when it is there: macOS holds the app's group container back
+/// from other programs, and that one may read it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn or_app(found: LocalApi, program: &Path) -> LocalApi {
+    match found {
+        LocalApi::NotFound(why) if program.is_file() => LocalApi::App { program: program.into(), why },
+        found => found,
+    }
+}
+
 /// Whether anything listens on 127.0.0.1 at `port`: refused at once when
 /// nothing does.
 fn answers(port: u16) -> bool {
@@ -213,20 +261,28 @@ fn answers(port: u16) -> bool {
 }
 
 /// The App Store app's ports and tokens, from the sameuserproof files in
-/// its group container, newest first. A container gruntas may not read is an
-/// error, so the reason reaches the person rather than "none found".
-fn app_store(containers: &Path) -> Result<Vec<LocalApi>, String> {
+/// its group container, newest first; and why each container gruntas may not
+/// read could not be, so the reason reaches the person rather than "none
+/// found" and the ones that read are used all the same.
+fn app_store(containers: &Path) -> (Vec<LocalApi>, Vec<String>) {
     let mut found: Vec<(std::time::SystemTime, u16, String)> = Vec::new();
     let entries = match std::fs::read_dir(containers) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{} could not be read: {e}", containers.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), Vec::new()),
+        Err(e) => return (Vec::new(), vec![format!("{} could not be read: {e}", containers.display())]),
     };
+    let mut notes = Vec::new();
     for c in entries.flatten() {
         if !c.file_name().to_str().is_some_and(|n| n.ends_with("io.tailscale.ipn.macos")) {
             continue;
         }
-        let files = std::fs::read_dir(c.path()).map_err(|e| format!("the Tailscale app's group container in {} could not be read: {e}", containers.display()))?;
+        let files = match std::fs::read_dir(c.path()) {
+            Ok(files) => files,
+            Err(e) => {
+                notes.push(format!("the Tailscale app's group container in {} could not be read: {e}", containers.display()));
+                continue;
+            }
+        };
         for f in files.flatten() {
             let Some(name) = f.file_name().to_str().map(str::to_string) else { continue };
             if let Some((port, Some(token))) = parse_proof_name(&name) {
@@ -236,7 +292,9 @@ fn app_store(containers: &Path) -> Result<Vec<LocalApi>, String> {
         }
     }
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
-    Ok(found.into_iter().map(|(_, port, token)| LocalApi::Tcp { port, token }).collect())
+    // The app keeps two containers, held back alike: said once.
+    notes.dedup();
+    (found.into_iter().map(|(_, port, token)| LocalApi::Tcp { port, token }).collect(), notes)
 }
 
 /// An address tailscale hands a node — `100.64.0.0/10` or
@@ -291,6 +349,15 @@ pub struct Status {
 impl Status {
     pub fn running(&self) -> bool {
         self.backend_state == "Running"
+    }
+
+    /// What Tailscale said of itself, when that is not that it is up.
+    pub fn down(&self) -> Option<String> {
+        match self.backend_state.as_str() {
+            "Running" => None,
+            "" => Some("Tailscale did not say whether it is running".into()),
+            state => Some(format!("Tailscale isn't running: it is {state}")),
+        }
     }
 
     /// This node's MagicDNS name, without the root's dot.
@@ -361,13 +428,14 @@ pub struct WhoIs {
     pub user_profile: Profile,
 }
 
-fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
+/// The answer to `path`, or to `args` where the app's program is asked.
+fn get(api: &LocalApi, path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     let timeout = Some(Duration::from_secs(2));
     // The Host tailscaled's own CLI sends: the LocalAPI refuses others.
     let head = format!("GET {path} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n");
     match api {
         LocalApi::Unix(socket) => {
-            let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("tailscaled is not answering at {}: {e}. To fix it, {OPTIONS}", socket.display()))?;
+            let s = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("tailscaled is not answering at {}: {e}{TO_FIX}{OPTIONS}", socket.display()))?;
             s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
             s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
             exchange(s, path, &format!("{head}\r\n"))
@@ -376,15 +444,63 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
             use base64::Engine;
             // Loopback and nowhere else, whatever named the port.
             let at = SocketAddr::from(([127, 0, 0, 1], *port));
-            let s = std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| format!("the Tailscale app is not answering at {at}: {e}. To fix it, {OPTIONS}"))?;
+            let s = std::net::TcpStream::connect_timeout(&at, Duration::from_secs(2)).map_err(|e| format!("the Tailscale app is not answering at {at}: {e}{TO_FIX}{OPTIONS}"))?;
             s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
             s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
             // Padded, as Go's SetBasicAuth writes it and its BasicAuth reads.
             let auth = base64::engine::general_purpose::STANDARD.encode(format!(":{token}"));
             exchange(s, path, &format!("{head}Authorization: Basic {auth}\r\nSec-Tailscale: localapi\r\n\r\n"))
         }
-        LocalApi::NotFound(why) => Err(format!("{why}. To fix it, {OPTIONS}")),
+        LocalApi::App { program, .. } => app_says(program, args, APP_WITHIN),
+        LocalApi::NotFound(why) => Err(format!("{why}{TO_FIX}{OPTIONS}")),
     }
+}
+
+/// What the app's program prints for `args`, acting as tailscale's CLI:
+/// without `TAILSCALE_BE_CLI` it would open the app. It gets nothing else of
+/// gruntas's environment but whose it is, and a PATH of the system's own
+/// directories, since it looks for the app through `lsof`. An error is the
+/// program's own words, for `read` to scrub.
+fn app_says(program: &Path, args: &[&str], within: Duration) -> Result<Vec<u8>, String> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).env_clear().env("TAILSCALE_BE_CLI", "1").env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    for k in ["HOME", "USER"] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let probe = crate::readiness::Probe { dir: "/".into(), within };
+    match crate::readiness::output_upto(&mut cmd, &probe, ANSWER_CAP) {
+        Err(e) => Err(format!("it could not be asked: {e}")),
+        Ok(None) => Err(format!("it did not answer within {} s", within.as_secs())),
+        Ok(Some(out)) if out.status.success() => Ok(out.stdout),
+        Ok(Some(out)) => {
+            let said = String::from_utf8_lossy(&out.stderr);
+            Err(if said.trim().is_empty() { format!("it failed ({})", out.status) } else { format!("it failed ({}): {said}", out.status) })
+        }
+    }
+}
+
+/// What the app's program said, on one short line, without the app's
+/// password: the name of its sameuserproof file ends in it, and it is a long
+/// run of hex wherever else it stands.
+fn scrubbed(said: &str) -> String {
+    const PROOF: &str = "sameuserproof-";
+    let mut out = String::new();
+    let mut rest = said;
+    while let Some(at) = rest.find(PROOF) {
+        let (before, name) = rest.split_at(at + PROOF.len());
+        out.push_str(before);
+        out.push('…');
+        rest = name.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+    }
+    out.push_str(rest);
+    let hidden: String = out.split_inclusive(|c: char| !c.is_ascii_hexdigit()).map(|run| {
+        let hex = run.trim_end_matches(|c: char| !c.is_ascii_hexdigit());
+        if hex.len() < 16 { run.to_string() } else { format!("…{}", &run[hex.len()..]) }
+    }).collect();
+    let line = hidden.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 200 { line.chars().take(199).collect::<String>() + "…" } else { line }
 }
 
 /// One request written, the answer read to its end: tailscaled answers
@@ -392,7 +508,7 @@ fn get(api: &LocalApi, path: &str) -> Result<Vec<u8>, String> {
 fn exchange(mut s: impl Read + Write, path: &str, request: &str) -> Result<Vec<u8>, String> {
     s.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
-    s.take(8 << 20).read_to_end(&mut raw).map_err(|e| format!("tailscaled's answer could not be read: {e}"))?;
+    s.take(ANSWER_CAP as u64).read_to_end(&mut raw).map_err(|e| format!("tailscaled's answer could not be read: {e}"))?;
     let at = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("tailscaled answered with no HTTP header")?;
     let head = String::from_utf8_lossy(&raw[..at]);
     let code = head.split_whitespace().nth(1).unwrap_or("");
@@ -403,13 +519,43 @@ fn exchange(mut s: impl Read + Write, path: &str, request: &str) -> Result<Vec<u
 }
 
 /// This node, its addresses and its peers.
+/// The app's program is asked once in `APP_KEPT`, by one caller at a time.
 pub fn status(api: &LocalApi) -> Result<Status, String> {
-    serde_json::from_slice(&get(api, "/localapi/v0/status")?).map_err(|e| format!("tailscaled's status is not what gruntas reads: {e}"))
+    let ask = || read(api, "status", "/localapi/v0/status", &["status", "--json"]);
+    let LocalApi::App { program, .. } = api else { return ask() };
+    type Kept = (PathBuf, Instant, Result<Status, String>);
+    static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, said)) = kept.as_ref().filter(|(of, at, _)| of == program && at.elapsed() < APP_KEPT) {
+        return said.clone();
+    }
+    let said = ask();
+    *kept = Some((program.clone(), Instant::now(), said.clone()));
+    said
+}
+
+/// Asks, and reads the answer. What the app's program failed at is said
+/// after why it was asked at all.
+fn read<T: serde::de::DeserializeOwned>(api: &LocalApi, what: &str, path: &str, args: &[&str]) -> Result<T, String> {
+    let said = get(api, path, args).and_then(|raw| serde_json::from_slice(&raw).map_err(|e| format!("tailscaled's {what} is not what gruntas reads: {e}")));
+    said.map_err(|e| match api {
+        LocalApi::App { why, .. } => format!("{why}. The Tailscale app's own program was asked instead: {}{TO_FIX}{OPTIONS}", scrubbed(&e)),
+        _ => e,
+    })
+}
+
+/// Why no machine is reached over Tailscale from here, for a person to read:
+/// none when it is up. That it isn't running is Tailscale's own word.
+pub fn unseen(said: &Result<Status, String>) -> Option<String> {
+    match said {
+        Ok(s) => s.down(),
+        Err(e) => Some(format!("gruntas can't see Tailscale here: {}", e.split(TO_FIX).next().unwrap_or(e))),
+    }
 }
 
 /// Who holds the tailnet node at `peer`.
 pub fn whois(api: &LocalApi, peer: SocketAddr) -> Result<WhoIs, String> {
-    serde_json::from_slice(&get(api, &format!("/localapi/v0/whois?addr={peer}"))?).map_err(|e| format!("tailscaled's whois is not what gruntas reads: {e}"))
+    read(api, "whois", &format!("/localapi/v0/whois?addr={peer}"), &["whois", "--json", &peer.to_string()])
 }
 
 /// The optional hardening (R-NET-3): a direct connection is let in only
@@ -615,5 +761,157 @@ mod tests {
         let _l = std::os::unix::net::UnixListener::bind(&live).unwrap();
         assert_eq!(discover(&[stale, live.clone()], Some(&containers), &macsys), LocalApi::Unix(live));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stand-in for the app's own program: a script, in a directory of
+    /// its own, which goes with the test.
+    struct App(PathBuf);
+
+    impl App {
+        fn new(name: &str, script: &str) -> App {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("gruntas-ts-app-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join("Tailscale");
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            App(dir)
+        }
+
+        fn program(&self) -> PathBuf {
+            self.0.join("Tailscale")
+        }
+
+        fn api(&self) -> LocalApi {
+            LocalApi::App { program: self.program(), why: "the files were held back".into() }
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Group containers where the app's cannot be listed: a file in its
+    /// place, which no user, root included, can read as a directory.
+    fn held_back(dir: &Path) -> PathBuf {
+        let containers = dir.join("Group Containers");
+        std::fs::create_dir_all(&containers).unwrap();
+        for name in ["W5364U7YZB.io.tailscale.ipn.macos", "W5364U7YZB.group.io.tailscale.ipn.macos"] {
+            std::fs::write(containers.join(name), "").unwrap();
+        }
+        containers
+    }
+
+    /// R-NET-1: with the app's group container held back, its own program is
+    /// asked, as the CLI and with none of gruntas's environment, and its
+    /// answer is the LocalAPI's; asked again at once, it is not run again.
+    #[test]
+    fn r_net_1_a_held_back_container_falls_to_the_apps_own_program_asked_once() {
+        let app = App::new("held", &format!("[ \"$TAILSCALE_BE_CLI\" = 1 ] || exit 3\n[ -z \"$CARGO_MANIFEST_DIR\" ] || exit 4\n[ \"$*\" = 'status --json' ] || exit 5\necho run >> \"${{0%/*}}/runs\"\nprintf '%s' '{STATUS}'"));
+        let api = or_app(discover(&[app.0.join("none.sock")], Some(&held_back(&app.0)), &app.0.join("macsys")), &app.program());
+        let LocalApi::App { why, .. } = &api else { panic!("{api:?}") };
+        assert_eq!(why.matches("group container").count(), 1, "two containers held back alike are said once: {why}");
+        for _ in 0..3 {
+            assert_eq!(status(&api).unwrap().magic_dns().as_deref(), Some("a.tail1.ts.net"));
+        }
+        assert_eq!(std::fs::read_to_string(app.0.join("runs")).unwrap(), "run\n");
+    }
+
+    /// What answers is used before the app's program, and without that
+    /// program nothing changes.
+    #[test]
+    fn the_apps_program_is_asked_last_and_only_where_it_is() {
+        let app = App::new("last", "exit 1");
+        for found in [LocalApi::Unix("/s.sock".into()), LocalApi::Tcp { port: 5, token: "abc".into() }] {
+            assert_eq!(or_app(found.clone(), &app.program()), found);
+        }
+        let none = LocalApi::NotFound("nothing".into());
+        assert_eq!(or_app(none.clone(), &app.0.join("gone")), none);
+    }
+
+    /// A container that cannot be read does not hide one that can.
+    #[test]
+    fn one_unreadable_container_does_not_hide_a_readable_one() {
+        let app = App::new("containers", "exit 1");
+        let containers = held_back(&app.0);
+        let readable = containers.join("OTHERTEAM.io.tailscale.ipn.macos");
+        std::fs::create_dir_all(&readable).unwrap();
+        std::fs::write(readable.join("sameuserproof-41112-abc"), "").unwrap();
+        let (found, notes) = app_store(&containers);
+        assert_eq!(found, [LocalApi::Tcp { port: 41112, token: "abc".into() }]);
+        assert!(!notes.is_empty() && notes.iter().all(|n| n.contains("could not be read")), "{notes:?}");
+    }
+
+    /// A program that hangs, and what it started, is stopped at the deadline.
+    #[test]
+    fn an_app_program_that_hangs_is_stopped_in_time() {
+        let app = App::new("hangs", "sleep 30 &\nwait");
+        let began = Instant::now();
+        let e = app_says(&app.program(), &["status", "--json"], Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("did not answer"), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    }
+
+    /// The app's password is in its file's name: no error or debug output
+    /// has it, and the error says both why the files were no use and what
+    /// the program answered.
+    #[test]
+    fn a_failure_says_both_reasons_and_never_the_token() {
+        const TOKEN: &str = "2ae2ec9e0aa2005784f1";
+        let app = App::new("token", &format!("echo \"open /x/Group Containers/W.io.tailscale.ipn.macos/sameuserproof-61577-{TOKEN}: not permitted\" >&2\necho 'password {TOKEN}, retry' >&2\nexit 1"));
+        let said = status(&app.api());
+        let e = said.as_ref().unwrap_err();
+        assert!(e.contains("the files were held back") && e.contains("sameuserproof-…: not permitted password …, retry") && e.contains("GRUNTAS_TAILSCALE_SOCKET"), "{e}");
+        let shown = unseen(&said).unwrap();
+        assert!(shown.starts_with("gruntas can't see Tailscale here: the files were held back") && !shown.contains("To fix it"), "{shown}");
+        for out in [e, &shown, &format!("{:?}", app.api()), &whois(&app.api(), "100.64.0.2:5".parse().unwrap()).unwrap_err()] {
+            assert!(!out.contains(TOKEN), "{out}");
+        }
+        assert_eq!(scrubbed("sameuserproof-1-zz sameuserproof-2-yy"), "sameuserproof-… sameuserproof-…", "a token that is not hex too");
+    }
+
+    /// A large tailnet's status is far past what a vendor's check may print.
+    #[test]
+    fn a_large_tailnets_status_is_read_whole() {
+        let app = App::new("large", "printf '{\"BackendState\":\"Running\",\"Pad\":\"'\nhead -c 1000000 /dev/zero | tr '\\0' x\nprintf '\"}'");
+        assert!(status(&app.api()).unwrap().running());
+    }
+
+    /// R-NET-3: through the app's program too, the same-user check lets in
+    /// this user alone, and nobody when the program fails or names no one.
+    #[test]
+    fn r_net_3_the_same_user_check_fails_closed_through_the_apps_program() {
+        let admits = |name: &str, script: &str| {
+            let app = App::new(name, script);
+            SameUser { socket: app.api(), user: 7 }.admits("100.64.0.2:4100".parse().unwrap())
+        };
+        assert!(admits("same", "[ \"$*\" = 'whois --json 100.64.0.2:4100' ] && echo '{\"UserProfile\":{\"ID\":7}}'"));
+        assert!(!admits("another", "echo '{\"UserProfile\":{\"ID\":8}}'"));
+        assert!(!admits("nobody", "echo '{}'"));
+        assert!(!admits("failed", "echo '{\"UserProfile\":{\"ID\":7}}'\nexit 1"));
+        assert!(!SameUser { socket: LocalApi::App { program: "/nonexistent/Tailscale".into(), why: String::new() }, user: 7 }.admits("100.64.0.2:4100".parse().unwrap()));
+    }
+
+    /// That Tailscale isn't running is said only on its own word.
+    #[test]
+    fn not_running_is_said_only_when_tailscale_says_so() {
+        let state = |s: &str| unseen(&Ok(Status { backend_state: s.into(), ..Status::default() }));
+        assert_eq!(state("Running"), None);
+        assert_eq!(state("Stopped").as_deref(), Some("Tailscale isn't running: it is Stopped"));
+        for other in [state(""), unseen(&Err("no answer".into()))] {
+            assert!(!other.as_deref().unwrap().contains("isn't running"), "{other:?}");
+        }
+    }
+
+    /// Installed: named in the environment, or there on disk.
+    #[test]
+    fn a_tailscale_is_installed_when_named_or_on_disk() {
+        let app = App::new("installed", "exit 1");
+        assert!(!installed_at(&env(&[]), &[app.0.join("gone")]));
+        assert!(installed_at(&env(&[]), &[app.0.join("gone"), app.program()]));
+        assert!(installed_at(&env(&[("GRUNTAS_TAILSCALE_SOCKET", "/s.sock")]), &[]));
     }
 }
