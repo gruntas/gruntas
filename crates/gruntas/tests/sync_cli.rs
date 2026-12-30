@@ -3599,6 +3599,45 @@ fn fl25_gruntas_run_runs_a_command_on_the_machine_with_room_and_brings_back_its_
     assert_eq!((done["exit_code"].as_i64(), done["output"].as_str()), (Some(0), Some("late")), "{said}");
 }
 
+/// A command that outlasts its session's lease still answers, with its
+/// artifacts: the lease is renewed under it, and taken again when it lapsed
+/// meanwhile, as on a network that was gone, whether its renewal finds that
+/// or its end does. It is not told as lost.
+#[test]
+fn fl25_a_long_gruntas_run_answers_after_its_lease_was_renewed_and_after_it_lapsed() {
+    let w = World::new("fl25-long");
+    let (mut a, b, serve) = allocating(&w);
+    let mut mcp = Mcp::start(&b);
+    let begun = a.home.join("begun");
+    let command = format!("touch '{}'; sleep 6; mkdir -p out; echo report > out/r.txt; echo ran", begun.display());
+    let mut collected = |lapse: bool| {
+        let (said, err, started) = mcp.call("gruntas_run", serde_json::json!({"command": command, "artifacts": ["out/*.txt"], "host": "a", "wait_seconds": 0}));
+        assert!(!err, "{said}");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while std::fs::remove_file(&begun).is_err() {
+            assert!(Instant::now() < deadline, "it never ran");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if lapse {
+            // Past the two minutes a run's lease lasts, all at once.
+            w.shift.fetch_add(125_000, std::sync::atomic::Ordering::SeqCst);
+        }
+        let (said, err, done) = mcp.call("gruntas_collect", serde_json::json!({"task_id": started["task_id"]}));
+        assert!(!err, "lapsed {lapse}: {said}");
+        assert_eq!((done["exit_code"].as_i64(), done["output"].as_str()), (Some(0), Some("ran")), "lapsed {lapse}: {said}");
+        assert_eq!(done["artifacts"], serde_json::json!(["out/r.txt"]), "lapsed {lapse}: {said}");
+        std::fs::remove_dir_all(b.repo.join("out")).unwrap();
+    };
+    // It ends before its first renewal: storing its end finds the lapse.
+    collected(true);
+    drop(serve);
+    let _ = a.command(&["host", "stop", "--force"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    a.env.push(("GRUNTAS_TEST_RUN_RENEW_SECS".into(), "1".into()));
+    let _serve = Running::spawn(a.command(&["host", "serve"]));
+    collected(false);
+    collected(true);
+}
+
 /// Slice 10 (R-ALLOC-9): A stops announcing mid-task, its daemon gone; B's
 /// collect fails within OFFLINE_AFTER, the grace a lost machine has to come
 /// back (FL11) and a margin, naming A and where the work is. Pinned to A, it
