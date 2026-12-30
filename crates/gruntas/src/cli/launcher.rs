@@ -720,17 +720,26 @@ fn plugin_json(shipped: &str, gruntas: &std::path::Path) -> String {
 
 /// `--account auto` (R-RUN-2): `harness`'s accounts, the default one
 /// included, ranked as rollover ranks them, and the top one said, with why.
-/// Nothing is being left, so no login is ruled out; on a tie the default
-/// account goes first. A signed-out account is passed over, as rollover
+/// Nothing is being left, so no login is ruled out. Where the ranking has no
+/// order of its own the default account goes first, and one billed by an API
+/// key last. An account gruntas ran no turn on has no login recorded: its
+/// usage is read under its home, where the plugin reports it. A signed-out account is passed over, as rollover
 /// passes it over. None ranks (each limited, low on room or signed out) →
 /// the default account, saying so.
 fn pick_auto(ctx: &mut Ctx, registry: &Registry, harness: Harness) -> Result<String, Error> {
-    use gruntas_harness::{host::clock, protocol::ModelRef, readiness, usage::Usage};
+    use gruntas_harness::{host::clock, protocol::ModelRef, readiness, usage::{home_key, InstanceRecord, Usage}};
     let mut data = Usage::in_home(&gruntas_api::home::dir(ctx.io.env)?).read();
     data.link_homes(registry);
     let own = harness.name();
     let mut candidates: Vec<ModelRef> = registry.instances.keys().filter(|n| launch::account(registry, harness, n).is_ok()).map(|n| ModelRef { instance: n.clone(), model: String::new() }).collect();
-    candidates.sort_by_key(|m| m.instance != own);
+    let keyed = |name: &str| registry.instances.get(name).is_some_and(|i| !i.api_key_env.is_empty());
+    candidates.sort_by_key(|m| (keyed(&m.instance), m.instance != own));
+    for name in candidates.iter().map(|m| &m.instance).filter(|n| !keyed(n)) {
+        let home = registry.instances.get(name).and_then(|i| i.backend.as_ref()).and_then(|b| b.home.as_ref());
+        if let (None, Some(home)) = (data.instance(name), home) {
+            data.instances.insert(name.clone(), InstanceRecord { login: home_key(&home.display().to_string()), models: Vec::new(), seen_at_ms: 0, config_home: None });
+        }
+    }
     let (credentials, probe) = (super::providers::credentials_path()?, super::status::neutral_probe(ctx)?);
     let signed_in = |name: &str| launch::account(registry, harness, name).is_ok_and(|i| readiness::check(i, &credentials, &probe).refusal(i).is_none());
     let Some(top) = data.rank("", &candidates, gruntas_store::now_ms()).into_iter().find(|r| signed_in(&r.model.instance)) else {

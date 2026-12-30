@@ -563,6 +563,19 @@ fn account_auto_picks_the_account_with_the_most_headroom() {
     assert!(err.contains("--account auto: claude:apart, first by rollover's ranking"), "{err}");
     assert!(b.started("pi").1.contains(&"GRUNTAS_PI_ACCOUNT=claude:apart".to_string()));
 
+    // No turn of gruntas's own ran on the default account, so no login is
+    // recorded for it: its usage is under its home, as the plugin reports.
+    let reported = |me: f64| {
+        let home = b.root.join("home/.claude").display().to_string();
+        let usage = serde_json::json!({ "instances": { "claude:apart": login("apart"), "claude:spare": login("spare"), "claude:work": login("apart") }, "logins": { home: window(me), "apart": window(92.0), "spare": window(95.0) } });
+        std::fs::write(b.home().join("usage.json"), usage.to_string()).unwrap();
+        String::from_utf8_lossy(&b.gruntas(&["run", "claude", "--account", "auto"]).stderr).into_owned()
+    };
+    let err = reported(20.0);
+    assert!(err.contains("--account auto: claude, first by rollover's ranking: 80% left"), "{err}");
+    let err = reported(95.0);
+    assert!(err.contains("--account auto: claude, your own account. No signed-in claude account is known to have room"), "{err}");
+
     // None with room, or known to: the default account, saying so.
     let usage = serde_json::json!({ "instances": { "claude": login("me"), "claude:apart": login("apart"), "claude:spare": login("spare"), "claude:work": login("me") }, "logins": { "apart": window(92.0), "spare": window(95.0) } });
     std::fs::write(b.home().join("usage.json"), usage.to_string()).unwrap();
