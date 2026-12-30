@@ -52,6 +52,17 @@ const MAX_WALKED: usize = 200_000;
 /// How long the run's session's lease lasts, and how often it is renewed.
 const LEASE: u64 = 120;
 const RENEW_EVERY: Duration = Duration::from_secs(40);
+/// How long a result that could not be stored is tried again: past a lease
+/// this machine holds and lost the token of, which lapses in `LEASE`.
+const STORE_FOR: Duration = Duration::from_secs(5 * 60);
+
+/// `RENEW_EVERY`, unless a debug build's test set
+/// `GRUNTAS_TEST_RUN_RENEW_SECS`: it shortens it, never lengthens it, and a
+/// release build reads nothing.
+fn renew_every() -> Duration {
+    let set = std::env::var("GRUNTAS_TEST_RUN_RENEW_SECS").ok().and_then(|s| s.parse::<u64>().ok()).filter(|s| cfg!(debug_assertions) && *s > 0);
+    set.map_or(RENEW_EVERY, |s| Duration::from_secs(s).min(RENEW_EVERY))
+}
 
 /// A command run: its answer, and what the result line says.
 #[derive(Debug, Clone, PartialEq)]
@@ -396,15 +407,61 @@ pub fn local(cwd: &Path, command: &str, globs: &[String], worktrees: &Path, buil
 /// in (see the module's docs): registered by this machine, its lease held,
 /// and renewed, until it is dropped.
 pub struct Log {
-    api: std::sync::Arc<gruntas_api::Client>,
     pub id: String,
-    token: std::sync::Arc<std::sync::Mutex<String>>,
+    lease: std::sync::Arc<Lease>,
     writer: super::store::Writer,
     /// The session's log on this machine, when it has one.
     local: Option<crate::log::SessionLog>,
     /// The last event logged, which the next names as its parent.
     last: Option<String>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The lease a run's session is written under.
+struct Lease {
+    api: std::sync::Arc<gruntas_api::Client>,
+    session: String,
+    device: String,
+    env: &'static str,
+    /// Its token and its fence. Held through a renewal, so nothing writes
+    /// with a token being replaced, and none follows the release.
+    held: std::sync::Mutex<(String, u64)>,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl Lease {
+    /// Kept for `LEASE` more, or taken again when it lapsed meanwhile: the
+    /// network was gone, or the machine slept. Nothing once given back.
+    fn renew(&self) -> Result<(), gruntas_api::Error> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        let l = match self.api.renew_lease(&self.session, &self.device, &held.0, LEASE, self.env) {
+            Err(e) if e.code() == "lease_stale" => self.api.acquire_lease(&self.session, &self.device, LEASE, self.env)?,
+            other => other?,
+        };
+        // A renewal names no token: its holder has it.
+        if !l.token.is_empty() {
+            held.0 = l.token;
+        }
+        held.1 = l.fence;
+        Ok(())
+    }
+
+    fn now(&self) -> (String, u64) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A sealed bundle stored under the session.
+    fn put_transport(&self, sealed: &[u8]) -> Result<gruntas_api::sync::Transport, gruntas_api::Error> {
+        match self.api.put_transport(&self.session, sealed, &self.now().0) {
+            Err(e) if e.code() == "lease_stale" => {
+                self.renew()?;
+                self.api.put_transport(&self.session, sealed, &self.now().0)
+            }
+            other => other,
+        }
+    }
 }
 
 impl Log {
@@ -417,7 +474,7 @@ impl Log {
         let me = a.device.to_string();
         let lease = a.api.acquire_lease(&made.id, &me, LEASE, relay).map_err(|e| format!("{}: {}", e.code(), e.fix()))?;
         let writer = super::store::Writer::take_up(a.api.clone(), made.keys, &made.id, made.wrapped, made.index, lease.fence)?;
-        let mut log = Log::held(a, made.id, lease.token, writer, None);
+        let mut log = Log::held(a, made.id, lease, writer, None);
         log.push(LogBody::SessionStarted { cwd: cwd.display().to_string(), gruntas_version: env!("CARGO_PKG_VERSION").into(), protocol_version: crate::protocol::PROTOCOL_VERSION, parent_session_id: None, agent: None, attendance: Some(crate::protocol::Attendance::Unattended), started_by_session_id: None, fenced: false });
         log.flush()?;
         Ok(log)
@@ -435,42 +492,41 @@ impl Log {
         let writer = super::store::Writer::take_up(a.api.clone(), keys, id, s.wrapped_key, index, lease.fence)?;
         let (local, events) = crate::log::SessionLog::open(sessions, id).map_err(|e| e.message().to_string())?;
         let stored = writer.stored_ids();
-        let mut log = Log::held(a, id.to_string(), lease.token, writer, Some(local));
+        let mut log = Log::held(a, id.to_string(), lease, writer, Some(local));
         for e in events.iter().filter(|e| !stored.contains(&e.id)) {
             log.writer.push(serde_json::to_value(e).map_err(|e| e.to_string())?);
         }
         Ok(log)
     }
 
-    /// The session `id`, whose lease `token` is held, and renewed, until
-    /// this is dropped.
-    fn held(a: &super::announce::Announcer, id: String, token: String, writer: super::store::Writer, local: Option<crate::log::SessionLog>) -> Log {
+    /// The session `id`, whose lease `got` is held, and renewed, until this
+    /// is dropped.
+    fn held(a: &super::announce::Announcer, id: String, got: gruntas_api::sync::Lease, writer: super::store::Writer, local: Option<crate::log::SessionLog>) -> Log {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
-        let relay = gruntas_api::relay_env(&a.api.base_url, &env);
-        let me = a.device.to_string();
-        let token = std::sync::Arc::new(std::sync::Mutex::new(token));
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lease = std::sync::Arc::new(Lease {
+            api: a.api.clone(),
+            session: id.clone(),
+            device: a.device.to_string(),
+            env: gruntas_api::relay_env(&a.api.base_url, &env),
+            held: std::sync::Mutex::new((got.token, got.fence)),
+            stop: std::sync::atomic::AtomicBool::new(false),
+        });
         // Renewed while the command runs, which may be hours.
-        let (api, session, t, s) = (a.api.clone(), id.clone(), token.clone(), stop.clone());
+        let l = lease.clone();
         let _ = std::thread::Builder::new().name("gruntas-run-lease".into()).spawn(move || {
-            let mut since = Instant::now();
-            while !s.load(std::sync::atomic::Ordering::SeqCst) {
+            let (every, mut since) = (renew_every(), Instant::now());
+            while !l.stop.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(250));
-                if since.elapsed() < RENEW_EVERY {
+                if since.elapsed() < every {
                     continue;
                 }
                 since = Instant::now();
-                let held = t.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Ok(l) = api.renew_lease(&session, &me, &held, LEASE, relay) {
-                    *t.lock().unwrap_or_else(|e| e.into_inner()) = l.token;
+                if let Err(e) = l.renew() {
+                    eprintln!("gruntas: a command's session could not be kept ({}); trying again", e.code());
                 }
             }
         });
-        Log { api: a.api.clone(), id, token, writer, local, last: None, stop }
-    }
-
-    fn token(&self) -> String {
-        self.token.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        Log { id, lease, writer, local, last: None }
     }
 
     fn push(&mut self, body: LogBody) {
@@ -490,7 +546,8 @@ impl Log {
     }
 
     fn flush(&mut self) -> Result<(), String> {
-        let token = self.token();
+        let (token, fence) = self.lease.now();
+        self.writer.refence(fence)?;
         self.writer.flush(&token)
     }
 
@@ -505,7 +562,7 @@ impl Log {
             Ok(files) => {
                 let key: [u8; 32] = gruntas_client::e2e::random();
                 let sealed = gruntas_client::e2e::seal_transport(&key, &crate::daemon::ws::uuid(&self.id), &bundle(&self.id, files).encode());
-                match self.api.put_transport(&self.id, &sealed, &self.token()) {
+                match self.lease.put_transport(&sealed) {
                     Ok(t) => Some((t.slug, handoff::key_hex(&key))),
                     Err(e) => {
                         summary.push_str(&format!("\n\nIts artifacts did not come back: they could not be stored ({}): {}", e.code(), e.fix()));
@@ -533,7 +590,7 @@ impl Log {
             }
             let key: [u8; 32] = gruntas_client::e2e::random();
             let sealed = gruntas_client::e2e::seal_transport(&key, &crate::daemon::ws::uuid(&self.id), &b.encode());
-            let t = self.api.put_transport(&self.id, &sealed, &self.token()).map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
+            let t = self.lease.put_transport(&sealed).map_err(|e| format!("the result could not be stored ({}): {}", e.code(), e.fix()))?;
             Ok(Some((t.slug, handoff::key_hex(&key))))
         };
         let (transport, key) = stored()?.unzip();
@@ -550,13 +607,13 @@ impl Log {
         self.push(LogBody::TurnCompleted { turn_id: turn_id.clone(), status: TurnStatus::Completed, usage, duration_ms: took.as_millis() as u64, reported_cost_usd: None, reported_tokens: None, error: None, peak_memory_bytes: peak });
         self.push(result(turn_id));
         // Tried again for a while: the answer is what the run was for.
-        let mut tries = 0;
+        let since = Instant::now();
         loop {
             match self.flush() {
                 Ok(()) => return Ok(()),
-                Err(_) if tries < 10 => {
-                    tries += 1;
+                Err(_) if since.elapsed() < STORE_FOR => {
                     std::thread::sleep(Duration::from_secs(3));
+                    let _ = self.lease.renew();
                 }
                 Err(e) => return Err(e),
             }
@@ -566,8 +623,8 @@ impl Log {
 
 impl Drop for Log {
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.api.release_lease(&self.id, &self.token());
+        self.lease.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.lease.api.release_lease(&self.id, &self.lease.now().0);
     }
 }
 
