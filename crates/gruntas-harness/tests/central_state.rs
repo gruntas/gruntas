@@ -1544,6 +1544,29 @@ mod cs06 {
         assert_eq!(p.status(&sent.answer).line(), "Accepted by laptop");
     }
 
+    /// D8, D19: whether the holder's machine is online is its head's word,
+    /// not the session's: with the session ended and the machine up, the
+    /// answer waits for it rather than being said to wait for one offline.
+    #[test]
+    fn cs06_a_machine_whose_holder_session_ended_is_still_online() {
+        use gruntas_client::store::session::{seal_session, SessionRecord};
+        let p = person();
+        let laptop = p.shared(&p.laptop);
+        p.head(&p.desk, &p.shared(&p.desk), &[], now());
+        p.head(&p.laptop, &laptop, &[HOLDER], now());
+        let mut task = super::cs03::task(HOLDER, gruntas_client::status::TaskState::Completed);
+        task.metadata.gruntas.health = Some(gruntas_client::status::Field::harness(gruntas_client::status::Health::NotServing));
+        let (keys, signing) = (UserKeys::new(p.user.clone(), []).unwrap(), p.laptop.signing());
+        let writer = Writer { device: p.laptop.device.id(), signing: &signing, keys: &keys, current_generation: p.chain.generation() };
+        let record = SessionRecord { device: p.laptop.device.id().to_string(), published_at: now().to_string(), task };
+        let (id, sealed) = seal_session(&record, 1, None, laptop.ids(), &writer).unwrap();
+        p.laptop.client(&p.url).put_state_record(&Put { id: &id.to_string(), kind: WireKind::Session, version: 1, replaces: 0, hint: Hint::None, sealed: &sealed.bytes }).unwrap();
+        let sent = p.agent(AGENT, &[], a()).unwrap();
+        assert_eq!(p.status(&sent.answer).line(), "Queued for laptop");
+        p.head(&p.laptop, &laptop, &[HOLDER], now() - jiff::SignedDuration::from_hours(1));
+        assert_eq!(p.status(&sent.answer).line(), "Queued for laptop (offline: applied when it is back)");
+    }
+
     /// D12, D16: a session ended on the desk a moment ago is still named by
     /// the desk's own head: the desk judges answers to its list all the
     /// same. Once another machine's fresh head names it, it does not.
