@@ -718,21 +718,23 @@ fn plugin_json(shipped: &str, gruntas: &std::path::Path) -> String {
     serde_json::to_string_pretty(&json).map_or_else(|_| shipped.into(), |s| s + "\n")
 }
 
-/// `--account auto` (R-RUN-2): `harness`'s accounts ranked as rollover
-/// ranks them, measured from the default account's login, and the top one
-/// said, with why. A signed-out account is passed over, as rollover passes
-/// it over. None ranks (each limited, low on room, signed out, or on the
-/// default's own login) → the default account, saying so.
+/// `--account auto` (R-RUN-2): `harness`'s accounts, the default one
+/// included, ranked as rollover ranks them, and the top one said, with why.
+/// Nothing is being left, so no login is ruled out; on a tie the default
+/// account goes first. A signed-out account is passed over, as rollover
+/// passes it over. None ranks (each limited, low on room or signed out) →
+/// the default account, saying so.
 fn pick_auto(ctx: &mut Ctx, registry: &Registry, harness: Harness) -> Result<String, Error> {
     use gruntas_harness::{host::clock, protocol::ModelRef, readiness, usage::Usage};
     let mut data = Usage::in_home(&gruntas_api::home::dir(ctx.io.env)?).read();
     data.link_homes(registry);
     let own = harness.name();
-    let candidates: Vec<ModelRef> = registry.instances.keys().filter(|n| launch::account(registry, harness, n).is_ok()).map(|n| ModelRef { instance: n.clone(), model: String::new() }).collect();
+    let mut candidates: Vec<ModelRef> = registry.instances.keys().filter(|n| launch::account(registry, harness, n).is_ok()).map(|n| ModelRef { instance: n.clone(), model: String::new() }).collect();
+    candidates.sort_by_key(|m| m.instance != own);
     let (credentials, probe) = (super::providers::credentials_path()?, super::status::neutral_probe(ctx)?);
     let signed_in = |name: &str| launch::account(registry, harness, name).is_ok_and(|i| readiness::check(i, &credentials, &probe).refusal(i).is_none());
-    let Some(top) = data.rank(data.login_of(own), &candidates, gruntas_store::now_ms()).into_iter().find(|r| signed_in(&r.model.instance)) else {
-        let _ = writeln!(ctx.io.stderr, "--account auto: {own}, your own account. No other signed-in {own} account has room to spare");
+    let Some(top) = data.rank("", &candidates, gruntas_store::now_ms()).into_iter().find(|r| signed_in(&r.model.instance)) else {
+        let _ = writeln!(ctx.io.stderr, "--account auto: {own}, your own account. No signed-in {own} account is known to have room to spare");
         return Ok(own.into());
     };
     let why = match top.standing {
@@ -740,7 +742,7 @@ fn pick_auto(ctx: &mut Ctx, registry: &Registry, harness: Harness) -> Result<Str
             let reset = s.reset_ms.map(|r| format!(", next reset {}", clock(r))).unwrap_or_default();
             format!("first by rollover's ranking: {}% left as of {}{reset}", s.headroom.round(), clock(s.seen_at_ms))
         }
-        None => format!("its usage is not known yet, and no {own} account whose usage is known has room to spare"),
+        None => format!("{}its usage is not known yet, and no {own} account whose usage is known has room to spare", if top.model.instance == own { "your own account: " } else { "" }),
     };
     let _ = writeln!(ctx.io.stderr, "--account auto: {}, {why}", top.model.instance);
     Ok(top.model.instance)
