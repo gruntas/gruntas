@@ -39,6 +39,11 @@ const APP_WITHIN: Duration = Duration::from_secs(3);
 /// started, and one command, or a server's threads, ask several times over.
 const APP_KEPT: Duration = Duration::from_secs(10);
 
+/// How long the app's group containers have to be read: macOS may hold the
+/// read until the person answers its prompt, which a locked screen never
+/// shows, and the thread that announces this machine waits for it.
+const FILES_WITHIN: Duration = Duration::from_secs(2);
+
 /// The most read of an answer: a large tailnet's status is megabytes.
 const ANSWER_CAP: usize = 8 << 20;
 
@@ -208,7 +213,7 @@ fn discover(sockets: &[PathBuf], containers: Option<&Path>, macsys: &Path) -> Lo
     let containers_shown = containers.map(|c| c.display().to_string()).unwrap_or_else(|| "~/Library/Group Containers".into());
     let (mut found, mut notes) = (Vec::new(), Vec::new());
     if let Some(c) = containers {
-        (found, notes) = app_store(c);
+        (found, notes) = in_time(c, FILES_WITHIN, app_store);
     }
     match std::fs::read_link(macsys.join("ipnport")) {
         Ok(port) => match proof_file(&macsys.join(format!("sameuserproof-{}", port.display()))) {
@@ -260,11 +265,56 @@ fn answers(port: u16) -> bool {
     std::net::TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_ok()
 }
 
+/// What `app_store` finds, and its notes.
+type Found = (Vec<LocalApi>, Vec<String>);
+
+/// `read` of `containers`, given `within` to return. One that takes longer
+/// keeps its thread, and until it returns nothing waits for it or reads
+/// there again.
+fn in_time(containers: &Path, within: Duration, read: impl FnOnce(&Path) -> Found + Send + 'static) -> Found {
+    use std::sync::mpsc::{channel, RecvTimeoutError, TryRecvError};
+    static HELD: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
+    let held = || HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let note = |why: &str| (Vec::new(), vec![format!("the Tailscale app's group container in {} {why}", containers.display())]);
+    let waiting = "does not answer: if macOS asks whether gruntas may access data from other apps, answer it on this machine's screen";
+    if held().contains(containers) {
+        return note(waiting);
+    }
+    let (tx, rx) = channel();
+    let at = containers.to_path_buf();
+    let started = std::thread::Builder::new().name("gruntas-tailscale".into()).spawn(move || {
+        let found = read(&at);
+        // Under the lock the one waiting marks it under, so it is either
+        // answered in time or unmarked here, never neither.
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        held.remove(&at);
+        let _ = tx.send(found);
+    });
+    if let Err(e) = started {
+        return note(&format!("could not be read: {e}"));
+    }
+    match rx.recv_timeout(within) {
+        Ok(found) => found,
+        Err(RecvTimeoutError::Disconnected) => note("could not be read"),
+        Err(RecvTimeoutError::Timeout) => {
+            let mut held = held();
+            match rx.try_recv() {
+                Ok(found) => found,
+                Err(TryRecvError::Disconnected) => note("could not be read"),
+                Err(TryRecvError::Empty) => {
+                    held.insert(containers.into());
+                    note(waiting)
+                }
+            }
+        }
+    }
+}
+
 /// The App Store app's ports and tokens, from the sameuserproof files in
 /// its group container, newest first; and why each container gruntas may not
 /// read could not be, so the reason reaches the person rather than "none
 /// found" and the ones that read are used all the same.
-fn app_store(containers: &Path) -> (Vec<LocalApi>, Vec<String>) {
+fn app_store(containers: &Path) -> Found {
     let mut found: Vec<(std::time::SystemTime, u16, String)> = Vec::new();
     let entries = match std::fs::read_dir(containers) {
         Ok(e) => e,
@@ -518,8 +568,7 @@ fn exchange(mut s: impl Read + Write, path: &str, request: &str) -> Result<Vec<u
     Ok(raw[at + 4..].to_vec())
 }
 
-/// This node, its addresses and its peers.
-/// The app's program is asked once in `APP_KEPT`, by one caller at a time.
+/// This node, its addresses and its peers. The app's program is asked once in `APP_KEPT`, by one caller at a time.
 pub fn status(api: &LocalApi) -> Result<Status, String> {
     let ask = || read(api, "status", "/localapi/v0/status", &["status", "--json"]);
     let LocalApi::App { program, .. } = api else { return ask() };
@@ -843,6 +892,31 @@ mod tests {
         let (found, notes) = app_store(&containers);
         assert_eq!(found, [LocalApi::Tcp { port: 41112, token: "abc".into() }]);
         assert!(!notes.is_empty() && notes.iter().all(|n| n.contains("could not be read")), "{notes:?}");
+    }
+
+    /// A container whose read macOS holds (a prompt nobody answers) is given
+    /// up on in time, not read or waited for again meanwhile, and read again
+    /// once that read returned.
+    #[test]
+    fn a_container_that_does_not_answer_is_passed_over_until_it_does() {
+        let at = std::env::temp_dir().join(format!("gruntas-ts-held-{}", std::process::id()));
+        let (answer, prompt) = std::sync::mpsc::channel::<()>();
+        let here = || (vec![LocalApi::Tcp { port: 5, token: "abc".into() }], Vec::new());
+        let began = Instant::now();
+        let (found, notes) = in_time(&at, Duration::from_millis(100), move |_| {
+            let _ = prompt.recv();
+            here()
+        });
+        assert!(found.is_empty() && notes[0].contains("does not answer"), "{notes:?}");
+        let (found, _) = in_time(&at, Duration::from_secs(60), |_| panic!("read again while it is held"));
+        assert!(found.is_empty() && began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+
+        drop(answer);
+        let until = Instant::now() + Duration::from_secs(10);
+        while in_time(&at, Duration::from_secs(5), move |_| here()) != here() {
+            assert!(Instant::now() < until, "it never came back");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A program that hangs, and what it started, is stopped at the deadline.
