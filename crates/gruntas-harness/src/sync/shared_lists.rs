@@ -309,15 +309,16 @@ impl Shared {
     }
 
     /// The device hosting `session` as the heads say (D8): the one whose
-    /// newest head names it, and whether that head is fresh `now`; none
-    /// when no head names it.
+    /// newest head names it, and whether that head is fresh `now`: whether
+    /// the machine is there, ended though the session may be; none when no
+    /// head names it.
     pub fn host_of(&self, session: &str, now: jiff::Timestamp) -> Result<Option<(DeviceId, bool)>, String> {
         if let Some(s) = &self.scope {
             return s.personal.host_of(session, now);
         }
         let mut m = self.catch_up()?;
         let want = self.ids.session(session).to_string();
-        let (live, _, _) = self.live(&mut m, now);
+        let fresh = self.live(&mut m, now).3;
         let heads: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::Head).map(|(id, _)| id.clone()).collect();
         let mut best: Option<(jiff::Timestamp, DeviceId)> = None;
         for id in heads {
@@ -330,7 +331,7 @@ impl Shared {
                 best = Some((at, opened.signer));
             }
         }
-        Ok(best.map(|(_, d)| (d, live.contains(&want))))
+        Ok(best.map(|(_, d)| (d, fresh.contains(&d))))
     }
 
     /// Whose each of `lists` is to tell the person about (`Standing`), given
@@ -561,10 +562,11 @@ impl Shared {
     /// for the first time is not taken as new when its writer says it is
     /// old.
     /// The session record ids fresh heads name, those another device's
-    /// head names, and whether any head opened.
-    fn live(&self, m: &mut Mirror, now: jiff::Timestamp) -> (HashSet<String>, HashSet<String>, bool) {
+    /// head names, whether any head opened, and the devices whose head is
+    /// fresh.
+    fn live(&self, m: &mut Mirror, now: jiff::Timestamp) -> (HashSet<String>, HashSet<String>, bool, Vec<DeviceId>) {
         let heads: Vec<String> = m.live.iter().filter(|(_, e)| e.kind == wire::Kind::Head).map(|(id, _)| id.clone()).collect();
-        let (mut out, mut elsewhere, mut any) = (HashSet::new(), HashSet::new(), false);
+        let (mut out, mut elsewhere, mut any, mut fresh) = (HashSet::new(), HashSet::new(), false, Vec::new());
         // What each machine's heartbeat says of its head; none when they
         // can't be read, and a head is then fresh as it was just written.
         let beats = self.k.api.list_presences().map(|p| super::status_store::beats(&p, &self.k.keys, &self.k.chain)).unwrap_or_default();
@@ -583,6 +585,7 @@ impl Shared {
             let lapse = LAPSE.as_secs() as i64;
             let vouched = beats.get(&opened.signer.to_string().to_ascii_lowercase()).is_some_and(|b| super::status_store::vouches(b, opened.version, now));
             if vouched || (within(received.min(updated), lapse) && within(published, lapse + store::fold::CLOCK_SKEW_SECONDS)) {
+                fresh.push(opened.signer);
                 let named = h.records.into_iter().filter(|r| r.kind == Kind::Session).map(|r| r.id);
                 if opened.signer == self.k.device {
                     out.extend(named);
@@ -597,7 +600,7 @@ impl Shared {
         // ended session's too: one whose record says it ended is not live.
         out.retain(|id| !self.ended(m, id));
         elsewhere.retain(|id| out.contains(id));
-        (out, elsewhere, any)
+        (out, elsewhere, any, fresh)
     }
 
     /// `live` of the person's own store, read up to the feed's end: a
@@ -607,7 +610,8 @@ impl Shared {
             return s.personal.live_now(now);
         }
         let mut m = self.catch_up()?;
-        Ok(self.live(&mut m, now))
+        let (live, elsewhere, any, _) = self.live(&mut m, now);
+        Ok((live, elsewhere, any))
     }
 
     /// Whether the session record `id` opens and says its session ended.
