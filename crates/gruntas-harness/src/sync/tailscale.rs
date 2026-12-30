@@ -269,8 +269,8 @@ fn answers(port: u16) -> bool {
 type Found = (Vec<LocalApi>, Vec<String>);
 
 /// `read` of `containers`, given `within` to return. One that takes longer
-/// keeps its thread, and until it returns nothing waits for it or reads
-/// there again.
+/// keeps its thread, and until it returns a later call neither waits for it
+/// nor reads there again.
 fn in_time(containers: &Path, within: Duration, read: impl FnOnce(&Path) -> Found + Send + 'static) -> Found {
     use std::sync::mpsc::{channel, RecvTimeoutError, TryRecvError};
     static HELD: Mutex<std::collections::BTreeSet<PathBuf>> = Mutex::new(std::collections::BTreeSet::new());
