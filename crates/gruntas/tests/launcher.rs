@@ -9,6 +9,9 @@
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+#[path = "common/signed.rs"]
+mod signed;
+
 struct Sandbox {
     root: PathBuf,
 }
@@ -621,6 +624,7 @@ fn harness_script(b: &Sandbox, name: &str, body: &str) {
     let interpreter = b.root.join("harness");
     std::fs::copy(bash, &interpreter).unwrap();
     std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o755)).unwrap();
+    signed::sign(&interpreter);
     let path = b.root.join("bin").join(name);
     std::fs::write(&path, format!("#!{}\n{body}", interpreter.display())).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

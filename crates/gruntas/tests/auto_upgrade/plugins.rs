@@ -205,7 +205,12 @@ fn r_aup_16_setup_and_upgrade_switch_each_harness_to_the_local_source_once() {
     // Newer binaries put in place by hand (the installer run again): setup
     // puts their release's bundles in place and updates each harness's copy.
     m.publish("2099.1.3");
-    std::fs::write(m.bin.join("gruntas"), fixture::stamped("2099.1.3")).unwrap();
+    // A file of its own, as the installer renames one in: macOS kills a
+    // program written over in place.
+    let exe = m.bin.join("gruntas");
+    std::fs::remove_file(&exe).unwrap();
+    std::fs::write(&exe, fixture::stamped("2099.1.3")).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     m.drop_logs();
     let said = m.setup(&[]);
     assert_eq!(said.matches("plugin updated to this release").count(), 3, "{said}");
