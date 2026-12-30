@@ -323,15 +323,19 @@ any other failure then warns without stopping the agent.";
 pub const TAILSCALE_ABOUT: &str = "\
 Read from the registry's synced sessions with this machine's sync keys:
 hosting when it holds one now; reachable directly when this machine's
-Tailscale finds it online. No tag and no admin console step: a host names
-its tailnet node, sealed, in each session it hosts.
+Tailscale finds it online. No tag and no admin console step: a machine names
+its tailnet node, sealed, as its server announces it to your other machines,
+and in each session it hosts.
 
 Tailscale is read from tailscaled's LocalAPI, which the direct path asks
 too. On Linux that is /var/run/tailscale/tailscaled.sock. On macOS gruntas tries
 the open-source tailscaled's socket (/var/run/tailscaled.socket or the Linux
 path), then the Tailscale app's LocalAPI on 127.0.0.1, whose port and token it
 finds in the app's sameuserproof file: the App Store app's group container,
-or /Library/Tailscale for the standalone app. To name one yourself:
+or /Library/Tailscale for the standalone app. Where macOS holds that folder
+back from gruntas, it asks the app's own program instead, the one inside
+/Applications/Tailscale.app and never a tailscale on your PATH. gruntas doctor
+says whether gruntas sees Tailscale here, and why not. To name one yourself:
 
   GRUNTAS_TAILSCALE_SOCKET=/path/to/tailscaled.sock
   GRUNTAS_TAILSCALE_LOCALAPI=http://127.0.0.1:<port>

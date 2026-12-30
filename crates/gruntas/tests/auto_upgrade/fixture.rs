@@ -137,9 +137,11 @@ impl Releases {
 /// again would take most of a minute over.
 fn healthy_archive(version: &str) -> PathBuf {
     let archive = built_dir(version).join(archive_name(version));
+    // Made before the lock `once` takes for the archive, which it takes too.
+    let gruntas = stamped_file(version);
     once(&archive, |tmp| {
         let mcp = format!("#!/bin/sh\necho {version}\n").into_bytes();
-        write_archive(tmp, &[("gruntas".into(), stamped(version), 0o755), ("gruntas-mcp".into(), mcp, 0o755)]);
+        write_archive(tmp, &[("gruntas".into(), std::fs::read(&gruntas).unwrap(), 0o755), ("gruntas-mcp".into(), mcp, 0o755)]);
     });
     archive
 }
@@ -149,7 +151,7 @@ fn healthy_archive(version: &str) -> PathBuf {
 pub fn built_dir(version: &str) -> PathBuf {
     let exe = std::fs::metadata(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     let built = exe.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("auto-upgrade-fixtures").join(format!("{}-{built}-{version}", exe.len()))
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("auto-upgrade-signed").join(format!("{}-{built}-{version}", exe.len()))
 }
 
 /// Makes `path` with `make` (given a name of its own to write) unless it is
@@ -184,8 +186,25 @@ pub fn archive_name(version: &str) -> String {
     format!("gruntas_{version}_{os}_{arch}.tar.gz")
 }
 
-/// This test build's `gruntas` with `version` written into its stamp.
+/// This test build's `gruntas` with `version` written into its stamp,
+/// signed again: one file for the build, kept beside its archive, whose
+/// bytes every archive, sum and machine has.
+pub fn stamped_file(version: &str) -> PathBuf {
+    let file = built_dir(version).join("gruntas");
+    once(&file, |tmp| {
+        std::fs::write(tmp, restamped(version)).unwrap();
+        std::fs::set_permissions(tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        super::signed::sign(tmp);
+    });
+    file
+}
+
+/// `stamped_file`'s bytes.
 pub fn stamped(version: &str) -> Vec<u8> {
+    std::fs::read(stamped_file(version)).unwrap()
+}
+
+fn restamped(version: &str) -> Vec<u8> {
     assert!(version.len() <= STAMP_LEN - STAMP_PREFIX.len(), "{version} is longer than the stamp holds");
     let mut bin = std::fs::read(env!("CARGO_BIN_EXE_gruntas")).unwrap();
     let at: Vec<usize> = bin.windows(STAMP_PREFIX.len()).enumerate().filter(|(_, w)| w[0] == STAMP_PREFIX[0] && *w == STAMP_PREFIX).map(|(i, _)| i).collect();

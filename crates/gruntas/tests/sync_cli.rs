@@ -1205,6 +1205,8 @@ fn r_host_3_gruntas_hosts_shows_an_announced_host_online_with_no_tailscale() {
         std::thread::sleep(Duration::from_millis(250));
     };
     assert_eq!((v["tailscale"].as_bool(), v["unopened"].as_u64()), (Some(false), Some(0)), "{v}");
+    // Nothing answered: that is said, not that Tailscale is stopped.
+    assert!(v["tailscaleReason"].as_str().is_some_and(|s| s.contains("no-tailscaled.sock")), "{v}");
     assert_eq!((h["online"].as_bool(), h["direct"].as_bool(), h["thisMachine"].as_bool()), (Some(true), Some(false), Some(false)), "online with no Tailscale: {h}");
     assert!(h["lastSeen"].as_str().is_some_and(|s| !s.is_empty()) && h["version"].as_str().is_some_and(|s| !s.is_empty()), "{h}");
     let claude = h["instances"].as_array().unwrap().iter().find(|i| i["kind"] == "claude-code").cloned().unwrap_or_default();
@@ -1221,7 +1223,7 @@ fn r_host_3_gruntas_hosts_shows_an_announced_host_online_with_no_tailscale() {
     assert!(human.lines().any(|l| l.starts_with("✓ a ") || l.starts_with("! a ")), "{human}");
     let shown = String::from_utf8_lossy(&b.command(&["machines", "show", "a", "--format", "human"]).stdin(Stdio::null()).output().unwrap().stdout).into_owned();
     let has = |key: &str, part: &str| shown.lines().any(|l| l.trim_start().starts_with(key) && l.contains(part));
-    assert!(shown.contains("online") && has("Reach", "Tailscale is not running here") && has("Ready", "claude (") && has("Directories", "") && has("Upgrades", "unsupported: "), "{shown}");
+    assert!(shown.contains("online") && has("Reach", "gruntas can't see Tailscale here: tailscaled") && !shown.contains("Tailscale isn't running") && has("Ready", "claude (") && has("Directories", "") && has("Upgrades", "unsupported: "), "{shown}");
 }
 
 /// A with sync set up, its repository trusted and its host daemon kept up

@@ -2624,6 +2624,7 @@ mod cl07 {
             upgrade: None,
             awake: false,
             wire: None,
+            tailnet: Arc::new(|| None),
             questions: None, tasks: None, memory: Box::new(gruntas_harness::builds::Memory::default),
         };
         let policy = || auto::policy(&|_| String::new(), None).map(|p| auto::Policy { accepting: true, ..p });

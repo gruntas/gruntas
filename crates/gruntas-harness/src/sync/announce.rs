@@ -114,6 +114,10 @@ fn pinned_room() -> Option<bool> {
     }
 }
 
+/// How often this machine's Tailscale is asked for its node: on a Mac each
+/// asking may start the app's program.
+const TAILNET_EVERY: Duration = Duration::from_secs(60);
+
 /// How soon a tick is tried again when the daemon did not answer: one
 /// starting has not bound its socket yet.
 const DAEMON_WAIT: Duration = Duration::from_secs(1);
@@ -218,6 +222,9 @@ pub struct Options {
     /// packet through it (FL23, `wake`): none uses the real one, and a
     /// test's is its own.
     pub wire: Option<Arc<dyn crate::wake::Wire>>,
+    /// This machine's tailnet node now (R-NET-4), none while its Tailscale
+    /// is down: asked every `TAILNET_EVERY`, never on the announcing thread.
+    pub tailnet: Arc<dyn Fn() -> Option<presence::Tailnet> + Send + Sync>,
     /// Where a session started from another device hands its questions
     /// (the Direction spec; U01's `QuestionHold`, U09's): its start follows
     /// the first turn to its end, each question waiting for the person,
@@ -554,7 +561,7 @@ pub fn repositories(directories: &[String]) -> Vec<presence::AnnouncedRepository
 /// (FL21), then repositories go: the oldest-released model, the directory
 /// last on the list, the oldest session, the clone least recently used,
 /// the repository last on the list; then the auto-upgrade state
-/// (R-AUP-17), and the capacity only after all of them (R-ALLOC-1). Pure.
+/// (R-AUP-17), its tailnet node, and the capacity only after all of them (R-ALLOC-1). Pure.
 pub fn fit(a: &mut Announcement) {
     let clean = |s: &str| !s.chars().any(refused_in_name);
     a.version = a.version.chars().map(|c| if refused_in_name(c) { ' ' } else { c }).collect();
@@ -598,6 +605,12 @@ pub fn fit(a: &mut Announcement) {
         f.urls.retain(|u| clean(u));
         f.urls.truncate(presence::MAX_FETCH_FROM);
         f.direct.truncate(presence::MAX_FETCH_FROM);
+    }
+    // A node is found by its MagicDNS name: without a good one it is none.
+    a.tailnet = a.tailnet.take().filter(|t| clean(&t.dns_name) && t.dns_name.len() <= presence::MAX_TAILNET_TEXT);
+    if let Some(t) = &mut a.tailnet {
+        t.name = cut(&t.name);
+        t.ips.truncate(presence::MAX_TAILNET_IPS);
     }
     if let Some(u) = &mut a.auto_upgrade {
         u.reason = u.reason.as_ref().map(|r| {
@@ -644,7 +657,7 @@ pub fn fit(a: &mut Announcement) {
             a.sessions.remove(0);
             true
         } else {
-            a.cloned.pop().is_some() || a.repositories.pop().is_some() || a.auto_upgrade.take().is_some() || a.capacity.take().is_some()
+            a.cloned.pop().is_some() || a.repositories.pop().is_some() || a.auto_upgrade.take().is_some() || a.tailnet.take().is_some() || a.capacity.take().is_some()
         };
         if !dropped {
             break;
@@ -873,6 +886,8 @@ struct Ticks {
     /// What this machine can be woken by and its subnets (FL23), found as
     /// its features are, every `wake::EVERY`.
     lan: Arc<Mutex<crate::wake::Lan>>,
+    /// Its tailnet node (R-NET-4), found the same way every `TAILNET_EVERY`.
+    tailnet: Arc<Mutex<Option<presence::Tailnet>>>,
     /// Where its trusted repositories are fetched from (A15), read with the
     /// instances: the outer none is never read.
     fetch_from: Option<Option<presence::FetchFrom>>,
@@ -896,13 +911,16 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     // The commands sent this machine, taken over the registry's feed as
     // they are sent (D20); its own thread, ending with this one.
     super::feed::spawn(c.clone(), stopping.clone(), live.clone(), commands.clone());
-    let found = features(&stopping);
-    let lan = lan(&stopping, o.wire());
+    let found = looked("gruntas-features", crate::features::EVERY, &stopping, || crate::features::detect(&crate::features::System));
+    let wire = o.wire();
+    let lan = looked("gruntas-lan", crate::wake::EVERY, &stopping, move || crate::wake::detect(&*wire));
+    let node = o.tailnet.clone();
+    let tailnet = looked("gruntas-tailnet", TAILNET_EVERY, &stopping, move || node());
     // What a machine that added this one asked it to fetch (A15).
     if let Some(home) = c.gruntas_home.clone() {
         super::fetchable::spawn(home, stopping.clone());
     }
-    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), watch: super::takeover::Watch::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, fetch_from: None, beat: None };
+    let mut t = Ticks { published: false, refreshes: 0, said: HashSet::new(), fresh_at: None, accounts_at: None, instances: Vec::new(), shareable: Vec::new(), pools: None, spend: Vec::new(), copies: TeamCopies::default(), release: super::release::Releaser::default(), watch: super::takeover::Watch::new(), paused: None, daemon: None, stop: stopping, responsive: Responsive::default(), load: super::load::History::open(c.gruntas_home.as_deref(), jiff::Timestamp::now()), announced: o.announced.clone(), state: o.announced.as_ref().and(c.gruntas_home.clone()), recorded: None, live, asleep: None, features: found, lan, tailnet, fetch_from: None, beat: None };
     let mut last: Option<Announcer> = None;
     // The status board (R-STA-5) is checked every `boards::POLL` between
     // refreshes, and owed with each.
@@ -980,35 +998,19 @@ fn publish(c: &Arc<Config>, stop: &Receiver<End>, stopping: Arc<std::sync::atomi
     }
 }
 
-/// What this machine can run (FL12): found now on a thread of its own, and
-/// again every `features::EVERY` until `stopping`.
-fn features(stopping: &Arc<std::sync::atomic::AtomicBool>) -> Arc<Mutex<Vec<String>>> {
-    let found: Arc<Mutex<Vec<String>>> = Arc::default();
+/// What `look` finds of this machine: found now on a thread of its own, and
+/// again every `every` until `stopping`, so a slow look never holds up an
+/// announcement.
+fn looked<T: Default + Send + 'static>(name: &str, every: Duration, stopping: &Arc<std::sync::atomic::AtomicBool>, look: impl Fn() -> T + Send + 'static) -> Arc<Mutex<T>> {
+    let found: Arc<Mutex<T>> = Arc::default();
     let (into, stop) = (found.clone(), stopping.clone());
-    let _ = std::thread::Builder::new().name("gruntas-features".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-            let tags = crate::features::detect(&crate::features::System);
-            *into.lock().unwrap_or_else(|e| e.into_inner()) = tags;
-            let until = Instant::now() + crate::features::EVERY;
+            let now = look();
+            *into.lock().unwrap_or_else(|e| e.into_inner()) = now;
+            let until = Instant::now() + every;
             while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
-    });
-    found
-}
-
-/// What this machine can be woken by (FL23): found now on a thread of its
-/// own, and again every `wake::EVERY` until `stopping`.
-fn lan(stopping: &Arc<std::sync::atomic::AtomicBool>, wire: Arc<dyn crate::wake::Wire>) -> Arc<Mutex<crate::wake::Lan>> {
-    let found: Arc<Mutex<crate::wake::Lan>> = Arc::default();
-    let (into, stop) = (found.clone(), stopping.clone());
-    let _ = std::thread::Builder::new().name("gruntas-lan".into()).spawn(move || {
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-            *into.lock().unwrap_or_else(|e| e.into_inner()) = crate::wake::detect(&*wire);
-            let until = Instant::now() + crate::wake::EVERY;
-            while Instant::now() < until && !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)));
             }
         }
     });
@@ -1113,6 +1115,7 @@ fn tick(c: &Arc<Config>, o: &Options, rt: &tokio::runtime::Runtime, t: &mut Tick
         let lan = t.lan.lock().unwrap_or_else(|e| e.into_inner());
         (record.wake, record.subnets) = (lan.wake.clone(), lan.subnets.clone());
     }
+    record.tailnet = t.tailnet.lock().unwrap_or_else(|e| e.into_inner()).clone();
     record.auto_upgrade = o.upgrade.as_ref().map(super::upgrades::Source::read);
     if fresh || t.fetch_from.is_none() {
         let from = super::fetchable::offer(&record.directories, &gruntas_api::home::process_env);
@@ -1862,6 +1865,50 @@ mod tests {
         small.directories = vec!["/work/a".into()];
         fit(&mut small);
         assert_eq!((small.instances[0].models.len(), small.directories.len()), (3, 1), "a record within its bounds keeps everything");
+    }
+
+    /// R-NET-4: a node no record could be sealed with is cut to its bounds,
+    /// or left out with a MagicDNS name that is no name.
+    #[test]
+    fn r_net_4_an_announced_node_is_cleaned_to_its_bounds() {
+        let mut a = record();
+        let ip: std::net::IpAddr = "100.64.0.2".parse().unwrap();
+        a.tailnet = Some(presence::Tailnet { name: format!("a\u{202e}{}", "é".repeat(200)), dns_name: "a.tail1.ts.net".into(), ips: vec![ip; 50] });
+        fit(&mut a);
+        a.check().unwrap();
+        let t = a.tailnet.clone().unwrap();
+        assert_eq!((t.name.starts_with("a é"), t.dns_name.as_str(), t.ips.len()), (true, "a.tail1.ts.net", presence::MAX_TAILNET_IPS));
+        for bad in ["a\u{1b}[2J.ts.net".to_string(), "d".repeat(presence::MAX_TAILNET_TEXT + 1)] {
+            a.tailnet = Some(presence::Tailnet { dns_name: bad, ..t.clone() });
+            fit(&mut a);
+            a.check().unwrap();
+            assert_eq!(a.tailnet, None);
+        }
+    }
+
+    /// R-NET-4: the node is looked for on a thread of its own, so a
+    /// Tailscale slow to answer holds up nobody who reads it, and one that
+    /// stopped is dropped at the next look.
+    #[test]
+    fn r_net_4_the_node_is_looked_for_off_the_announcing_thread_and_dropped_when_gone() {
+        let (answer, asked) = std::sync::mpsc::channel::<Option<presence::Tailnet>>();
+        let stop: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let found = looked("test-tailnet", Duration::from_millis(1), &stop, move || asked.recv().unwrap_or_default());
+        let now = || found.lock().unwrap().clone();
+        let until = |want: Option<presence::Tailnet>| {
+            let by = Instant::now() + Duration::from_secs(10);
+            while now() != want {
+                assert!(Instant::now() < by, "{:?}", now());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        assert_eq!(now(), None, "Tailscale has not answered, and nobody waits");
+        let node = presence::Tailnet { name: "a".into(), dns_name: "a.tail1.ts.net".into(), ips: Vec::new() };
+        answer.send(Some(node.clone())).unwrap();
+        until(Some(node));
+        answer.send(None).unwrap();
+        until(None);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// FL18: windows past their bound are cut to it, and a record over its

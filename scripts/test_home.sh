@@ -11,6 +11,9 @@ mkdir -p "$home"
 chmod 700 "$home"
 echo "GRUNTAS_HOME=$home" >> "$NEXTEST_ENV"
 echo "GRUNTAS_TEST_POWER=ac" >> "$NEXTEST_ENV"
+# No test asks the developer's own Tailscale: one that wants a Tailscale
+# names its stand-in, and one that clears its environment pins this again.
+echo "GRUNTAS_TAILSCALE_SOCKET=$home/no-tailscale.sock" >> "$NEXTEST_ENV"
 # Every presence list read live, as the tests move the registry's clock and
 # read at once; one test (presence.rs) holds the shared read to its window.
 echo "GRUNTAS_TEST_PRESENCES_FRESH_MS=0" >> "$NEXTEST_ENV"

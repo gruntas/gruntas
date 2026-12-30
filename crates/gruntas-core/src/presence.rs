@@ -52,6 +52,10 @@ pub const MAX_UPGRADE_REASON: usize = 256;
 pub const MAX_HELD: usize = 32;
 /// The most bytes a held session's title or project takes there.
 pub const MAX_HELD_TEXT: usize = 160;
+/// The longest of a tailnet node's names, in bytes: DNS's bound.
+pub const MAX_TAILNET_TEXT: usize = 255;
+/// Tailscale gives a node two addresses.
+pub const MAX_TAILNET_IPS: usize = 8;
 /// The most bytes a record's JSON takes, before padding.
 pub const MAX_JSON: usize = 12 * 1024;
 /// The JSON is padded with spaces to a multiple of this before it is
@@ -237,6 +241,28 @@ pub struct Announcement {
     /// than it; a reader older than it ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_list")]
     pub held: Vec<AnnouncedHeld>,
+    /// Its tailnet node (R-NET-4), by which the person's other machines
+    /// find it on the tailnet whatever sessions it hosts. It lets no device
+    /// in (R-NET-3). Sealed like the rest of the record, and never copied
+    /// for teammates. None from a host older than it, and while its
+    /// Tailscale is down or absent; one this device cannot read reads as
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub tailnet: Option<Tailnet>,
+}
+
+/// A machine's tailnet node, as it announces it (`Announcement::tailnet`)
+/// and as its host keeps it in a session's sealed index, for `gruntas
+/// machines` to find on the tailnet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tailnet {
+    /// Tailscale's name for it.
+    pub name: String,
+    /// Its MagicDNS name, without the root's dot; empty without MagicDNS.
+    #[serde(default)]
+    pub dns_name: String,
+    pub ips: Vec<std::net::IpAddr>,
 }
 
 /// A session a machine holds, as it announces it to the person's own
@@ -595,6 +621,8 @@ impl Announcement {
             held: Vec::new(),
             fetch_from: None,
             cant_fetch: Vec::new(),
+            // An address, as `wake`'s are.
+            tailnet: None,
         })
     }
 
@@ -843,6 +871,9 @@ impl Announcement {
         if self.cant_fetch.len() > MAX_FETCH_FROM || self.fetch_from.as_ref().is_some_and(|f| f.urls.len() > MAX_FETCH_FROM || f.direct.len() > MAX_FETCH_FROM) {
             return Err(format!("the announcement names more than {MAX_FETCH_FROM} repositories to fetch"));
         }
+        if self.tailnet.as_ref().is_some_and(|t| t.name.len() > MAX_TAILNET_TEXT || t.dns_name.len() > MAX_TAILNET_TEXT || t.ips.len() > MAX_TAILNET_IPS) {
+            return Err(format!("the announcement's tailnet node has a name longer than {MAX_TAILNET_TEXT} bytes, or more than {MAX_TAILNET_IPS} addresses"));
+        }
         if self.capacity.is_some_and(|c| !c.load_1m.is_finite() || c.load_1m < 0.0) {
             return Err("the announcement's load is not a number of zero or more".into());
         }
@@ -869,7 +900,8 @@ impl Announcement {
         let teammates = self.teammates.iter().flat_map(|t| std::iter::once(t.owner.as_str()).chain(t.shareable.iter().map(String::as_str)).chain(t.clusters.iter().flat_map(|c| [c.workspace.as_str(), c.cluster.as_str()])).chain(t.spend.iter().flat_map(|s| [s.teammate.as_str(), s.name.as_str(), s.instance.as_str()])));
         let upgrade = self.auto_upgrade.iter().flat_map(|u| u.reason.iter().chain(&u.staged)).map(String::as_str);
         let wake = self.wake.iter().flat_map(|w| std::iter::once(w.mac.as_str()).chain(w.subnets.iter().map(String::as_str))).chain(self.subnets.iter().map(String::as_str));
-        top.chain(instances).chain(wake).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(self.held.iter().flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()].into_iter().chain(h.accepted_as.as_deref()))).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
+        let tailnet = self.tailnet.iter().flat_map(|t| [t.name.as_str(), t.dns_name.as_str()]);
+        top.chain(instances).chain(wake).chain(tailnet).chain(self.directories.iter().map(String::as_str)).chain(self.sessions.iter().map(String::as_str)).chain(self.held.iter().flat_map(|h| [h.session.as_str(), h.title.as_str(), h.project.as_str()].into_iter().chain(h.accepted_as.as_deref()))).chain(repositories).chain(self.cloned.iter().chain(&self.cant_fetch).chain(self.fetch_from.iter().flat_map(|f| &f.urls)).map(String::as_str)).chain(self.capabilities.iter().map(String::as_str)).chain(teammates).chain(upgrade)
     }
 }
 

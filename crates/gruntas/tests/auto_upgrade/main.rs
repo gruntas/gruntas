@@ -30,6 +30,8 @@ mod contract;
 mod daemon;
 mod end_to_end;
 mod fixture;
+#[path = "../common/signed.rs"]
+mod signed;
 mod fresh;
 mod plugins;
 mod release_metadata;

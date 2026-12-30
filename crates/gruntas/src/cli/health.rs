@@ -247,6 +247,22 @@ pub(super) fn memory_cap(why: Option<String>, cap: Option<u64>) -> Check {
     }
 }
 
+/// Whether gruntas sees this machine's Tailscale, which direct paths go
+/// over (R-NET-1), and why not. Never a failure: the relay carries what a
+/// direct path would. A machine without Tailscale has nothing to look at.
+#[cfg(all(feature = "harness", unix))]
+pub(super) fn tailscale(installed: bool, asked: &Result<gruntas_harness::sync::tailscale::Status, String>) -> Check {
+    let Some(why) = gruntas_harness::sync::tailscale::unseen(asked) else {
+        return Check::new("tailscale", Status::Pass, "Tailscale is running", None);
+    };
+    let why = super::sync::printable(&why);
+    match asked {
+        Ok(_) => Check::new("tailscale", Status::Warn, why, Some("Start Tailscale")),
+        Err(_) if installed => Check::new("tailscale", Status::Warn, why, Some("gruntas help tailscale")),
+        Err(_) => Check::new("tailscale", Status::Skip, format!("No Tailscale was found on this machine: {why}"), None),
+    }
+}
+
 /// D5's rule, the one place it is decided (`recovery::reminder_due` reads a
 /// device list through it, for `gruntas machines` and the overview):
 /// remind while there are fewer than two machines (phones are devices, not
@@ -480,6 +496,23 @@ pub(super) fn trust_here(_: &Ctx) -> Trust {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R-NET-1: Tailscale up passes, one that is off or unseen is a warning
+    /// with its reason, and a machine without any has nothing to look at.
+    #[cfg(all(feature = "harness", unix))]
+    #[test]
+    fn tailscale_unseen_is_a_warning_with_its_reason_and_none_installed_is_a_skip() {
+        use gruntas_harness::sync::tailscale::Status as Node;
+        let node = |state: &str| Ok(Node { backend_state: state.into(), ..Node::default() });
+        assert_eq!(tailscale(true, &node("Running")).status, Status::Pass);
+        let off = tailscale(true, &node("Stopped"));
+        assert_eq!((off.status, off.message.as_str()), (Status::Warn, "Tailscale isn't running: it is Stopped"));
+        let unseen = || Err("the folder is held back".to_string());
+        let c = tailscale(true, &unseen());
+        assert!(c.status == Status::Warn && c.message.contains("the folder is held back") && c.fix.is_some(), "{c:?}");
+        let c = tailscale(false, &unseen());
+        assert!(c.status == Status::Skip && c.message.starts_with("No Tailscale was found") && c.fix.is_none(), "{c:?}");
+    }
 
     fn registered_machine(name: &str, machines: usize, kit: bool) -> Machine {
         Machine::Registered { name: name.into(), machines, kit }
