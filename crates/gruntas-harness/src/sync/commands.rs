@@ -2048,6 +2048,7 @@ mod tests {
             upgrade: None,
             awake: false,
             wire: None,
+            tailnet: Arc::new(|| None),
             questions: None,
             tasks: None,
             memory: Box::new(crate::builds::Memory::default),

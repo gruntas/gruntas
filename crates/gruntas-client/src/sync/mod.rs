@@ -16,7 +16,6 @@ pub mod viewer;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::net::IpAddr;
 use std::time::Duration;
 
 /// How often a link says `ping`, and how long without a word from the
@@ -140,18 +139,9 @@ impl Candidate {
     }
 }
 
-/// A machine's tailnet node, as its host keeps it in a session's sealed
-/// index for `gruntas machines` to find on the tailnet.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Tailnet {
-    /// Tailscale's name for it.
-    pub name: String,
-    /// Its MagicDNS name, without the root's dot; empty without MagicDNS.
-    #[serde(default)]
-    pub dns_name: String,
-    pub ips: Vec<IpAddr>,
-}
+/// A machine's tailnet node: in its announcement, and in a session's sealed
+/// index.
+pub use gruntas_core::presence::Tailnet;
 
 /// A session id's sixteen bytes; zero for none, or one that is no UUID.
 pub fn uuid(id: &str) -> [u8; 16] {

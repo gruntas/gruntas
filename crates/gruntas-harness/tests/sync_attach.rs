@@ -46,6 +46,11 @@ use tokio::sync::{mpsc, watch};
 const PROMPT_MARKER: &str = "plaintext-marker-prompt-6d1f";
 const ANSWER_MARKER: &str = "plaintext-marker-answer-93be";
 
+/// The tailnet node a test's host announces.
+fn tailnet_node() -> gruntas_harness::sync::tailscale::Tailnet {
+    gruntas_harness::sync::tailscale::Tailnet { name: "host-a".into(), dns_name: "host-a.tail1.ts.net".into(), ips: vec!["100.64.0.7".parse().unwrap()] }
+}
+
 /// The one model the catalog a test's host announces with lists.
 const CATALOG_MODEL: &str = "claude-catalog-model-7f3a";
 
@@ -3313,6 +3318,7 @@ impl World {
             upgrade: None,
             awake: false,
             wire: None,
+            tailnet: Arc::new(|| Some(tailnet_node())),
             questions: None, tasks: None, memory: Box::new(gruntas_harness::builds::Memory::default),
         }
     }
@@ -4471,13 +4477,15 @@ fn presences_held(w: &World) -> String {
 /// `claude` instance with its own default model first and the catalog's, its
 /// trusted repository, A's gruntas version — and its name and OS the device
 /// list's. R-INST-6: an instance's limit rides along, none when the daemon
-/// has seen none.
+/// has seen none. R-NET-4: its tailnet node is in it, though no session
+/// names one.
 #[tokio::test]
 async fn r_host_3_a_daemon_with_no_synced_session_announces_itself() {
     let w = World::new("presence-idle");
     let (a, b) = (w.device("presence-host-a"), w.device("presence-b"));
     let mut auto = w.auto_with(&a, AutoOpts { announce: true, ..AutoOpts::default() });
-    let (p, got) = w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, _| p.online).await;
+    let (p, got) = w.announced_until(&b, &a, Instant::now() + Duration::from_secs(10), |p, got| p.online && got.tailnet.is_some()).await;
+    assert_eq!(got.tailnet, Some(tailnet_node()));
     assert_eq!((got.name.as_str(), got.os.as_str(), got.version.as_str(), got.online_since_ms), ("presence-host-a", "linux", "test", 1_790_000_000_000));
     assert!(!p.updated_at.is_empty());
     let claude = got.instances.iter().find(|i| i.kind == "claude-code").unwrap_or_else(|| panic!("{got:?}"));

@@ -3,7 +3,9 @@
 //! registry's sessions say which of your devices host — each sealed index
 //! names the machine that last took its session up, and the lease which one
 //! holds it now — your verified device list says which devices are yours
-//! and what they are called, and the tailnet says which are reachable.
+//! and what they are called, and the tailnet says which are reachable: a
+//! machine names its node in its announcement, whatever it hosts, and one
+//! that names none there is found by the node its newest session kept.
 //! Nothing here reads a tag: a tagged machine is the tag's in Tailscale's
 //! eyes, not yours, so the same-user check could never pass it.
 //!
@@ -96,8 +98,9 @@ pub struct Host {
     pub hosting: bool,
     /// How many synced sessions are its: held now, else last taken up.
     pub sessions: usize,
-    /// Its tailnet node, as it last kept it in a session's index: none
-    /// when it hosted with Tailscale down, or before it kept one.
+    /// Its tailnet node, as it announces it, else as it last kept it in a
+    /// session's index: none when neither names one. This machine's own is
+    /// what its Tailscale says now, when that answers.
     pub tailnet: Option<Tailnet>,
     /// That node among this machine's tailnet peers, when Tailscale here
     /// answered and finds it.
@@ -174,6 +177,16 @@ pub fn hosts(listed: &[Listed], announced: &[Announced], chain: &Chain, me: &str
         }
     }
     for h in &mut out {
+        // The machine's own word, sealed and about itself alone, and newer
+        // than any session's.
+        if let Some(t) = h.announced.as_ref().and_then(|a| a.announcement.tailnet.clone()) {
+            h.tailnet = Some(t);
+        }
+        if h.this_machine
+            && let Some(t) = status.and_then(Status::tailnet)
+        {
+            h.tailnet = Some(t);
+        }
         h.peer = status.zip(h.tailnet.as_ref()).filter(|_| !h.this_machine).and_then(|(s, t)| s.peer_for(t)).cloned();
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.device.cmp(&b.device)));
@@ -426,6 +439,27 @@ mod tests {
         off.peer.as_mut().unwrap().get_mut("k").unwrap().online = false;
         let got = hosts(&[listed(&laptop, Some((&server, Some(node("srv", "100.64.0.2")))), None)], &[], &chain, &laptop, Some(&off));
         assert!(srv(&got).peer.is_some() && !srv(&got).direct(), "on the tailnet, offline there");
+    }
+
+    /// R-NET-4: the node a machine announces wins over the one its newest
+    /// session kept, and finds it though it hosts nothing; one that
+    /// announces none keeps the session's. This machine's row has the node
+    /// its own Tailscale names.
+    #[test]
+    fn r_net_4_an_announced_node_wins_over_the_sessions_and_needs_no_session() {
+        let (chain, [laptop, server, ..]) = chain();
+        let status: Status = serde_json::from_value(serde_json::json!({"BackendState": "Running", "Self": {"HostName": "lap", "DNSName": "lap.tail1.ts.net.", "TailscaleIPs": ["100.64.0.1"]},
+            "Peer": {"k": {"HostName": "srv", "DNSName": "srv.tail1.ts.net.", "TailscaleIPs": ["100.64.0.2"], "Online": true}}})).unwrap();
+        let mut says = announced(&server, true);
+        says.announcement.tailnet = Some(node("srv", "100.64.0.2"));
+        let kept = listed(&laptop, Some((&server, Some(node("old", "100.64.0.9")))), None);
+        for sessions in [vec![], vec![listed(&laptop, Some((&server, None)), None)], vec![kept.clone()]] {
+            let got = hosts(&sessions, std::slice::from_ref(&says), &chain, &laptop, Some(&status));
+            assert_eq!((srv(&got).tailnet.clone(), srv(&got).direct()), (Some(node("srv", "100.64.0.2")), true), "{got:?}");
+            assert_eq!(got.iter().find(|h| h.this_machine).unwrap().tailnet, Some(node("lap", "100.64.0.1")));
+        }
+        let got = hosts(&[kept], &[announced(&server, true)], &chain, &laptop, Some(&status));
+        assert_eq!(srv(&got).tailnet, Some(node("old", "100.64.0.9")), "an older machine's announcement names none");
     }
 
     /// The server's row.
