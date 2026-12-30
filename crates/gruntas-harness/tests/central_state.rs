@@ -328,6 +328,30 @@ pub(crate) mod cs03 {
         assert!(machine(&reading, &p.alpha).live.as_ref().unwrap().fresh && machine(&reading, &p.alpha).reports.is_empty(), "{reading:?}");
     }
 
+    /// An agent at work is active every few seconds: that alone rewrites its
+    /// record once a minute, and so its machine's head; what it does goes at
+    /// once.
+    #[test]
+    fn cs03_activity_alone_is_written_once_a_minute() {
+        let mut p = person("activity");
+        let start = Instant::now();
+        let mut t = task("a-1", TaskState::Working);
+        let at = |d: &mut Daemon, t: &Task, s: u64| {
+            let b = d.board(vec![t.clone()]);
+            d.publisher.publish(&b, &d.a, start + Duration::from_secs(s)).unwrap();
+            d.a.api.state_feed(0, Duration::ZERO).unwrap().records.into_iter().find(|r| r.kind == gruntas_api::state::Kind::Session).unwrap().version
+        };
+        let active = |t: &mut Task, s: u64| t.metadata.gruntas.last_activity = Some(Field::harness(format!("2026-12-30T10:00:{s:02}Z")));
+        assert_eq!(at(&mut p.alpha, &t, 0), 1);
+        for s in [10, 20, 50] {
+            active(&mut t, s);
+            assert_eq!(at(&mut p.alpha, &t, s), 1, "{s} s on");
+        }
+        assert_eq!(at(&mut p.alpha, &t, 60), 2);
+        t.status.state = TaskState::InputRequired;
+        assert_eq!(at(&mut p.alpha, &t, 66), 3, "a change goes as before");
+    }
+
     /// A daemon that starts again writes only the sessions that changed
     /// while it was down, not every one it ever hosted: each restart
     /// otherwise rewrote all of them, a burst of writes on the registry.

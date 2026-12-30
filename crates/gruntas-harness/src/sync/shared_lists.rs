@@ -50,6 +50,10 @@ use std::time::Duration;
 
 /// How many rounds a change is tried against lists that keep moving on.
 pub const ATTEMPTS: usize = 5;
+/// The records the mirror keeps: lists and what answers them, projects, and
+/// the heads and sessions that say who holds a list. A store's change log,
+/// ledgers and backlog, about half its bytes, are not asked for.
+const MIRRORED: [wire::Kind; 6] = [wire::Kind::List, wire::Kind::Answer, wire::Kind::Retraction, wire::Kind::Project, wire::Kind::Head, wire::Kind::Session];
 /// How long a head stays fresh past its publish: the presence lapse.
 pub const LAPSE: Duration = Duration::from_secs(super::announce::TTL);
 
@@ -415,7 +419,7 @@ impl Shared {
     fn catch_up(&self) -> Result<MutexGuard<'_, Mirror>, String> {
         let mut m = self.mirror.lock().unwrap_or_else(|e| e.into_inner());
         for _ in 0..MOST_PAGES {
-            let feed = match self.k.api.state_feed(m.cursor, Duration::ZERO) {
+            let feed = match self.k.api.state_feed_of(m.cursor, Duration::ZERO, &MIRRORED) {
                 Ok(f) => f,
                 // A cursor past the feed's end: start again from the
                 // snapshot, the pins kept.
