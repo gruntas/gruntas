@@ -119,6 +119,12 @@ fn all_checks(ctx: &Ctx, report: &Map<String, Value>, signed_in: bool, verified:
         let max = super::prompt::load_instances().ok().and_then(|c| c.builds.max_memory).as_deref().and_then(gruntas_harness::memcap::parse);
         ours.push(health::memory_cap(gruntas_harness::memcap::unavailable(), gruntas_harness::children::memory_bytes().map(|total| gruntas_harness::memcap::cap(total, max))));
     }
+    #[cfg(all(feature = "harness", unix))]
+    {
+        use gruntas_harness::sync::tailscale;
+        let asked = tailscale::status(&tailscale::socket(ctx.io.env));
+        ours.push(health::tailscale(tailscale::installed(ctx.io.env), &asked));
+    }
     let mut out: Vec<Value> = ours.iter().map(Check::json).collect();
     // The older checks, which carry a `hint` for the fix.
     let mut older = ["providers", "store", "pricing", "rollover", "sandbox"].into_iter().filter_map(|k| report.get(k)).map(|c| {

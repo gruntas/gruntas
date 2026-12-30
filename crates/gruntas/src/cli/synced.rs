@@ -259,7 +259,9 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             }
         })
         .collect();
-    let status = tailscale::status(&tailscale::socket(ctx.io.env)).ok().filter(|s| s.running());
+    let asked = tailscale::status(&tailscale::socket(ctx.io.env));
+    let unseen = tailscale::unseen(&asked).map(|why| super::sync::printable(&why));
+    let status = asked.ok().filter(|s| s.running());
     let hosts = gruntas_harness::sync::hosts::hosts(&listed, &announced, &k.chain, &k.device.to_string(), status.as_ref());
     let named = hosts_named(ctx, &k, &api, &hosts, status.as_ref());
     let views: Vec<_> = hosts.iter().map(|h| named.view(&h.device)).collect();
@@ -332,7 +334,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             // How it is reached, from here: as the old rows said it.
             let reach = match (&h.tailnet, &h.peer) {
                 _ if h.this_machine => "this machine",
-                _ if status.is_none() => "Tailscale is not running here",
+                _ if status.is_none() => unseen.as_deref().unwrap_or_default(),
                 (_, Some(p)) if p.online => "reachable directly",
                 (_, Some(_)) => "offline on the tailnet",
                 (Some(_), None) => "not on this tailnet",
@@ -410,7 +412,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
             row["cantFetch"] = json!(a.map(|a| &a.announcement.cant_fetch[..]).unwrap_or_default());
         }
         if let Some(i) = one {
-            return ctx.emit(&json!({"machine": json_rows[i]}).to_string());
+            return ctx.emit(&json!({"machine": json_rows[i], "tailscaleReason": unseen}).to_string());
         }
         json_rows.extend(teammates.iter().map(|(c, reason)| {
             let a = &c.announcement;
@@ -420,7 +422,7 @@ fn machines_or_one(ctx: &mut Ctx, only: Option<&str>) -> Result<(), Error> {
                 "owner": c.teammate.as_ref().map(|t| t.owner.as_str()), "clusters": cluster_names(a), "teammateSlots": a.teammates.as_ref().map(|t| json!({"inUse": t.slots.in_use, "total": t.slots.total})),
                 "usable": reason.is_none(), "reason": reason, "ready": unready.is_none(), "readyReason": unready})
         }));
-        return ctx.emit(&json!({"machines": json_rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
+        return ctx.emit(&json!({"machines": json_rows, "repository": here.as_ref().map(|(origin, _)| origin), "tailscale": status.is_some(), "tailscaleReason": unseen, "unopened": unopened, "recoveryReminder": super::recovery::reminder_due(&k.chain)}).to_string());
     }
     if let Some(i) = one {
         let _ = writeln!(ctx.io.stdout, "{}", super::machines_view::show_lines(&rows[i], ctx.colour).join("\n"));

@@ -868,6 +868,49 @@ fn fl23_wake_interfaces_are_optional_sealed_bounded_and_never_for_teammates() {
     assert!(!serde_json::to_string(&copy).unwrap().contains(mac));
 }
 
+/// R-NET-4: a machine's tailnet node is optional, skipped when none, sealed
+/// with the rest, none where this reader cannot read it, bounded, and never
+/// in the copy a teammate gets.
+#[test]
+fn r_net_4_the_tailnet_node_is_optional_sealed_bounded_and_never_for_teammates() {
+    use gruntas_core::presence::Tailnet;
+    let w = world();
+    let me = w.laptop.id();
+    let node = Tailnet { name: "mac".into(), dns_name: "mac.tail1.ts.net".into(), ips: vec!["100.64.0.2".parse().unwrap(), "fd7a:115c:a1e0::2".parse().unwrap()] };
+    let a = Announcement { tailnet: Some(node.clone()), ..record(&me) };
+    assert_eq!(serde_json::to_value(record(&me)).unwrap().get("tailnet"), None, "skipped when none");
+
+    let sealed = presence::seal(&a, &keys(1), 1, &me).unwrap();
+    assert_eq!(presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap().tailnet, Some(node.clone()));
+    for needle in [&b"mac.tail1.ts.net"[..], b"100.64.0.2"] {
+        assert!(!sealed.windows(needle.len()).any(|w| w == needle), "{} is in the sealed bytes", String::from_utf8_lossy(needle));
+    }
+
+    // A record from before it, and a node this reader cannot read.
+    let open = |json: &serde_json::Value| {
+        let sealed = e2e::seal_to_person(&keys(1), 1, Label::Presence, &me.0, &serde_json::to_vec(json).unwrap()).unwrap();
+        presence::open(&sealed, &me, &keys(1), &chain(&w)).unwrap().tailnet
+    };
+    let mut odd = serde_json::to_value(record(&me)).unwrap();
+    assert_eq!(open(&odd), None);
+    odd["tailnet"] = serde_json::json!({"name": "mac", "ips": ["no address"]});
+    assert_eq!(open(&odd), None);
+
+    for bad in [
+        Tailnet { name: "mac\u{202e}".into(), ..node.clone() },
+        Tailnet { dns_name: "mac\u{1b}[2J".into(), ..node.clone() },
+        Tailnet { dns_name: "d".repeat(presence::MAX_TAILNET_TEXT + 1), ..node.clone() },
+        Tailnet { ips: vec![node.ips[0]; presence::MAX_TAILNET_IPS + 1], ..node.clone() },
+    ] {
+        assert!(presence::seal(&Announcement { tailnet: Some(bad), ..record(&me) }, &keys(1), 1, &me).is_err());
+    }
+
+    let shared = Announcement { teammates: Some(presence::Teammates { owner: "aa".into(), clusters: Vec::new(), shareable: Vec::new(), slots: Slots { in_use: 0, total: 1 }, spend: Vec::new(), people_list_at: 0 }), ..a };
+    let copy = shared.for_teammates(T).unwrap();
+    assert_eq!(copy.tailnet, None);
+    assert!(!serde_json::to_string(&copy).unwrap().contains("tail1"));
+}
+
 /// The id a queued start was accepted under is refused with a control or
 /// format character in it, as the session's id beside it is.
 #[test]

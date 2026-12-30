@@ -522,6 +522,10 @@ fn auto_sync(ctx: &Ctx, socket: &std::path::Path, sessions: std::path::PathBuf, 
             upgrade,
             awake: true,
             wire: None,
+            tailnet: std::sync::Arc::new(|| {
+                use gruntas_harness::sync::tailscale;
+                tailscale::status(&tailscale::socket(&gruntas_api::home::process_env)).ok().and_then(|s| s.tailnet())
+            }),
             questions: None,
             tasks,
             memory: Box::new(announce::memory),

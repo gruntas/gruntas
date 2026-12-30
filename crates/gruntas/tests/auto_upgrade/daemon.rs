@@ -6,7 +6,7 @@
 //! two records it keeps.
 #![allow(dead_code)] // Each ticket's tests use what they need of it.
 
-use super::fixture::{self, Releases};
+use super::fixture::Releases;
 use gruntas_api::autoupgrade::home::{self, HomeState};
 use gruntas_api::autoupgrade::state::{self, BinaryState, Installer, Receipt};
 use std::os::unix::fs::PermissionsExt;
@@ -52,14 +52,7 @@ impl Drop for Machine {
 /// A release of `version` stamped into this test build's `gruntas`, made
 /// once for this build and kept in the target's scratch directory, for
 /// each machine to link: a debug build is hundreds of megabytes.
-pub fn stamped(version: &str) -> PathBuf {
-    let file = fixture::built_dir(version).join("gruntas");
-    fixture::once(&file, |tmp| {
-        std::fs::write(tmp, fixture::stamped(version)).unwrap();
-        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-    });
-    file
-}
+pub use super::fixture::stamped_file as stamped;
 
 /// A machine running release `installed`, its record carrying a receipt
 /// when `receipt`, the releases' clock at `at`.
