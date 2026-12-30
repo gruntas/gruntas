@@ -23,6 +23,21 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.40] - 2026-12-30
+
+### Fixed
+
+- **Starting a machine no longer downloads your whole store several
+  times.** Four parts of gruntas each read all of it at every start; each
+  now asks only for the records it uses. And an agent that is only busy,
+  with nothing new to report, has its status sent once a minute instead of
+  every few seconds.
+
+- **An answer to a machine that is on no longer says it is offline.**
+  When the session that asked had already ended, `gruntas decide` on
+  another machine called its machine offline and did not wait for the
+  answer to be taken, though it was taken seconds later.
+
 ## [2026.12.39] - 2026-12-29
 
 ### Changed
