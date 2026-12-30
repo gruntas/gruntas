@@ -107,7 +107,7 @@ impl Store for Client {
         let mut by_id: BTreeMap<String, Option<gruntas_api::state::Stored>> = BTreeMap::new();
         let mut since = 0;
         for _ in 0..256 {
-            let page = self.state_feed(since, Duration::ZERO).map_err(|e| super::announce::words(&e))?;
+            let page = self.state_feed_of(since, Duration::ZERO, &[Wire::Backlog]).map_err(|e| super::announce::words(&e))?;
             let mut changes: Vec<(u64, String, Option<gruntas_api::state::Stored>)> = page.records.into_iter().filter(|r| r.kind == Wire::Backlog).map(|r| (r.seq, r.id.clone(), Some(r))).collect();
             changes.extend(page.removed.into_iter().filter(|r| r.kind == Wire::Backlog).map(|r| (r.seq, r.id, None)));
             changes.sort_by_key(|c| c.0);

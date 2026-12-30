@@ -314,7 +314,7 @@ impl Watcher {
             }
         }
         for _ in 0..64 {
-            let page = match api.state_feed(self.since, Duration::ZERO) {
+            let page = match api.state_feed_of(self.since, Duration::ZERO, &[Wire::MachineAdded]) {
                 Ok(p) => p,
                 // A cursor past the feed's end: read it again from 0.
                 Err(e) if e.status == 422 && self.since != 0 => {

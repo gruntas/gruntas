@@ -195,7 +195,7 @@ pub fn tasks(dir: &Path) -> Vec<Task> {
 }
 
 /// Whether `a` and `b` are the same Tasks but for when each was last active.
-fn same_but_activity(a: &[Task], b: &[Task]) -> bool {
+pub(super) fn same_but_activity(a: &[Task], b: &[Task]) -> bool {
     let still = |t: &Task| {
         let mut t = t.clone();
         t.metadata.gruntas.last_activity = None;

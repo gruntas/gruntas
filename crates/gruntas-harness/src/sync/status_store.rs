@@ -68,6 +68,13 @@ pub const HEAD_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How recently a machine must have announced itself to count as one that
 /// reads heads.
 const READS_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
+/// The records status is written and read from: every start reads them
+/// whole, so nothing else is asked for with them.
+const KEPT: [wire::Kind; 4] = [wire::Kind::Session, wire::Kind::Head, wire::Kind::Changes, wire::Kind::Ledger];
+/// The least time between two heads written only because a record they name
+/// has a new version: a refresh, less what one may come early. Refreshes
+/// come every 2 s while commands do (`announce::RESPONSIVE_EVERY`).
+const BEHIND_EVERY: Duration = Duration::from_secs(super::announce::EVERY.as_secs() - super::announce::RESPONSIVE_EVERY.as_secs());
 /// How many pages of the feed one catch-up reads at most.
 const PAGES: usize = 64;
 /// How many session records one tick removes at most.
@@ -282,7 +289,7 @@ impl Publisher {
         let owed = self.head_owed;
         mine.conflicted = false;
         // Whether a head that would say nothing new may wait.
-        let rests = owed && mine.head_rests(now) && beats_everywhere(a, jiff::Timestamp::now());
+        let rests = owed && mine.headed_within(HEAD_EVERY, now) && beats_everywhere(a, jiff::Timestamp::now());
         let sessions = mine.write_sessions(board, a, now);
         // The first session this machine publishes is kept on disk: the
         // recovery-kit reminder waits for it (R-ONB-10).
@@ -293,7 +300,7 @@ impl Publisher {
             self.recorded = record_first_publish(home);
         }
         let log = mine.write_log(&self.log, a, now);
-        let head = if mine.head_stale() || (owed && (!rests || mine.head_behind())) { mine.write_head(a, now) } else { Ok(()) };
+        let head = if mine.head_stale() || (owed && (!rests || (mine.head_behind() && !mine.headed_within(BEHIND_EVERY, now)))) { mine.write_head(a, now) } else { Ok(()) };
         if head.is_ok() {
             self.head_owed = false;
         }
@@ -442,9 +449,9 @@ impl Mine {
         self.named.as_deref() != Some(&self.live()[..])
     }
 
-    /// Whether the last head was written within `HEAD_EVERY`.
-    fn head_rests(&self, now: Instant) -> bool {
-        self.headed.is_some_and(|at| now.saturating_duration_since(at) < HEAD_EVERY)
+    /// Whether the last head was written within `most`.
+    fn headed_within(&self, most: Duration, now: Instant) -> bool {
+        self.headed.is_some_and(|at| now.saturating_duration_since(at) < most)
     }
 
     /// The sessions on `board` written as due, and the records of those
@@ -466,7 +473,14 @@ impl Mine {
                 continue;
             }
             let (last, at) = self.written.get(&id).cloned().unwrap_or((None, None));
-            if last.as_ref() == Some(t) || at.is_some_and(|at| now.saturating_duration_since(at) < super::boards::COALESCE) {
+            // One that only was active again waits longer, as its board does:
+            // an agent at work is, every few seconds, and each write is
+            // another version for the head to name.
+            let least = match &last {
+                Some(l) if super::boards::same_but_activity(std::slice::from_ref(l), std::slice::from_ref(t)) => super::boards::UNCHANGED_EVERY,
+                _ => super::boards::COALESCE,
+            };
+            if last.as_ref() == Some(t) || at.is_some_and(|at| now.saturating_duration_since(at) < least) {
                 continue;
             }
             let record = SessionRecord { device: self.device.to_string(), published_at: jiff::Timestamp::now().to_string(), task: t.clone() };
@@ -712,10 +726,10 @@ fn put(stored: &mut BTreeMap<RecordId, (u64, Vec<u8>)>, a: &Announcer, kind: wir
 /// The store's snapshot (`since=0`), every page up to `PAGES`, and whether
 /// that was all of it.
 fn snapshot(api: &gruntas_api::Client) -> Result<(wire::Feed, bool), gruntas_api::Error> {
-    let mut all = api.state_feed(0, Duration::ZERO)?;
+    let mut all = api.state_feed_of(0, Duration::ZERO, &KEPT)?;
     let mut pages = 1;
     while all.more && pages < PAGES {
-        let page = api.state_feed(all.next, Duration::ZERO)?;
+        let page = api.state_feed_of(all.next, Duration::ZERO, &KEPT)?;
         all.records.extend(page.records);
         all.removed.extend(page.removed);
         (all.next, all.more) = (page.next, page.more);
@@ -795,7 +809,7 @@ pub trait Source {
 
 impl Source for gruntas_api::Client {
     fn feed(&self, since: u64) -> Result<wire::Feed, gruntas_api::Error> {
-        self.state_feed(since, Duration::ZERO)
+        self.state_feed_of(since, Duration::ZERO, &KEPT)
     }
 }
 
