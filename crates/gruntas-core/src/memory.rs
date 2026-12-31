@@ -298,9 +298,12 @@ impl Memory {
                 Applied { change: change.clone(), scope, note, before: None }
             }
         };
-        // Refused only when it grows a list or the record past its limit:
-        // one a merge left over it (`merge`) still takes a forget, or a
-        // replace with a shorter note, which make the room.
+        // Refused only when it grows a list or the record past its limit: a
+        // list a merge left over 8 KB (`merge`) still takes a forget, or a
+        // replace with a shorter note, which make the room. A record over
+        // `MAX_SEALED` is never written (`seal` refuses it, and a refresh
+        // sets aside what would take it there, `Refreshed::aside`): a change
+        // here that leaves it over is accepted, and its write refused.
         let (list_before, list) = (loaded_size(self.notes(&applied.scope)), loaded_size(next.notes(&applied.scope)));
         if list > MAX_LIST && list > list_before {
             return Err(MemoryRefusal::ListFull { scope: applied.scope, bytes: list });
@@ -651,9 +654,9 @@ fn fitted(base: &Memory, carry: Option<&Memory>, aside: &mut Memory) -> Memory {
 /// (R-MEM-15): sealed under an older generation than the list's (so
 /// before the removal: a device added since, which seals under the
 /// current one, never is), opening under the older keys this device holds,
-/// signed at the revision it is served at, and holding to `pin`. Its
-/// signature can't be checked, its signer being off the list; its notes
-/// are dropped with it, as the spec says. Anything else is refused.
+/// of this format, signed by a machine the list removed under the key it
+/// held for it, at the revision it is served at, and holding to `pin`. Its
+/// notes are dropped with it, as the spec says. Anything else is refused.
 fn removed_last(row: &Stored, person: &str, pin: Option<&Pin>, r: &Reader<'_>) -> Result<(), Refusal> {
     let generation = e2e::person_generation(&row.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
     if generation >= r.chain.generation() {
@@ -661,6 +664,21 @@ fn removed_last(row: &Stored, person: &str, pin: Option<&Pin>, r: &Reader<'_>) -
     }
     let plain = zeroize::Zeroizing::new(e2e::open_from_person(&row.sealed, Label::Memory, person.as_bytes(), r.keys).map_err(|e| Refusal::Unreadable(e.0))?);
     let signed: Signed = serde_json::from_slice(&plain).map_err(|_| Refusal::Unreadable("the memory record does not decode".into()))?;
+    if signed.format != FORMAT {
+        return Err(Refusal::Unreadable(format!("the memory record is format {}, which this build does not read; upgrade gruntas", signed.format)));
+    }
+    // Its signer: a machine (never a browser or the recovery device) this
+    // list once held and has removed, under the key the list held for it.
+    let signer = DeviceId::parse(&signed.signer).filter(|d| d.to_string() == signed.signer).ok_or_else(|| Refusal::Unreadable("its signer is not a device id".into()))?;
+    let unlisted = || Refusal::UnlistedSigner { signer: signer.to_string() };
+    let was_machine = (0..=r.chain.head().seq).any(|seq| r.chain.signer_at(signer, seq).is_some());
+    if !r.chain.removed(signer) || !was_machine {
+        return Err(unlisted());
+    }
+    let key = r.chain.signer(signer).ok_or_else(unlisted)?;
+    let signature = e2e::unhex(&signed.signature).ok_or_else(|| Refusal::Unreadable("its signature is not hex".into()))?;
+    let previous_bytes: [u8; 32] = e2e::unhex(&signed.previous).filter(|_| signed.previous.len() == 64).and_then(|b| b.try_into().ok()).ok_or_else(|| Refusal::Unreadable("its previous hash is not 32 bytes of hex".into()))?;
+    key.verify_labelled(StoreSignature::Record, &signature, &signed_message(person, signed.revision, &previous_bytes, &signer, signed.body.as_bytes())).map_err(|_| Refusal::BadSignature { signer: signer.to_string() })?;
     if signed.revision != row.revision {
         return Err(Refusal::Unreadable(format!("the memory record is signed at revision {} but the registry serves it at {}", signed.revision, row.revision)));
     }

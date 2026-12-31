@@ -433,3 +433,32 @@ fn mem02_a_device_whose_signing_key_the_list_does_not_name_only_reads() {
     let held = memory::refresh(&w.store("laptop"), &w.p.id, Some(&desk), Some(&ok), &after).unwrap().held.unwrap();
     assert_eq!(held.revision, 2, "a device with its listed key rewraps it");
 }
+
+/// Review M1: an older-generation record whose signature is forged (the
+/// removed studio's id under another key) or whose signer the list never
+/// held is refused: nothing is written over it, and the desk keeps its
+/// last good copy.
+#[test]
+fn mem02_a_forged_old_generation_record_is_refused_never_written_over() {
+    let w = World::new(&["laptop", "desk", "studio"]);
+    w.save("laptop", None, &add(Scope::Everywhere, "A")).unwrap();
+    let desk = w.read("desk", None);
+    let (chain, keys) = removed(&w.p, "studio", "laptop");
+    let after = Reader { keys: &keys, chain: &chain };
+    let d = w.p.device("desk");
+    let by = Writer { device: d.id(), signing: &d.signing, keys: &keys, current_generation: chain.generation() };
+    let other = gruntas_core::e2e::SigningKey::generate();
+    let stranger = Person::new("u_1", &["studio"]);
+    let s = stranger.device("studio");
+    for (what, device, signing) in [("the studio's id, another key", w.p.device("studio").id(), &other), ("an id the list never held", s.id(), &s.signing)] {
+        let reg = MemoryRegistry::new();
+        let row = w.reg.row(RecordKind::Memory).unwrap();
+        reg.set_row(RecordKind::Memory, row);
+        let forger = Writer { device, signing, keys: &w.p.keys, current_generation: w.p.chain.generation() };
+        let forged = memory::seal(&Memory::default(), &w.p.id, 2, Some(&desk.pin), &forger).unwrap();
+        reg.set_row(RecordKind::Memory, Stored { revision: 2, device: None, sealed: forged });
+        let got = memory::refresh(&reg.as_device(d.id()), &w.p.id, Some(&desk), Some(&by), &after);
+        assert!(matches!(got, Err(MemoryError::Refused(Refusal::BadSignature { .. } | Refusal::UnlistedSigner { .. }))), "{what}: {got:?}");
+        assert_eq!(reg.row(RecordKind::Memory).unwrap().revision, 2, "{what}: nothing written over it");
+    }
+}
