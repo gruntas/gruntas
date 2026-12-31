@@ -2073,7 +2073,7 @@ fn mem03_gruntas_remember_refuses_a_session_another_agents_session_started() {
     // The MCP server's ancestors: this test process, and the one that
     // started it, each taken as a harness that registered a session.
     let me = std::process::id();
-    let above: u32 = std::fs::read_to_string("/proc/self/stat").unwrap().rsplit_once(')').unwrap().1.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let above = std::os::unix::process::parent_id();
     let register = |sessions: &[(&str, u32)]| {
         let s: serde_json::Map<String, serde_json::Value> = sessions.iter().map(|(id, pid)| (id.to_string(), serde_json::json!({"sessionId": id, "harness": "claude", "harnessPid": pid}))).collect();
         std::fs::write(dir.join(gruntas_harness::daemon::registry::FILE), serde_json::json!({ "sessions": s }).to_string()).unwrap();

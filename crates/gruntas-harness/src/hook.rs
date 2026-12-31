@@ -1168,6 +1168,9 @@ mod tests {
     fn mem04_keys_child() {
         use crate::sync::memory::project_key;
         let Some(root) = std::env::var_os("GRUNTAS_MEM04_ROOT").map(PathBuf::from) else { return };
+        // macOS's temporary directory is a link, and git holds an
+        // `includeIf` to the directory it leads to.
+        let root = root.canonicalize().unwrap();
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let daemon = root.join("daemon");
         std::fs::create_dir_all(&daemon).unwrap();
