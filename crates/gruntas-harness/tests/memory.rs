@@ -282,13 +282,12 @@ fn mem02_three_devices_one_removed_the_next_refresh_seals_under_the_new_key_both
     let old_chain = p.chain.clone();
 
     p.remove("studio", "laptop");
-    for (first, second) in [("desk", "laptop")] {
-        let c = p.refresh(first);
-        assert!(c.refused.is_none(), "{first}: {:?}", c.refused);
-        assert_eq!(c.held.as_ref().unwrap().generation, p.chain.generation(), "{first} sealed it under the new key");
-        let c = p.refresh(second);
-        assert!(c.refused.is_none(), "{second}: {:?}", c.refused);
-        assert_eq!(c.held.as_ref().unwrap().generation, p.chain.generation());
+    // Either may refresh first: the desk does here, the studio's write it
+    // never read written over; the laptop then brings back what it read.
+    for at in ["desk", "laptop"] {
+        let c = p.refresh(at);
+        assert!(c.refused.is_none(), "{at}: {:?}", c.refused);
+        assert_eq!(c.held.as_ref().unwrap().generation, p.chain.generation(), "{at} sealed it under the new key");
     }
     p.refresh("desk");
     let every = ["The desk's", "The laptop's first", "The laptop's second", "The studio's, read by the laptop"];

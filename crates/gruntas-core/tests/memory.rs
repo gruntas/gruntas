@@ -293,7 +293,7 @@ fn mem02_three_devices_one_removed_the_next_refresh_seals_under_the_new_key_and_
     assert_eq!(laptop.generation, chain.generation());
     let all = ["desk's", "laptop's second", "studio's, read by the laptop"];
     assert_eq!(texts(&laptop.memory, &project()), all, "every note the laptop had read is back");
-    assert!(laptop.memory.everywhere.is_empty() && laptop.memory.forgotten == [forgotten.clone()], "the forgotten one stays forgotten");
+    assert!(laptop.memory.everywhere.is_empty() && laptop.memory.forgotten == std::slice::from_ref(&forgotten), "the forgotten one stays forgotten");
     let desk = refresh("desk", &desk);
     assert_eq!((texts(&desk.memory, &project()), desk.revision), (all.map(String::from).to_vec(), laptop.revision), "the desk reads them too, nothing more written");
 
@@ -343,7 +343,7 @@ fn mem02_merge_brings_back_what_was_read_and_never_what_was_forgotten() {
     let merged = new.merge(&old);
     assert_eq!(texts(&merged, &Scope::Everywhere), ["b, later"]);
     assert_eq!(merged.notes(&project())[0].id, c, "the note lost to a rewrap is back in its list");
-    assert_eq!(merged.forgotten, [a.clone()]);
+    assert_eq!(merged.forgotten, [a]);
     let mut forgot_old = old.clone();
     forgot_old.apply(&Change::Forget { id: c.clone() }, now()).unwrap();
     assert!(old.merge(&forgot_old).notes(&project()).is_empty(), "a forget the older copy holds is applied");
