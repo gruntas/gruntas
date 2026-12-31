@@ -105,15 +105,18 @@ fn url_password(rest: &str) -> Option<usize> {
 pub fn note_secrets(text: &str) -> Vec<&'static str> {
     let seen: String = text.chars().filter(|c| !unseen(*c)).collect();
     let mut kinds = Vec::new();
-    for (at, c) in seen.char_indices() {
-        if !c.is_ascii() {
-            continue;
-        }
-        let Some((kind, _)) = secret_at(&seen, at) else { continue };
-        // `sk-` ends plain words (`task-`, `disk-`), and a URL's tail is a
-        // URL again: those two need a boundary before them.
-        if starts_word(seen.as_bytes(), at) || !matches!(kind, "openai key" | "password in a url") {
-            kinds.push(kind);
+    // As written too: an unseen character may be the boundary itself.
+    for text in [text, &seen] {
+        for (at, c) in text.char_indices() {
+            if !c.is_ascii() {
+                continue;
+            }
+            let Some((kind, _)) = secret_at(text, at) else { continue };
+            // `sk-` ends plain words (`task-`, `disk-`), and a URL's tail is
+            // a URL again: those two need a boundary before them.
+            if starts_word(text.as_bytes(), at) || !matches!(kind, "openai key" | "password in a url") {
+                kinds.push(kind);
+            }
         }
     }
     if said_password(&seen) {
@@ -278,6 +281,7 @@ mod tests {
             ("use xAKIAIOSFODNN7EXAMPLE", "aws access key"),
             ("use AKIAIOS\u{34f}FODNN7EXAMPLE", "aws access key"),
             ("use AKIAIOS\u{fe0f}FODNN7\u{3164}EXAMPLE", "aws access key"),
+            ("use\u{200b}sk-abcdefghijklmnopqrstuvwxyz0123", "openai key"),
             ("the staging password is hunter2", "password"),
             ("Password: \"Tr0ub4dor&3\".", "password"),
             ("db password = correct!horse", "password"),
