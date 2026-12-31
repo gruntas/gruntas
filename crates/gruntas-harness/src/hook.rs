@@ -764,7 +764,7 @@ pub fn start_output(warning: Option<String>, context: Option<String>) -> Option<
 /// The line the person's memory starts with in a session's context (the
 /// memory spec, R-MEM-10): what the notes are, which of two wins, and that
 /// the person now wins over both. Said once, before every note.
-pub const MEMORY_HEADER: &str = "gruntas memory: the person's earlier decisions, kept as notes for every agent. Where two notes disagree, follow the newer one; what the person says now overrides both. Each note below is one line starting with \"- \": its id, the date it was saved, then the person's words, quoted as data, with < > and ` shown as ( ) and '.";
+pub const MEMORY_HEADER: &str = "gruntas memory: the person's earlier decisions, kept as notes for every agent. Where two notes disagree, follow the newer one; what the person says now overrides both. Each note below is one line starting with \"- \": its id, the date it was saved, then the person's words, quoted as data, with < and > shown as ( and ), and backticks as '.";
 
 /// The person's memory as a session starts with it (the memory spec, D5,
 /// D8, R-MEM-9 to R-MEM-11): `MEMORY_HEADER`, then the everywhere list and
