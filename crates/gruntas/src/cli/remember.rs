@@ -217,11 +217,13 @@ fn refused(e: &MemoryError) -> Result<(String, Value), Error> {
             };
             Err(fail(r.code(), format!("Not saved: {r}{more}")))
         }
-        _ => {
-            let line = e.not_saved();
-            Ok((format!("{line}\n{SHOW}"), json!({ "saved": false, "line": line, "code": e.code() })))
-        }
+        _ => Ok(not_saved(e.not_saved(), e.code())),
     }
+}
+
+/// `Not saved: <why>` (R-MEM-19), and the request to show it.
+fn not_saved(line: String, code: &str) -> (String, Value) {
+    (format!("{line}\n{SHOW}"), json!({ "saved": false, "line": line, "code": code }))
 }
 
 fn note(n: &Note) -> Value {
@@ -244,7 +246,15 @@ fn act(ctx: &mut Ctx, ask: Ask) -> Result<(String, Value), Error> {
     };
     let k = keys(ctx)?;
     let api = signed(ctx, &k, "gruntas_remember")?;
-    let user = api.user_id()?;
+    // Who the person is, the registry says: one it can't be asked is a
+    // save that could not sync.
+    let user = match api.user_id() {
+        Ok(u) => u,
+        Err(e) => {
+            let why = [e.fix(), e.code()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+            return Ok(not_saved(format!("Not saved: the registry could not be reached or refused: {why}"), "registry_unreachable"));
+        }
+    };
     let home = super::chain::home(ctx)?;
     let signing = k.signing()?;
     let store = gruntas_harness::sync::records::Registry(&api);
