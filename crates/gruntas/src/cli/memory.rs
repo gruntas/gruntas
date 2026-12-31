@@ -55,8 +55,9 @@ pub(super) fn memory(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
 }
 
 /// What the command prints: each list under its heading, a note a line,
-/// newest first; one line when there are no notes at all.
-fn render(everywhere: &[Note], project: Option<(&str, &[Note])>) -> String {
+/// newest first; one line when there are no notes at all. gruntas_remember's
+/// op list says the same.
+pub(super) fn render(everywhere: &[Note], project: Option<(&str, &[Note])>) -> String {
     if everywhere.is_empty() && project.is_none_or(|(_, n)| n.is_empty()) {
         return "No notes in your memory yet.\n".to_string();
     }
