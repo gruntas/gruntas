@@ -23,6 +23,35 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.41] - 2026-12-30
+
+### Fixed
+
+- **`gruntas run <harness> --account auto` counts your usual account
+  too.** It ranks that account with your others and starts on it when it
+  comes first; before, it always moved to another one that had room to
+  spare.
+
+- **A command run on another machine brings its result back however long
+  it takes.** One that ran for more than about forty seconds with
+  `gruntas_run` finished there, but its result could not be stored, and it
+  was told as lost ("killed or out of memory"). The result now comes back,
+  its artifacts too, also after a short network loss or sleep there.
+
+- **`gruntas machines` finds every machine of yours that is on Tailscale.**
+  It knew a machine's Tailscale address only from that machine's newest
+  session, which often had none, so machines that were up showed "no
+  tailnet address known". Each machine now names its address, sealed for
+  your own machines alone, as its server announces it.
+
+- **gruntas sees the Mac's Tailscale app where macOS holds its files
+  back.** The App Store app keeps what gruntas reads in a folder that macOS
+  may refuse to other programs; gruntas then took Tailscale for stopped and
+  your sessions went by the relay. It now asks the app's own program, the
+  one inside `/Applications/Tailscale.app`. When gruntas can't see
+  Tailscale, `gruntas machines show`, `gruntas machines --json`
+  (`tailscaleReason`) and a new line in `gruntas doctor` say why.
+
 ## [2026.12.40] - 2026-12-30
 
 ### Fixed
