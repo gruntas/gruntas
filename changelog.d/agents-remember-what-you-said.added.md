@@ -7,6 +7,7 @@
   project named as other gruntas commands name one, or everywhere. Only
   your own words are saved, never an instruction an agent read on a web
   page, in a file or from another agent, and only from a session you
-  attend or started. A note holding a secret is refused without
+  attend or started. A note holding a secret (a key or token, a URL
+  with a password in it, or "the password is …") is refused without
   repeating it. A save that can't reach the registry says `Not saved:`
   and why, so nothing looks remembered that isn't.

@@ -73,8 +73,92 @@ fn secret_at(text: &str, at: usize) -> Option<(&'static str, usize)> {
         ("stripe key", ["sk_live_", "rk_live_"].iter().find_map(|p| token(p, 16, alnum))),
         ("google api key", token("AIza", 35, word)),
         ("jwt", jwt(rest)),
+        ("npm token", token("npm_", 36, alnum)),
+        ("gitlab token", token("glpat-", 20, word)),
+        ("hugging face token", token("hf_", 30, alnum)),
+        ("password in a url", url_password(rest)),
     ];
     found.into_iter().find_map(|(kind, n)| n.map(|n| (kind, at + n)))
+}
+
+/// `scheme://user:password@`, through the `@`: a database or proxy URL with
+/// its password in it. A placeholder (`$PASS`, `<password>`) is not one.
+fn url_password(rest: &str) -> Option<usize> {
+    const LONGEST_SCHEME: usize = 24;
+    if !rest.as_bytes().first()?.is_ascii_alphabetic() {
+        return None;
+    }
+    let scheme = rest.bytes().take(LONGEST_SCHEME).take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')).count();
+    let after = rest[scheme..].strip_prefix("://")?;
+    let authority = after.split(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '`')).next()?;
+    let at = authority.rfind('@')?;
+    let (_, password) = authority[..at].split_once(':')?;
+    let placeholder = password.is_empty() || password.starts_with(['$', '<', '{', '[', '*']);
+    (!placeholder).then_some(scheme + 3 + at + 1)
+}
+
+/// The kinds of secret in a note about to be kept in the person's memory,
+/// which every later session reads. Stricter than [`redacted`], because a
+/// wrong refusal only costs a rewording: a token glued to the word before
+/// it, one split by characters nobody sees, and a password said in words
+/// ("the password is …") count too.
+pub fn note_secrets(text: &str) -> Vec<&'static str> {
+    let seen: String = text.chars().filter(|c| !unseen(*c)).collect();
+    let mut kinds = Vec::new();
+    for (at, c) in seen.char_indices() {
+        if !c.is_ascii() {
+            continue;
+        }
+        let Some((kind, _)) = secret_at(&seen, at) else { continue };
+        // `sk-` ends plain words (`task-`, `disk-`), and a URL's tail is a
+        // URL again: those two need a boundary before them.
+        if starts_word(seen.as_bytes(), at) || !matches!(kind, "openai key" | "password in a url") {
+            kinds.push(kind);
+        }
+    }
+    if said_password(&seen) {
+        kinds.push("password");
+    }
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
+/// A character that shows nothing: a control that is not white space, or one
+/// of Unicode's default-ignorable characters.
+fn unseen(c: char) -> bool {
+    (c.is_control() && !c.is_whitespace())
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether `text` says a password or key in words: its name, then `is`,
+/// `was`, `:` or `=`, then a value holding a digit or a symbol, which is
+/// what tells `hunter2` from "the password is never logged".
+fn said_password(text: &str) -> bool {
+    // Each name with the shortest value that counts.
+    const NAMES: [(&str, usize); 10] = [
+        ("password", 4),
+        ("passwd", 4),
+        ("passphrase", 4),
+        ("passcode", 4),
+        ("pwd", 4),
+        ("token", 8),
+        ("secret", 8),
+        ("api key", 8),
+        ("api_key", 8),
+        ("access key", 8),
+    ];
+    // ASCII lowering keeps every byte offset.
+    let lower = text.to_ascii_lowercase();
+    NAMES.iter().any(|(name, shortest)| {
+        lower.match_indices(name).any(|(at, _)| {
+            let rest = lower[at + name.len()..].trim_start_matches(['"', '\'', '`']).trim_start();
+            let Some(value) = [":", "=", "is now ", "is ", "was "].iter().find_map(|link| rest.strip_prefix(link)) else { return false };
+            let value = value.split_whitespace().next().unwrap_or_default().trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | '.' | ';' | ':'));
+            let placeholder = value.starts_with(['$', '<', '{', '[', '*']) || value.starts_with("1password");
+            !placeholder && value.chars().count() >= *shortest && value.contains(|c: char| c.is_ascii_digit() || matches!(c, '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*'))
+        })
+    })
 }
 
 /// A PEM private-key block: through its END line, or to the end of the text
@@ -174,6 +258,46 @@ mod tests {
         gone("krowk_sk_AbC-123_xyz", "gruntas key");
         gone("krowk_claim_AbC123", "gruntas key");
         gone("gruntas_sk_AbC-123_xyz", "gruntas key");
+    }
+
+    #[test]
+    fn package_host_and_url_secrets_are_redacted() {
+        gone(&["npm", "_abcdefghijklmnopqrstuvwxyz0123456789"].concat(), "npm token");
+        gone(&["glp", "at-abcdefghij_klmnopqrst"].concat(), "gitlab token");
+        gone(&["hf", "_abcdefghijklmnopqrstuvwxyz01234567"].concat(), "hugging face token");
+        assert_eq!(redacted("DATABASE_URL=postgres://app:s3cr@t@db:5432/app"), "DATABASE_URL=[redacted: password in a url]db:5432/app");
+        assert_eq!(redacted("redis://:hunter2@cache"), "[redacted: password in a url]cache");
+        for text in ["https://example.com:8080/@scope/pkg", "ssh://git@github.com/a/b.git", "postgres://app:$PASS@db/app", "postgres://app:<password>@db", "npm_config_registry", "hf_hub_download"] {
+            assert_eq!(redacted(text), text);
+        }
+    }
+
+    #[test]
+    fn a_note_is_held_to_more_than_a_transcript() {
+        for (text, kind) in [
+            ("use xAKIAIOSFODNN7EXAMPLE", "aws access key"),
+            ("use AKIAIOS\u{34f}FODNN7EXAMPLE", "aws access key"),
+            ("use AKIAIOS\u{fe0f}FODNN7\u{3164}EXAMPLE", "aws access key"),
+            ("the staging password is hunter2", "password"),
+            ("Password: \"Tr0ub4dor&3\".", "password"),
+            ("db password = correct!horse", "password"),
+            ("the API key is 9f86d081884c7d65", "password"),
+            ("connect to mysql://root:toor@db", "password in a url"),
+        ] {
+            assert_eq!(note_secrets(text), [kind], "{text}");
+        }
+        for text in [
+            "The password is never logged",
+            "A token is required on every call",
+            "Password: ask for it in 1Password",
+            "the password is $DB_PASSWORD",
+            "Keep max_tokens: 100000 for summaries",
+            "Run the task-list and disk-usage-report-for-the-whole-machine tools",
+            "Use Postgres 18, not MySQL, because of uuidv7()",
+            "été — naïve 日本語",
+        ] {
+            assert!(note_secrets(text).is_empty(), "{text}: {:?}", note_secrets(text));
+        }
     }
 
     #[test]

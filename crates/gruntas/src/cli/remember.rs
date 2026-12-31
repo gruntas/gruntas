@@ -134,16 +134,13 @@ fn cleaned(raw: &str) -> Result<String, Error> {
     Ok(text)
 }
 
-/// Refused when gruntas's redaction finds a secret in `text`, the refusal
-/// naming the kinds it found and nothing of the text.
+/// Refused when gruntas finds a secret in `text`, the refusal naming the
+/// kinds it found and nothing of the text.
 fn secret_free(text: &str) -> Result<(), Error> {
-    let redacted = gruntas_harness::redact::redacted(text);
-    if redacted == text {
+    let kinds = gruntas_harness::redact::note_secrets(text);
+    if kinds.is_empty() {
         return Ok(());
     }
-    let mut kinds: Vec<&str> = redacted.split("[redacted: ").skip(1).filter_map(|rest| rest.split_once(']').map(|(k, _)| k)).collect();
-    kinds.sort_unstable();
-    kinds.dedup();
     Err(fail("note_secret", format!("Not saved: the note holds what looks like a secret ({}), and every later agent reads your memory. Never save a secret; save the decision without it.", kinds.join(", "))))
 }
 
