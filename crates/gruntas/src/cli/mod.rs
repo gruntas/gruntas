@@ -45,6 +45,10 @@ mod delegate;
 #[cfg(all(feature = "harness", unix))]
 mod decide;
 #[cfg(all(feature = "harness", unix))]
+mod memory;
+#[cfg(all(feature = "harness", unix))]
+mod remember;
+#[cfg(all(feature = "harness", unix))]
 mod rename;
 #[cfg(all(feature = "harness", unix))]
 mod wake;
@@ -254,6 +258,9 @@ pub(crate) use projects::tool as projects_tool;
 /// gruntas-mcp's gruntas_rename and gruntas_alias (the machine names spec, R-NAME-7).
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use rename::tool as rename_tool;
+/// gruntas-mcp's gruntas_remember (the memory spec, R-MEM-4).
+#[cfg(all(feature = "harness", unix))]
+pub(crate) use remember::tool as remember_tool;
 /// gruntas-mcp's gruntas_wake (FL23).
 #[cfg(all(feature = "harness", unix))]
 pub(crate) use wake::tool as wake_tool;
@@ -722,6 +729,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", ..] => projects::project(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["projects", ..] => projects::projects(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["memory", ..] => memory::memory(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

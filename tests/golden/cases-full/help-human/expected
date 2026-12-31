@@ -63,6 +63,8 @@ Work
   project open            Open a restricted one to everyone again
   project leave           Unfollow an open one, or stop reading a
                          restricted one
+  memory                  What your agents remember: everywhere, and for
+                         this project
   sessions                List and read agent sessions on this machine
   sessions attach         Follow a session on any machine, live
   sessions take           Move a live session here, uncommitted work and

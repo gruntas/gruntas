@@ -85,7 +85,8 @@ pub fn tool(name: &str, args: &Value) -> Result<(String, Value), Error> {
 /// restricted session registered on this process's ancestor line; else an
 /// agent with no session (a script, or an agent whose session can't be
 /// told: `GRUNTAS_SESSION` is the agent's own to set, so never taken).
-fn origin(ctx: &Ctx) -> Origin {
+/// gruntas_remember asks it too (the memory spec, R-MEM-7).
+pub(super) fn origin(ctx: &Ctx) -> Origin {
     use super::origin::Origin as Class;
     use gruntas_client::protocol::Attendance;
     let agent = |session_id: Option<String>, attendance: Option<Attendance>| Origin { role: None, kind: OriginKind::Agent, session_id, device: None, attendance, via: None };

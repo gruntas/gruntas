@@ -403,7 +403,7 @@ fn kt04_session_info_answers_the_calling_sessions_registration() {
     let answers = mcp(false);
     let mut names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["gruntas_alias", "gruntas_ask", "gruntas_backlog", "gruntas_changes", "gruntas_claim_artifact", "gruntas_clusters", "gruntas_collect", "gruntas_decide", "gruntas_decisions", "gruntas_delegate", "gruntas_doctor", "gruntas_get_artifact", "gruntas_get_run", "gruntas_history", "gruntas_interrupt", "gruntas_invite", "gruntas_list", "gruntas_list_artifacts", "gruntas_list_task", "gruntas_lists", "gruntas_machines", "gruntas_message", "gruntas_ping", "gruntas_projects", "gruntas_push", "gruntas_read", "gruntas_rename", "gruntas_report", "gruntas_resolve", "gruntas_run", "gruntas_session_info", "gruntas_start", "gruntas_status", "gruntas_verify_key", "gruntas_wake"]);
+    assert_eq!(names, ["gruntas_alias", "gruntas_ask", "gruntas_backlog", "gruntas_changes", "gruntas_claim_artifact", "gruntas_clusters", "gruntas_collect", "gruntas_decide", "gruntas_decisions", "gruntas_delegate", "gruntas_doctor", "gruntas_get_artifact", "gruntas_get_run", "gruntas_history", "gruntas_interrupt", "gruntas_invite", "gruntas_list", "gruntas_list_artifacts", "gruntas_list_task", "gruntas_lists", "gruntas_machines", "gruntas_message", "gruntas_ping", "gruntas_projects", "gruntas_push", "gruntas_read", "gruntas_remember", "gruntas_rename", "gruntas_report", "gruntas_resolve", "gruntas_run", "gruntas_session_info", "gruntas_start", "gruntas_status", "gruntas_verify_key", "gruntas_wake"]);
     let info = &answers[2]["result"];
     assert_eq!(info["isError"], false, "{info}");
     assert_eq!(info["structuredContent"]["registered"], true, "{info}");
@@ -649,7 +649,67 @@ fn kt07_the_plugins_hooks_run_gruntas_hook_for_their_own_event() {
         }
     }
     let hooks: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("hooks/hooks.json")).unwrap()).unwrap();
+    // MEM03 (R-MEM-7): gruntas_remember, the plugin's MCP tool by any server
+    // name, goes through PreToolUse too, which denies a sub-agent's change.
+    let remember = hooks["hooks"]["PreToolUse"].as_array().unwrap().iter().find(|h| h["matcher"] == "mcp__.*gruntas_remember").expect("a PreToolUse hook for gruntas_remember");
+    assert!(remember["hooks"][0]["command"].as_str().unwrap().ends_with("; exec gruntas hook claude PreToolUse") && remember["hooks"][0]["timeout"] == 5, "{remember}");
     let description = hooks["description"].as_str().unwrap();
     assert!(!description.contains("answers a prompt") && description.contains("permissions setting") && description.contains("540 seconds"), "{description}");
     assert_eq!(gruntas_harness::daemon::held::HOLD.as_secs(), 540);
+}
+
+/// MEM04: every session of Claude Code, Codex and pi starts with the
+/// person's memory, from this machine's copy alone: at its start and again
+/// after a compaction (`source: "compact"`, which Claude Code and Codex
+/// send), with the network down, and with no daemon to answer (none runs:
+/// the hook starts one, which may not come up in time); a missing or
+/// damaged copy starts the session as before, inside the hook's limit.
+#[test]
+fn mem04_every_harness_starts_with_the_memory_from_this_machines_copy() {
+    use gruntas_client::memory::{Held, Memory, Note};
+    let s = Scratch::new("mem04");
+    let home = s.0.join("home/.gruntas");
+    let m = Memory { everywhere: vec![Note { id: "aaaa0001".into(), text: "Never push to main; open a pull request.".into(), saved: "2026-12-20T10:00:00Z".into() }], ..Memory::default() };
+    let held = Held { memory: m, revision: 1, pin: gruntas_client::store::Pin { version: 1, hash: [7; 32] }, signer: gruntas_client::e2e::DeviceId([1; 16]), generation: 1 };
+    gruntas_harness::sync::memory::keep(&home, "u1", &held).unwrap();
+    // No route anywhere: loading never asks the network.
+    let offline = [("HTTPS_PROXY", "http://127.0.0.1:9"), ("HTTP_PROXY", "http://127.0.0.1:9"), ("ALL_PROXY", "http://127.0.0.1:9"), ("GRUNTAS_API_URL", "http://127.0.0.1:9")];
+    for harness in ["claude", "codex", "pi"] {
+        for source in ["startup", "compact"] {
+            let mut payload: serde_json::Value = serde_json::from_slice(&fixture(harness, "SessionStart")).unwrap();
+            payload["cwd"] = s.0.display().to_string().into();
+            payload["source"] = source.into();
+            let (out, took) = s.hook_with(harness, "SessionStart", payload.to_string().as_bytes(), &offline);
+            assert!(out.status.success() && took < LIMIT, "{harness} {source}: {out:?} in {took:?}");
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{harness} {source}: {e}: {out:?}"));
+            let context = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+            assert!(context.contains(gruntas_harness::hook::MEMORY_HEADER), "{harness} {source}: {v}");
+            assert!(context.ends_with("Everywhere (newest first):\n- aaaa0001 2026-12-20 Never push to main; open a pull request."), "{harness} {source}: {context}");
+        }
+    }
+    // A daemon that greets the hook late and then goes quiet costs it
+    // nothing but what the daemon would have said.
+    let slow = Scratch::new("mem04-slow");
+    gruntas_harness::sync::memory::keep(&slow.0.join("home/.gruntas"), "u1", &held).unwrap();
+    let l = std::os::unix::net::UnixListener::bind(slow.socket()).unwrap();
+    let greeted = std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::io::Write::write_all(&mut c, b"{}\n");
+        c
+    });
+    let (out, took) = slow.hook("claude", "SessionStart", &fixture("claude", "SessionStart"));
+    assert!(out.status.success() && took < LIMIT && String::from_utf8_lossy(&out.stdout).contains("Never push to main"), "{out:?} in {took:?}");
+    drop(greeted);
+    for damage in [Some(&b"{\"person\": \"u1\", \"memory\": {"[..]), None] {
+        match damage {
+            Some(bytes) => std::fs::write(home.join(gruntas_harness::sync::memory::FILE), bytes).unwrap(),
+            None => std::fs::remove_file(home.join(gruntas_harness::sync::memory::FILE)).unwrap(),
+        }
+        for harness in ["claude", "codex", "pi"] {
+            let (out, took) = s.hook(harness, "SessionStart", &fixture(harness, "SessionStart"));
+            assert!(out.status.success() && took < LIMIT, "{harness}: {out:?} in {took:?}");
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("gruntas memory"), "{harness}: {out:?}");
+        }
+    }
 }

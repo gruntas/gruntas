@@ -1446,6 +1446,13 @@ impl Rings {
                     super::renames::ring_browser(dir, m, &held.names, jiff::Timestamp::now());
                 }
                 self.named = named.view(&me).map(|v| (if v.chosen { v.typed().to_string() } else { v.name.clone() }, super::machine_names::label(&v)));
+                // The person's memory, refreshed with the names (the memory
+                // spec, R-MEM-12) and sealed again here after a removal
+                // (R-MEM-15): kept in gruntas's home for sessions to load.
+                if let Ok(signing) = gruntas_client::keystore::Keystore::new(home).signing_key() {
+                    let store = super::records::Registry(&a.api);
+                    let _ = super::memory::refresh(&super::memory::Me { store: &store, user, chain: &a.chain, keys: &a.keys, device: a.device, signing: &signing, home });
+                }
             }
         }
         self.named.clone().unwrap_or_else(|| (chain_name.to_string(), chain_name.to_string()))

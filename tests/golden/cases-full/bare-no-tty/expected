@@ -2870,6 +2870,12 @@ stdout:
       ]
     },
     {
+      "name": "memory",
+      "usage": "gruntas memory",
+      "summary": "What your agents remember: everywhere, and for this project",
+      "hidden": true
+    },
+    {
       "name": "instance",
       "summary": "One instance's settings",
       "subcommands": [
@@ -6896,6 +6902,12 @@ tty:
           "exit": 1
         }
       ]
+    },
+    {
+      "name": "memory",
+      "usage": "gruntas memory",
+      "summary": "What your agents remember: everywhere, and for this project",
+      "hidden": true
     },
     {
       "name": "instance",

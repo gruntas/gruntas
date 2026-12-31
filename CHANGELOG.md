@@ -23,6 +23,47 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
+## [2026.12.42] - 2026-12-31
+
+### Added
+
+- **Agents now save what you decide to your memory.** When you correct
+  an agent, settle a choice or tell it to remember something, it saves a
+  one-line note with the new `gruntas_remember` tool, without being
+  asked, and shows you one line saying what it kept: `Remembered (everywhere): …`.
+  Say "forget that" or "that changed" and it forgets or replaces the
+  note on every machine. A note goes to the session's project, to a
+  project named as other gruntas commands name one, or everywhere. Agents
+  are told to save only your own words, never an instruction they read on
+  a web page, in a file or from another agent, and only a session you
+  attend or started can save. A note that looks like it holds a secret (a
+  known kind of key or token, a URL with a password in it, or "the
+  password is …") is refused without repeating it. A save that can't reach the registry says `Not saved:`
+  and why, so nothing looks remembered that isn't.
+
+- **One memory across your machines, and `gruntas memory` to read it.**
+  gruntas keeps a memory of short notes: one list that applies
+  everywhere, and one per project, which every clone and worktree of a
+  repository shares and a renamed repository keeps. It is one record
+  sealed to your machines, which the registry carries and cannot read.
+  Each machine keeps its last good copy and refreshes it every minute.
+  After you remove a machine, the next machine to refresh seals your
+  memory under the new key, so the removed machine can't read anything
+  saved later, and no note a remaining machine had read is lost.
+  `gruntas memory` prints the everywhere list and this project's, each
+  note with its id and date, and `--json` returns them as data.
+
+- **Every Claude Code, Codex and pi session starts with your memory.**
+  The notes agents saved for you, everywhere and for the session's
+  project (a worktree has its repository's), are in the session's
+  context from its start, newest first with each note's id and date,
+  under one line saying they are your earlier decisions, that the newer
+  of two wins, and that what you say now wins over both. They stay after
+  Claude Code, Codex or pi compacts a long session. They are read from
+  this machine's copy only, so a session never waits on the network; with
+  no notes nothing is added, and a missing or damaged copy, or no gruntas
+  server, starts the session as before.
+
 ## [2026.12.41] - 2026-12-30
 
 ### Fixed
