@@ -194,15 +194,30 @@ pub struct Lock {
 
 impl Lock {
     pub fn take(dir: &Path) -> Result<Lock, String> {
+        Self::take_until(dir, None)
+    }
+
+    /// `take`, waiting no later than `until` when one is given: a hook
+    /// that must answer in time (a session's start) gives up on a lock
+    /// another process holds past it.
+    pub fn take_until(dir: &Path, until: Option<std::time::Instant>) -> Result<Lock, String> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         let path = dir.join(LOCK);
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&path).map_err(|e| format!("{} cannot be opened: {e}", path.display()))?;
-        // SAFETY: the descriptor is the open file's and outlives the call.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!("{} cannot be locked: {}", path.display(), std::io::Error::last_os_error()));
+        let how = if until.is_some() { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
+        loop {
+            // SAFETY: the descriptor is the open file's and outlives the call.
+            if unsafe { libc::flock(f.as_raw_fd(), how) } == 0 {
+                return Ok(Lock { _held: f });
+            }
+            let e = std::io::Error::last_os_error();
+            match until {
+                Some(u) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < u => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Some(_) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(format!("{} is held by another gruntas past the time this may wait", path.display())),
+                _ => return Err(format!("{} cannot be locked: {e}", path.display())),
+            }
         }
-        Ok(Lock { _held: f })
     }
 }
 

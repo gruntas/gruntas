@@ -604,6 +604,36 @@ mod fleet {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// MEM04 (review M2): a daemon that takes the session's start and never
+    /// answers costs it only the other machines: the person's memory, read
+    /// from this machine's copy, is printed before the hook's limit.
+    #[test]
+    fn mem04_a_daemon_that_never_answers_still_leaves_the_notes() {
+        use gruntas_client::memory::{Held, Memory, Note};
+        let (root, repo) = world("mem04-silent", vec![machine("mac-mini", true, "github.com/acme/app")]);
+        let env = env(&root);
+        let m = Memory { everywhere: vec![Note { id: "aaaa0001".into(), text: "Never push to main.".into(), saved: "2026-12-20T10:00:00Z".into() }], ..Memory::default() };
+        let held = Held { memory: m, revision: 1, pin: gruntas_client::store::Pin { version: 1, hash: [7; 32] }, signer: gruntas_client::e2e::DeviceId([1; 16]), generation: 1 };
+        gruntas_harness::sync::memory::keep(&root.join("home"), "u1", &held).unwrap();
+        let socket = gruntas_harness::daemon::socket(&env).unwrap();
+        let l = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // Takes the connection and never says a word.
+        let t = std::thread::spawn(move || l.accept().map(|(c, _)| {
+            std::thread::sleep(Duration::from_secs(3));
+            c
+        }));
+        let mut payload = fixture("claude", "SessionStart");
+        payload["cwd"] = Value::String(repo.display().to_string());
+        let at = Instant::now();
+        let (out, why) = hook::run(&["claude".to_string(), "SessionStart".to_string()], serde_json::to_vec(&payload).unwrap().as_slice(), &env, "t");
+        assert!(at.elapsed() < hook::GIVE_UP, "{:?}", at.elapsed());
+        let out: Value = serde_json::from_str(&out.expect("the notes are printed")).unwrap();
+        assert_eq!(context(&out), format!("{}\nEverywhere (newest first):\n- aaaa0001 2026-12-20 Never push to main.", hook::MEMORY_HEADER));
+        assert!(why.is_some(), "the silent daemon is noted");
+        drop(t);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn fl07_no_other_machine_or_no_answer_adds_nothing() {
         let (root, repo) = world("none", Vec::new());
