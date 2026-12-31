@@ -76,7 +76,7 @@ fn secret_at(text: &str, at: usize) -> Option<(&'static str, usize)> {
         ("npm token", token("npm_", 36, alnum)),
         ("gitlab token", ["glpat-", "glptt-"].iter().find_map(|p| token(p, 20, word))),
         ("hugging face token", token("hf_", 30, alnum)),
-        ("password in a url", url_password(rest)),
+        ("password in a url", url_password(rest, ends_url)),
     ];
     found.into_iter().find_map(|(kind, n)| n.map(|n| (kind, at + n)))
 }
@@ -84,15 +84,15 @@ fn secret_at(text: &str, at: usize) -> Option<(&'static str, usize)> {
 /// `scheme://user:password@`, through the `@`: a database or proxy URL with
 /// its password in it. A placeholder (`$PASS`, `<password>`, `%s`) is not
 /// one, nor is an image's tag before its digest (`alpine:3.19@sha256:…`).
-fn url_password(rest: &str) -> Option<usize> {
+///
+/// `ends` says which characters end the URL's authority.
+fn url_password(rest: &str, ends: fn(char) -> bool) -> Option<usize> {
     const LONGEST_SCHEME: usize = 24;
     if !rest.as_bytes().first()?.is_ascii_alphabetic() {
         return None;
     }
     let scheme = rest.bytes().take(LONGEST_SCHEME).take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')).count();
     let after = rest[scheme..].strip_prefix("://")?;
-    // A backslash starts a JSON escape, so the URL ended before it.
-    let ends = |c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '`' | '\\' | ',' | ')' | '<' | '>');
     let authority = after.split(ends).next()?;
     let at = authority.rfind('@')?;
     let (_, password) = authority[..at].split_once(':')?;
@@ -100,8 +100,19 @@ fn url_password(rest: &str) -> Option<usize> {
     (!password.is_empty() && !digest && !placeholder(password)).then_some(scheme + 3 + at + 1)
 }
 
+/// What ends a URL's authority in a transcript, where text runs on after it;
+/// a backslash starts a JSON escape.
+fn ends_url(c: char) -> bool {
+    ends_note_url(c) || matches!(c, '\\' | ',' | ')' | '<' | '>')
+}
+
+/// What ends one in a note, whose password may hold any of the others.
+fn ends_note_url(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '`')
+}
+
 /// Whether `value` stands for a secret instead of being one: `$NAME`,
-/// `$name`, ``, `$(…)`, `{…}`, `[…]`, `<…>`, `%s` or a row of `*`.
+/// `$name`, `${NAME}`, `$(cmd)`, `{name}`, `[name]`, `<name>`, `%s` or a row of `*`.
 fn placeholder(value: &str) -> bool {
     let name = |v: &str| {
         let shout = v.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
@@ -127,7 +138,8 @@ pub fn note_secrets(text: &str) -> Vec<&'static str> {
             if !c.is_ascii() {
                 continue;
             }
-            let Some((kind, _)) = secret_at(text, at) else { continue };
+            let url = || url_password(&text[at..], ends_note_url).map(|_| "password in a url");
+            let Some(kind) = secret_at(text, at).map(|(kind, _)| kind).or_else(url) else { continue };
             // `sk-` ends plain words (`task-`, `disk-`), and a URL's tail is
             // a URL again: those two need a boundary before them, which
             // Markdown's `_` is.
@@ -337,6 +349,9 @@ mod tests {
             ("db password = correct!horse", "password"),
             ("the API key is 9f86d081884c7d65", "password"),
             ("connect to mysql://root:toor@db", "password in a url"),
+            ("connect to postgres://app:pa,ss1@db", "password in a url"),
+            ("connect to postgres://app:p)ss1@db", "password in a url"),
+            ("connect to mysql://root:a<b1@db", "password in a url"),
             ("connect to _https://bob:hunter2@host_", "password in a url"),
             ("connect to postgres://app:$ecret9@db", "password in a url"),
             ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "password"),
@@ -357,7 +372,8 @@ mod tests {
             "A token is required on every call",
             "Password: ask for it in 1Password",
             "the password is $DB_PASSWORD2",
-            "the password is ",
+            "the password is ${DB_PASSWORD}",
+            "connect to postgres://app:<password>@db",
             "Passwords: hash them with argon2id",
             "Rotate the token. The release is 2026.12.42",
             "Keep max_tokens: 100000 for summaries",

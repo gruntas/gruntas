@@ -719,7 +719,9 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
     };
     let active = matches!(ev, HookEvent::Stop { active: true, .. });
     let answered = stream.and_then(|s| match deadline {
-        Some(d) => talk_within(s, &cwd, version, activity, d.saturating_duration_since(std::time::Instant::now())),
+        // Past the deadline, whatever the read said, the daemon was too slow.
+        Some(d) => talk_within(s, &cwd, version, activity, d.saturating_duration_since(std::time::Instant::now()))
+            .map_err(|e| if std::time::Instant::now() >= d { format!("gave up after {} ms: {e}", started.elapsed().as_millis()) } else { e }),
         None => talk(s, &cwd, version, activity),
     });
     // The session runs whatever the daemon said; the warning shows. A
@@ -1147,7 +1149,7 @@ mod tests {
         let root = mem_dir("keys");
         let home = root.join("h");
         std::fs::create_dir_all(&home).unwrap();
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+        let out = std::process::Command::new(crate::daemon::own_exe().unwrap())
             .args(["--exact", "hook::tests::mem04_keys_child", "--nocapture", "--test-threads=1"])
             .env("GRUNTAS_MEM04_ROOT", &root)
             .env("HOME", &home)

@@ -69,6 +69,11 @@
           "description": "The machines' signed approver pins and lock-mode records\n(`add_machine::Record`, the onboarding-link spec D9). Its wire name\nis `approver_pins`.",
           "type": "string",
           "const": "approver_pins"
+        },
+        {
+          "description": "The person's memory (`memory`, the memory spec D7). Not the\nassistant's either; its wire name is `memory`.",
+          "type": "string",
+          "const": "memory"
         }
       ]
     }
