@@ -54,6 +54,9 @@ pub struct Current {
     /// Why the registry's record was not taken this time (refused, or the
     /// registry unreachable): the last good copy is kept.
     pub refused: Option<MemoryError>,
+    /// Notes this machine had read that the record had no room for after a
+    /// removal, kept aside here (`ASIDE_FILE`).
+    pub aside: Memory,
 }
 
 impl Current {
@@ -132,15 +135,38 @@ pub fn refresh(me: &Me<'_>) -> Current {
     let held = kept(me.home, me.user);
     let reader = Reader { keys: me.keys, chain: me.chain };
     match record::refresh(me.store, me.user, held.as_ref(), Some(&writer(me)), &reader) {
-        Ok(fresh) => {
-            if let Some(f) = fresh.as_ref().filter(|f| held.as_ref().is_none_or(|h| h.pin != f.pin)) {
+        Ok(r) => {
+            // Set aside first: a copy kept without them would lose them.
+            if r.aside != Memory::default() && keep_aside(me.home, me.user, &r.aside).is_err() {
+                return Current { held, refused: Some(MemoryError::Unsealed(gruntas_client::store::Refusal::Unreadable("the notes your memory has no room for could not be kept aside on this machine".into()))), aside: kept_aside(me.home, me.user) };
+            }
+            if let Some(f) = r.held.as_ref().filter(|f| held.as_ref().is_none_or(|h| h.pin != f.pin)) {
                 // Not kept: fetched again next time, held to the same pin.
                 let _ = keep(me.home, me.user, f);
             }
-            Current { held: fresh, refused: None }
+            Current { held: r.held, refused: None, aside: kept_aside(me.home, me.user) }
         }
-        Err(e) => Current { held, refused: Some(e) },
+        Err(e) => Current { held, refused: Some(e), aside: kept_aside(me.home, me.user) },
     }
+}
+
+/// The file in gruntas's home the notes kept aside are in: those this
+/// machine had read before a removal that the record had no room for
+/// (`memory::Refreshed::aside`). Never sent; shown by `gruntas memory`.
+pub const ASIDE_FILE: &str = "memory-aside.json";
+
+/// The notes kept aside in `home` for `person`; none when none are.
+pub fn kept_aside(home: &Path, person: &str) -> Memory {
+    std::fs::read(home.join(ASIDE_FILE)).ok().and_then(|b| serde_json::from_slice::<(String, Memory)>(&b).ok()).filter(|(p, _)| p == person).map(|(_, m)| m).unwrap_or_default()
+}
+
+/// `more` added to the notes kept aside in `home`.
+fn keep_aside(home: &Path, person: &str, more: &Memory) -> std::io::Result<()> {
+    let all = kept_aside(home, person).merge(more);
+    std::fs::create_dir_all(home)?;
+    let tmp = home.join(ASIDE_FILE).with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&(person, &all)).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, home.join(ASIDE_FILE))
 }
 
 /// `change` made on top of the record refreshed now, written (one retry

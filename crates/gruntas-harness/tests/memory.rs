@@ -61,21 +61,21 @@ fn entries(b: &[SignedEntry]) -> Vec<(String, String)> {
     b.iter().map(|e| (hex(&e.bytes), hex(&e.signatures_bytes()))).collect()
 }
 
+/// A machine of the person's, not yet on any list.
+fn node(url: &str, test: &str, name: &'static str) -> Node {
+    let (device, signing) = (DeviceKey::generate(), SigningKey::generate());
+    let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
+    let client = Client::new(url, &format!("krowk_sk_mem02#{name}")).signed_by(DeviceSigner::new(device.id(), own).shared());
+    let home = std::env::temp_dir().join(format!("gruntas-mem02-{test}-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    Node { name, device, signing, client, home }
+}
+
 fn person(test: &str, names: &[&'static str]) -> Person {
     let registry = gruntas_devregistry::start(TcpListener::bind("127.0.0.1:0").unwrap(), gruntas_devregistry::Config::default()).unwrap();
     let url = format!("{}/v1", registry.url());
-    let nodes: Vec<Node> = names
-        .iter()
-        .map(|&name| {
-            let (device, signing) = (DeviceKey::generate(), SigningKey::generate());
-            let own = SigningKey::from_secret(&*signing.secret_bytes()).unwrap();
-            let client = Client::new(&url, &format!("krowk_sk_mem02#{name}")).signed_by(DeviceSigner::new(device.id(), own).shared());
-            let home = std::env::temp_dir().join(format!("gruntas-mem02-{test}-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&home);
-            std::fs::create_dir_all(&home).unwrap();
-            Node { name, device, signing, client, home }
-        })
-        .collect();
+    let nodes: Vec<Node> = names.iter().map(|&name| node(&url, test, name)).collect();
     let a = &nodes[0];
     let (chain, start) = Chain::start(subject(a), &a.signing, None, T0).unwrap();
     a.client.init_device_list(&ListPost { entries: entries(&start.entries), links: Vec::new(), wraps: vec![(a.device.id().to_string(), hex(&start.newest.wrap_to(&a.device.public()).unwrap()))], start_over: false }).unwrap();
@@ -139,6 +139,19 @@ impl Person {
         b.client.append_device_list(&ListPost { entries: entries(&batch.entries), links: batch.links.iter().map(|l| hex(l)).collect(), wraps, start_over: false }).unwrap();
         self.keys = UserKeys::new(batch.newest, batch.links).unwrap();
         self.chain = chain;
+    }
+
+    /// A machine `name` added to the list by `by`, posted to the stand-in:
+    /// the same generation, nothing rotated.
+    fn add_node(&mut self, test: &str, name: &'static str, by: &str) {
+        let n = node(&format!("{}/v1", self.registry.url()), test, name);
+        let b = self.node(by);
+        let (chain, batch) = self.chain.batch(self.keys.newest(), vec![ListChange::Add(subject(&n))], b.device.id(), &b.signing, T0 + 3).unwrap();
+        assert_eq!(chain.generation(), self.chain.generation());
+        b.client.append_device_list(&ListPost { entries: entries(&batch.entries), links: Vec::new(), wraps: vec![(n.device.id().to_string(), hex(&batch.newest.wrap_to(&n.device.public()).unwrap()))], start_over: false }).unwrap();
+        n.client.claim_key_device().unwrap();
+        self.chain = chain;
+        self.nodes.push(n);
     }
 
     /// The stand-in told to misbehave on the memory record.
@@ -434,4 +447,55 @@ fn mem02_two_clones_and_a_worktree_share_a_list_a_renamed_repository_keeps_it_an
     assert_ne!(clone, Some(own.clone()), "its clone does not share it");
     assert_ne!(s.key(&s.repo("other", None)), Some(own), "another repository with no remote has its own");
     assert_eq!(s.key(&s.0), None, "outside a repository: none");
+}
+
+/// Review S1(a): a machine added a moment ago writes a note; a machine whose
+/// list does not have it yet refuses that record, writes nothing over it,
+/// and takes it once its list has caught up. The note survives.
+#[test]
+fn mem02_a_note_from_a_device_another_machines_list_lacks_yet_is_refused_never_written_over() {
+    let mut p = person("added", &["laptop", "desk"]);
+    p.add("laptop", Scope::Everywhere, "Before the new machine");
+    p.refresh("desk");
+    let behind = p.chain.clone();
+    p.add_node("added", "studio", "laptop");
+    p.add("studio", Scope::Everywhere, "From the new machine");
+    let desk = p.node("desk");
+    let c = memory::refresh(&Me { store: &Registry(&desk.client), user: &p.id, chain: &behind, keys: &p.keys, device: desk.device.id(), signing: &desk.signing, home: &desk.home });
+    assert!(matches!(c.refused, Some(MemoryError::Refused(_))), "{:?}", c.refused);
+    assert_eq!(p.kept("desk", None), ["Before the new machine"], "the last good copy");
+    assert_eq!(memory::kept(&p.node("studio").home, &p.id).unwrap().revision, 2);
+    let c = p.refresh("desk");
+    assert!(c.refused.is_none(), "{:?}", c.refused);
+    assert_eq!(p.kept("desk", None), ["Before the new machine", "From the new machine"], "its list caught up, the note is there");
+    assert_eq!(c.held.unwrap().revision, 2, "nothing was written over it");
+}
+
+/// Review S1(b): a hostile registry replays a removed machine's genuine old
+/// record, labelled past the pins. The studio wrote revision 1 (note A) and
+/// was removed; the laptop and the desk sealed it again (2); the laptop
+/// added X (3) and forgot A (4); the registry serves the studio's revision
+/// 1 as 5. Neither machine writes over it or takes it: X stays, A stays
+/// forgotten.
+#[test]
+fn mem02_a_removed_devices_old_record_replayed_past_the_pins_is_refused_and_nothing_is_lost() {
+    let mut p = person("replay", &["laptop", "desk", "studio"]);
+    p.hostile("act=record");
+    let a = p.add("studio", Scope::Everywhere, "A, from the studio");
+    p.refresh("laptop");
+    p.refresh("desk");
+    p.remove("studio", "laptop");
+    assert_eq!(p.refresh("laptop").held.unwrap().revision, 2);
+    assert_eq!(p.refresh("desk").held.unwrap().revision, 2);
+    p.add("laptop", Scope::Everywhere, "X, from the laptop");
+    p.save("laptop", &Change::Forget { id: a }).unwrap();
+    p.hostile("act=serve&kind=memory&index=0&revision=5");
+    for at in ["desk", "laptop"] {
+        let c = p.refresh(at);
+        assert!(matches!(c.refused, Some(MemoryError::Refused(_))), "{at}: {:?}", c.refused);
+    }
+    let Fetched::Record(row) = Registry(&p.node("laptop").client).get(RecordKind::Memory, 0).unwrap() else { panic!("a record") };
+    assert_eq!(row.revision, 5, "nothing written over the replay");
+    assert_eq!(p.kept("laptop", None), ["X, from the laptop"], "X kept, A still forgotten");
+    assert_eq!(p.kept("desk", None), ["A, from the studio"], "the desk keeps its last good copy");
 }

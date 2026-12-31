@@ -22,14 +22,21 @@ pub(super) fn memory(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
     let home = super::chain::home(ctx)?;
     let signing = k.signing()?;
     let store = gruntas_harness::sync::records::Registry(&api);
-    let (held, refused) = match api.user_id() {
+    let (held, refused, aside) = match api.user_id() {
         Ok(user) => {
             let me = Me { store: &store, user: &user, chain: &k.chain, keys: &k.user, device: k.device, signing: &signing, home: &home };
             let c = memory::refresh(&me);
-            (c.held, c.refused.map(|e| (e.code().to_string(), e.to_string())))
+            (c.held, c.refused.map(|e| (e.code().to_string(), e.to_string())), c.aside)
         }
-        Err(e) => (memory::kept_person(&home).and_then(|p| memory::kept(&home, &p)), Some((e.code(), e.to_string()))),
+        Err(e) => {
+            let person = memory::kept_person(&home);
+            (person.as_ref().and_then(|p| memory::kept(&home, p)), Some((e.code(), e.to_string())), person.map(|p| memory::kept_aside(&home, &p)).unwrap_or_default())
+        }
     };
+    let aside: Vec<Note> = aside.everywhere.iter().chain(aside.projects.values().flatten()).cloned().collect();
+    if !aside.is_empty() {
+        let _ = writeln!(ctx.io.stderr, "{} notes this machine read before a machine was removed did not fit in your memory: they are kept aside on this machine ({}), in --json as aside.", aside.len(), memory::ASIDE_FILE);
+    }
     let key = gruntas_harness::daemon::dir(ctx.io.env).ok().zip(std::env::current_dir().ok()).and_then(|(dir, cwd)| memory::project_key(&dir, &cwd));
     let all = held.map(|h| h.memory).unwrap_or_default();
     let (everywhere, project) = memory::lists(&all, key.as_deref());
@@ -42,7 +49,9 @@ pub(super) fn memory(ctx: &mut Ctx, args: &[String]) -> Result<(), Error> {
         return Ok(());
     }
     let summary = text.lines().next().unwrap_or_default().to_string();
-    super::sessions::emit_data(ctx, data(&everywhere, key.as_deref().map(|k| (k, project.as_slice())), refused.as_ref()), summary)
+    let mut v = data(&everywhere, key.as_deref().map(|k| (k, project.as_slice())), refused.as_ref());
+    v["aside"] = aside.iter().map(note).collect();
+    super::sessions::emit_data(ctx, v, summary)
 }
 
 /// What the command prints: each list under its heading, a note a line,

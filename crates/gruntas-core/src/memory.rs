@@ -36,7 +36,7 @@
 //! is never lost to another's rewrap, and one forgotten stays forgotten
 //! (`Memory::forgotten`).
 
-use crate::assistant::{Fetched, MAX_SEALED, PutError, RecordKind, RecordStore, StoreRefusal};
+use crate::assistant::{Fetched, MAX_SEALED, PutError, RecordKind, RecordStore, StoreRefusal, Stored};
 use crate::device_chain::{Kind as DeviceKind, refused_in_name};
 use crate::e2e::{self, DeviceId, Label, StoreSignature};
 use crate::store::{PAD_UNIT, Pin, Reader, Refusal, Writer, sealed_hash};
@@ -57,7 +57,7 @@ pub const ID_LEN: usize = 8;
 /// The record format this build writes and reads.
 pub const FORMAT: u32 = 1;
 /// The memory record's tag in its signature, apart from every store `Kind`
-/// (1–9), the id key record's (0x20) and the names record's (0x21).
+/// (1–10), the id key record's (0x20) and the names record's (0x21).
 const MEMORY_TAG: u8 = 0x22;
 
 /// The whole record: the everywhere list, each project's by its key, and
@@ -298,15 +298,18 @@ impl Memory {
                 Applied { change: change.clone(), scope, note, before: None }
             }
         };
-        if !matches!(change, Change::Forget { .. }) {
-            let bytes = loaded_size(next.notes(&applied.scope));
-            if bytes > MAX_LIST {
-                return Err(MemoryRefusal::ListFull { scope: applied.scope, bytes });
-            }
-            let bytes = next.sealed_size();
-            if bytes > MAX_SEALED {
-                return Err(MemoryRefusal::RecordFull { bytes });
-            }
+        // Refused only when it grows a list or the record past its limit:
+        // one a merge left over it (`merge`) still takes a forget, or a
+        // replace with a shorter note, which make the room.
+        let (list_before, list) = (loaded_size(self.notes(&applied.scope)), loaded_size(next.notes(&applied.scope)));
+        if list > MAX_LIST && list > list_before {
+            return Err(MemoryRefusal::ListFull { scope: applied.scope, bytes: list });
+        }
+        let bytes = next.sealed_size();
+        // Grown is told by its plaintext: padding hides a small change.
+        let len = |m: &Memory| serde_json::to_string(m).map_or(0, |b| b.len());
+        if bytes > MAX_SEALED && len(&next) > len(self) {
+            return Err(MemoryRefusal::RecordFull { bytes });
         }
         *self = next;
         Ok(applied)
@@ -613,45 +616,100 @@ pub fn stale(held: &Held, r: &Reader<'_>) -> bool {
 /// The tries a refresh makes when other devices' writes keep landing.
 const TRIES: usize = 3;
 
+/// What a refresh leaves: the record held now, and the notes of this
+/// device's copy from before a removal that the record could not take
+/// without sealing past `MAX_SEALED` (`refresh`): kept aside, never
+/// dropped silently.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refreshed {
+    pub held: Option<Held>,
+    pub aside: Memory,
+}
+
+/// `base` with `carry` merged into it (`Memory::merge`), when that seals
+/// within `MAX_SEALED`; else `base`, and what the merge would have added or
+/// changed put in `aside`.
+fn fitted(base: &Memory, carry: Option<&Memory>, aside: &mut Memory) -> Memory {
+    let Some(c) = carry else { return base.clone() };
+    let merged = base.merge(c);
+    if merged.sealed_size() <= MAX_SEALED {
+        return merged;
+    }
+    let lists = std::iter::once(Scope::Everywhere).chain(merged.projects.keys().map(|k| Scope::Project { key: k.clone() }));
+    for scope in lists {
+        for n in merged.notes(&scope) {
+            if !base.notes(&scope).contains(n) && !aside.notes(&scope).contains(n) {
+                aside.list_mut(&scope).push(n.clone());
+            }
+        }
+    }
+    base.clone()
+}
+
+/// Whether the record `row`, refused for its signer, is the last write of a
+/// device since removed, which a device on the list may write over
+/// (R-MEM-15): sealed under an older generation than the list's (so
+/// before the removal: a device added since, which seals under the
+/// current one, never is), opening under the older keys this device holds,
+/// signed at the revision it is served at, and holding to `pin`. Its
+/// signature can't be checked, its signer being off the list; its notes
+/// are dropped with it, as the spec says. Anything else is refused.
+fn removed_last(row: &Stored, person: &str, pin: Option<&Pin>, r: &Reader<'_>) -> Result<(), Refusal> {
+    let generation = e2e::person_generation(&row.sealed).map_err(|e| Refusal::Unreadable(e.0))?;
+    if generation >= r.chain.generation() {
+        return Err(Refusal::Unreadable(format!("the memory record is signed by a device not on this machine's list, under the current key (generation {generation}): this machine's list may be behind")));
+    }
+    let plain = zeroize::Zeroizing::new(e2e::open_from_person(&row.sealed, Label::Memory, person.as_bytes(), r.keys).map_err(|e| Refusal::Unreadable(e.0))?);
+    let signed: Signed = serde_json::from_slice(&plain).map_err(|_| Refusal::Unreadable("the memory record does not decode".into()))?;
+    if signed.revision != row.revision {
+        return Err(Refusal::Unreadable(format!("the memory record is signed at revision {} but the registry serves it at {}", signed.revision, row.revision)));
+    }
+    let previous: [u8; 32] = e2e::unhex(&signed.previous).filter(|_| signed.previous.len() == 64).and_then(|b| b.try_into().ok()).ok_or_else(|| Refusal::Unreadable("its previous hash is not 32 bytes of hex".into()))?;
+    pinned(signed.revision, &previous, &Pin::of(row.revision, &row.sealed), pin)
+}
+
 /// The memory as the registry serves it now, held to `held`'s pin, and,
-/// when `by` is a device on `r`'s list, sealed again under the list's
-/// generation (R-MEM-15):
+/// when `by` is a device on `r`'s list with the signing key the list names
+/// for it, sealed again under the list's generation (R-MEM-15):
 ///
 /// - a record that is `stale` is written again at the next revision by
 ///   `by`, so the removed device cannot open it;
-/// - a record the removed device wrote last, that this device never read
-///   (refused only for its signer), is written over with `held`, chaining
-///   from the bytes stored;
+/// - a removed device's last write, that this device never read
+///   (`removed_last`), is written over with `held`, chaining from the
+///   bytes stored; any other record whose signer is off the list is
+///   refused;
 /// - when `held` itself is stale (this device's copy from before the
 ///   removal), it is merged into what is read before writing
 ///   (`Memory::merge`), so a note this device had read survives another
-///   device's rewrap.
+///   device's rewrap; what would not seal within `MAX_SEALED` is set
+///   aside (`Refreshed::aside`).
 ///
 /// A conflict reads again, up to `TRIES` times. Any other refusal is
-/// returned, and the caller keeps `held` (R-MEM-16). With no `by` it only
-/// reads.
-pub fn refresh(store: &dyn RecordStore, person: &str, held: Option<&Held>, by: Option<&Writer<'_>>, r: &Reader<'_>) -> Result<Option<Held>, MemoryError> {
-    let by = by.filter(|w| r.chain.devices().iter().any(|d| d.id() == w.device && d.kind == DeviceKind::Device));
+/// returned, and the caller keeps `held` (R-MEM-16). With no `by`, or a
+/// `by` whose key the list does not name, it only reads.
+pub fn refresh(store: &dyn RecordStore, person: &str, held: Option<&Held>, by: Option<&Writer<'_>>, r: &Reader<'_>) -> Result<Refreshed, MemoryError> {
+    let by = by.filter(|w| r.chain.devices().iter().any(|d| d.id() == w.device && d.kind == DeviceKind::Device && d.signing == w.signing.public()));
     let carry = held.filter(|h| stale(h, r)).map(|h| h.memory.clone());
+    let mut aside = Memory::default();
     let mut pinned_to = held.cloned();
     let mut stored = 0;
     for _ in 0..TRIES {
         let fresh = match store.get(RecordKind::Memory, pinned_to.as_ref().map_or(0, |h| h.revision)).map_err(MemoryError::Store)? {
             Fetched::Unchanged => match &pinned_to {
                 Some(h) => h.clone(),
-                None => return Ok(None),
+                None => return Ok(Refreshed::default()),
             },
             Fetched::Absent => match &pinned_to {
                 Some(h) => return Err(MemoryError::Refused(Refusal::Rollback { pinned: h.revision, got: 0 })),
-                None => return Ok(None),
+                None => return Ok(Refreshed::default()),
             },
             Fetched::Record(row) => match open(&row.sealed, row.revision, person, pinned_to.as_ref().map(|h| &h.pin), r) {
                 Ok(h) => h,
-                Err(Refusal::UnlistedSigner { .. }) if by.is_some() && pinned_to.as_ref().is_some_and(|h| row.revision > h.revision) => {
-                    let (w, h) = (by.expect("checked"), pinned_to.as_ref().expect("checked"));
-                    let mine = carry.as_ref().map_or_else(|| h.memory.clone(), |c| h.memory.merge(c));
+                Err(Refusal::UnlistedSigner { .. }) if let (Some(w), Some(h)) = (by, pinned_to.as_ref()) => {
+                    removed_last(&row, person, Some(&h.pin), r).map_err(MemoryError::Refused)?;
+                    let mine = fitted(&h.memory, carry.as_ref(), &mut aside);
                     match put(store, mine, Some(&Pin::of(row.revision, &row.sealed)), row.revision, person, w)? {
-                        Ok(done) => return Ok(Some(done)),
+                        Ok(done) => return Ok(Refreshed { held: Some(done), aside }),
                         Err(s) => {
                             stored = s;
                             continue;
@@ -661,13 +719,13 @@ pub fn refresh(store: &dyn RecordStore, person: &str, held: Option<&Held>, by: O
                 Err(e) => return Err(MemoryError::Refused(e)),
             },
         };
-        let Some(w) = by else { return Ok(Some(fresh)) };
-        let merged = carry.as_ref().map_or_else(|| fresh.memory.clone(), |c| fresh.memory.merge(c));
+        let Some(w) = by else { return Ok(Refreshed { held: Some(fresh), aside }) };
+        let merged = fitted(&fresh.memory, carry.as_ref(), &mut aside);
         if merged == fresh.memory && !stale(&fresh, r) {
-            return Ok(Some(fresh));
+            return Ok(Refreshed { held: Some(fresh), aside });
         }
         match put(store, merged, Some(&fresh.pin), fresh.revision, person, w)? {
-            Ok(done) => return Ok(Some(done)),
+            Ok(done) => return Ok(Refreshed { held: Some(done), aside }),
             Err(s) => {
                 stored = s;
                 pinned_to = Some(fresh);

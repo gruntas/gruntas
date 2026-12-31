@@ -284,7 +284,7 @@ fn mem02_three_devices_one_removed_the_next_refresh_seals_under_the_new_key_and_
         let d = w.p.device(name);
         Writer { device: d.id(), signing: &d.signing, keys: &keys, current_generation: chain.generation() }
     };
-    let refresh = |name: &str, held: &Held| memory::refresh(&w.store(name), &w.p.id, Some(held), Some(&writer(name)), &after).unwrap().unwrap();
+    let refresh = |name: &str, held: &Held| memory::refresh(&w.store(name), &w.p.id, Some(held), Some(&writer(name)), &after).unwrap().held.unwrap();
 
     let desk = refresh("desk", &desk);
     assert_eq!(desk.generation, chain.generation(), "sealed under the new key");
@@ -319,12 +319,12 @@ fn mem02_after_a_removal_the_device_that_read_the_last_write_rewraps_it_and_the_
         let d = w.p.device(name);
         Writer { device: d.id(), signing: &d.signing, keys: &keys, current_generation: chain.generation() }
     };
-    let laptop = memory::refresh(&w.store("laptop"), &w.p.id, Some(&laptop), Some(&writer("laptop")), &after).unwrap().unwrap();
+    let laptop = memory::refresh(&w.store("laptop"), &w.p.id, Some(&laptop), Some(&writer("laptop")), &after).unwrap().held.unwrap();
     assert_eq!((laptop.revision, laptop.generation, texts(&laptop.memory, &Scope::Everywhere)), (3, chain.generation(), vec!["desk's".to_string(), "studio's".to_string()]));
-    let desk = memory::refresh(&w.store("desk"), &w.p.id, Some(&desk), Some(&writer("desk")), &after).unwrap().unwrap();
+    let desk = memory::refresh(&w.store("desk"), &w.p.id, Some(&desk), Some(&writer("desk")), &after).unwrap().held.unwrap();
     assert_eq!(desk, laptop, "the desk takes the laptop's, writing nothing");
     // Read only (no writer): nothing is written.
-    let fresh = memory::refresh(&w.store("desk"), &w.p.id, None, None, &after).unwrap().unwrap();
+    let fresh = memory::refresh(&w.store("desk"), &w.p.id, None, None, &after).unwrap().held.unwrap();
     assert_eq!(fresh.revision, 3);
 }
 
@@ -347,4 +347,89 @@ fn mem02_merge_brings_back_what_was_read_and_never_what_was_forgotten() {
     let mut forgot_old = old.clone();
     forgot_old.apply(&Change::Forget { id: c.clone() }, now()).unwrap();
     assert!(old.merge(&forgot_old).notes(&project()).is_empty(), "a forget the older copy holds is applied");
+}
+
+/// Review S2: a list or a record a merge left over its limit still takes a
+/// forget and a replace with a shorter note, the ways the refusal names;
+/// only a change that grows it is refused.
+#[test]
+fn mem02_over_its_limit_a_list_or_the_record_takes_a_forget_and_a_shorter_replace_and_refuses_only_growth() {
+    let note = |i: usize, len: usize| Note { id: format!("{i:08x}"), text: "w".repeat(len), saved: "2026-12-30T10:00:00Z".into() };
+    let mut m = Memory::default();
+    m.projects.insert(APP.into(), (0..40).map(|i| note(i, 280)).collect());
+    assert!(memory::loaded_size(m.notes(&project())) > MAX_LIST);
+    assert_eq!(m.apply(&add(project(), "more"), now()).unwrap_err().code(), "list_full");
+    assert_eq!(m.apply(&Change::Replace { id: note(0, 0).id, text: "z".repeat(290) }, now()).unwrap_err().code(), "list_full", "a longer note grows it");
+    m.apply(&Change::Replace { id: note(0, 0).id, text: "shorter".into() }, now()).unwrap();
+    m.apply(&Change::Forget { id: note(1, 0).id }, now()).unwrap();
+
+    let mut big = Memory::default();
+    for i in 0..1000 {
+        big.projects.entry(format!("github.com/acme/p{}", i / 25)).or_default().push(note(1000 + i, 280));
+    }
+    assert!(big.sealed_size() > MAX_SEALED);
+    assert_eq!(big.apply(&add(Scope::Everywhere, "more"), now()).unwrap_err().code(), "memory_full");
+    big.apply(&Change::Replace { id: note(1000, 0).id, text: "shorter".into() }, now()).unwrap();
+    big.apply(&Change::Forget { id: note(1001, 0).id }, now()).unwrap();
+}
+
+/// Many notes, ids from `from`, in lists of 25.
+fn many(from: usize, count: usize) -> Memory {
+    let mut m = Memory::default();
+    for i in from..from + count {
+        m.projects.entry(format!("github.com/acme/p{}", i / 25)).or_default().push(Note { id: format!("{i:08x}"), text: "w".repeat(280), saved: "2026-12-30T10:00:00Z".into() });
+    }
+    m
+}
+
+/// Review S2: after a removal, the desk's copy from before it merged into
+/// what it reads would seal past 256 KB. The refresh does not wedge: the
+/// record read is sealed again under the new key, and what did not fit is
+/// set aside, not dropped.
+#[test]
+fn mem02_a_merge_that_would_not_seal_sets_notes_aside_and_the_refresh_goes_on() {
+    let w = World::new(&["laptop", "desk", "studio"]);
+    let (a, b) = (many(0, 450), many(10_000, 450));
+    assert!(a.merge(&b).sealed_size() > MAX_SEALED && b.sealed_size() <= MAX_SEALED);
+    let r1 = memory::seal(&a, &w.p.id, 1, None, &w.writer("laptop")).unwrap();
+    w.store("laptop").put(RecordKind::Memory, &r1, 1, 0).unwrap();
+    let desk = w.read("desk", None);
+    let r2 = memory::seal(&b, &w.p.id, 2, Some(&desk.pin), &w.writer("laptop")).unwrap();
+    w.store("laptop").put(RecordKind::Memory, &r2, 2, 1).unwrap();
+
+    let (chain, keys) = removed(&w.p, "studio", "laptop");
+    let after = Reader { keys: &keys, chain: &chain };
+    let d = w.p.device("desk");
+    let by = Writer { device: d.id(), signing: &d.signing, keys: &keys, current_generation: chain.generation() };
+    let done = memory::refresh(&w.store("desk"), &w.p.id, Some(&desk), Some(&by), &after).unwrap();
+    let held = done.held.unwrap();
+    assert_eq!((held.revision, held.generation, &held.memory), (3, chain.generation(), &b), "the record read, sealed under the new key");
+    let aside: usize = done.aside.projects.values().map(Vec::len).sum();
+    assert_eq!(aside, 450, "every note the desk held that did not fit is set aside");
+    // And the next refresh and a save go on.
+    let again = memory::refresh(&w.store("desk"), &w.p.id, Some(&held), Some(&by), &after).unwrap();
+    assert_eq!(again.held.as_ref(), Some(&held));
+    let cx = Context { person: &w.p.id, writer: &by, reader: &after, now: now() };
+    memory::write(&w.store("desk"), Some(&held), &Change::Forget { id: format!("{:08x}", 10_000) }, &cx).unwrap();
+}
+
+/// Review S3: a device whose signing key is not the one the list names for
+/// it (its key lost and replaced) only reads: it writes nothing every other
+/// device would refuse.
+#[test]
+fn mem02_a_device_whose_signing_key_the_list_does_not_name_only_reads() {
+    let w = World::new(&["laptop", "desk", "studio"]);
+    w.save("laptop", None, &add(Scope::Everywhere, "one")).unwrap();
+    let desk = w.read("desk", None);
+    let (chain, keys) = removed(&w.p, "studio", "laptop");
+    let after = Reader { keys: &keys, chain: &chain };
+    let wrong = gruntas_core::e2e::SigningKey::generate();
+    let by = Writer { device: w.p.device("desk").id(), signing: &wrong, keys: &keys, current_generation: chain.generation() };
+    let read = memory::refresh(&w.store("desk"), &w.p.id, Some(&desk), Some(&by), &after).unwrap().held.unwrap();
+    assert_eq!(read.revision, 1, "nothing written");
+    assert_eq!(w.reg.row(RecordKind::Memory).unwrap().revision, 1);
+    let laptop = w.p.device("laptop");
+    let ok = Writer { device: laptop.id(), signing: &laptop.signing, keys: &keys, current_generation: chain.generation() };
+    let held = memory::refresh(&w.store("laptop"), &w.p.id, Some(&desk), Some(&ok), &after).unwrap().held.unwrap();
+    assert_eq!(held.revision, 2, "a device with its listed key rewraps it");
 }
