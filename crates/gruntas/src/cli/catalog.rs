@@ -750,6 +750,8 @@ pub fn catalog(version: &str) -> Catalog {
     #[cfg(all(feature = "harness", unix))]
     c.commands.push(cmd("projects", "gruntas projects", "Every project, all your machines: agents, lists, decisions"));
     #[cfg(all(feature = "harness", unix))]
+    c.commands.push(cmd("memory", "gruntas memory", "What your agents remember: everywhere, and for this project"));
+    #[cfg(all(feature = "harness", unix))]
     c.commands.push(Command {
         subcommands: vec![Command {
             args: vec![arg("instance", "The instance, e.g. work-api", true), arg("state", "on or off", true)],
@@ -1902,6 +1904,8 @@ pub const GROUPS: &[(&str, &[&str])] = &[
             "projects",
             #[cfg(all(feature = "harness", unix))]
             "project",
+            #[cfg(all(feature = "harness", unix))]
+            "memory",
             #[cfg(feature = "sessions")]
             "sessions",
             #[cfg(all(feature = "harness", unix))]

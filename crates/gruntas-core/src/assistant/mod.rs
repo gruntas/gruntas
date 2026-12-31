@@ -113,6 +113,10 @@ pub enum RecordKind {
     /// is `approver_pins`.
     #[serde(rename = "approver_pins")]
     ApproverPins,
+    /// The person's memory (`memory`, the memory spec D7). Not the
+    /// assistant's either; its wire name is `memory`.
+    #[serde(rename = "memory")]
+    Memory,
 }
 
 impl RecordKind {
@@ -127,6 +131,7 @@ impl RecordKind {
             RecordKind::PeoplePins => "people_pins",
             RecordKind::MachineNames => "machine_names",
             RecordKind::ApproverPins => "approver_pins",
+            RecordKind::Memory => "memory",
         }
     }
 
@@ -140,6 +145,7 @@ impl RecordKind {
             RecordKind::PeoplePins => Label::PeoplePins,
             RecordKind::MachineNames => Label::MachineNames,
             RecordKind::ApproverPins => Label::ApproverPins,
+            RecordKind::Memory => Label::Memory,
         }
     }
 
@@ -153,6 +159,7 @@ impl RecordKind {
             RecordKind::PeoplePins => 6,
             RecordKind::MachineNames => 7,
             RecordKind::ApproverPins => 8,
+            RecordKind::Memory => 9,
         }
     }
 }

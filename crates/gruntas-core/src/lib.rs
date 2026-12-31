@@ -105,6 +105,7 @@ pub mod keystore;
 pub mod lists;
 pub mod logins;
 pub mod machine_names;
+pub mod memory;
 pub mod pairing;
 pub mod pairing_code;
 pub mod pairing_payload;

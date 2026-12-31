@@ -45,6 +45,8 @@ mod delegate;
 #[cfg(all(feature = "harness", unix))]
 mod decide;
 #[cfg(all(feature = "harness", unix))]
+mod memory;
+#[cfg(all(feature = "harness", unix))]
 mod rename;
 #[cfg(all(feature = "harness", unix))]
 mod wake;
@@ -722,6 +724,8 @@ fn dispatch(ctx: &mut Ctx, p: &[String], typed: &[String]) -> Result<(), Error> 
         ["project", ..] => projects::project(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["projects", ..] => projects::projects(ctx, rest(1)),
+        #[cfg(all(feature = "harness", unix))]
+        ["memory", ..] => memory::memory(ctx, rest(1)),
         #[cfg(all(feature = "harness", unix))]
         ["instance", "share", ..] => cluster::instance_share(ctx, rest(2)),
         #[cfg(all(feature = "harness", unix))]

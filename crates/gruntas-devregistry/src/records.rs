@@ -12,7 +12,8 @@
 //! side is `gruntas_client::assistant::wire`. Kind `machine_names` (the
 //! machine names spec, D1) is the names the person gave their machines.
 //! Kind `approver_pins` (the onboarding-link spec, D9) is the machines'
-//! signed approver pins and lock-mode records.
+//! signed approver pins and lock-mode records. Kind `memory` (the memory
+//! spec, D7) is the person's memory: every list of their notes.
 //!
 //! For a test it misbehaves as a hostile registry would
 //! (`POST /_records/hostile`, `hostile`): it serves an older write again,
@@ -29,7 +30,7 @@ use jiff::Timestamp;
 use std::collections::{HashMap, HashSet};
 
 /// The kinds there are.
-const KINDS: [&str; 8] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key", "people_pins", "machine_names", "approver_pins"];
+const KINDS: [&str; 9] = ["assistant", "notebook", "approvalKeys", "assistantV2", "id_key", "people_pins", "machine_names", "approver_pins", "memory"];
 /// The most sealed bytes a record takes (`PersonRecord::SEALED_BYTES`).
 const SEALED_BYTES: usize = gruntas_client::assistant::MAX_SEALED;
 /// The highest revision: whole numbers a JSON client reads back exactly.
@@ -50,7 +51,7 @@ fn person(req: &Req) -> String {
 }
 
 fn kind_of(kind: &str) -> Result<(), Resp> {
-    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook, approvalKeys, assistantV2, id_key, people_pins, machine_names or approver_pins", None)) }
+    if KINDS.contains(&kind) { Ok(()) } else { Err(error(404, "unknown_record_kind", "records are of kind assistant, notebook, approvalKeys, assistantV2, id_key, people_pins, machine_names, approver_pins or memory", None)) }
 }
 
 /// Room for the hex of a full record and its JSON around it

@@ -122,6 +122,10 @@ pub const LABEL_ADD_MACHINE_ORDER_V1_KEY: &[u8] = b"gruntas/add-machine-order/v1
 /// every machine as a person record of their own (`add_machine::Record`).
 pub const LABEL_APPROVER_PINS_V1: &[u8] = b"gruntas/approver-pins/v1";
 pub const LABEL_APPROVER_PINS_V1_KEY: &[u8] = b"gruntas/approver-pins/v1-key";
+/// The person's memory (`memory`, the memory spec D7): a person record of
+/// its own kind.
+pub const LABEL_MEMORY_V1: &[u8] = b"gruntas/memory/v1";
+pub const LABEL_MEMORY_V1_KEY: &[u8] = b"gruntas/memory/v1-key";
 /// A shared machine's announcement to its teammates (the clusters spec,
 /// R-CLU-10): sealed to each teammate device and signed by the machine
 /// (`seal_to_devices`). The `-key` label wraps the content key to each.
@@ -698,6 +702,8 @@ pub enum Label {
     AddMachineOrder,
     /// The approver pins and lock-mode records (`add_machine::Record`).
     ApproverPins,
+    /// The person's memory (`memory`).
+    Memory,
 }
 
 impl Label {
@@ -718,6 +724,7 @@ impl Label {
             Label::MachineNames => LABEL_MACHINE_NAMES_V1,
             Label::AddMachineOrder => LABEL_ADD_MACHINE_ORDER_V1,
             Label::ApproverPins => LABEL_APPROVER_PINS_V1,
+            Label::Memory => LABEL_MEMORY_V1,
         }
     }
 
@@ -738,6 +745,7 @@ impl Label {
             Label::MachineNames => LABEL_MACHINE_NAMES_V1_KEY,
             Label::AddMachineOrder => LABEL_ADD_MACHINE_ORDER_V1_KEY,
             Label::ApproverPins => LABEL_APPROVER_PINS_V1_KEY,
+            Label::Memory => LABEL_MEMORY_V1_KEY,
         }
     }
 }
