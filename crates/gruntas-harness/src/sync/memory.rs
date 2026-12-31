@@ -219,51 +219,8 @@ pub fn key_of(resolution: &Resolution) -> Option<String> {
 /// (`projects::reconcile`, in the daemon's directory `dir`): every clone
 /// and worktree of a repository has the same key, and a renamed one keeps
 /// its first. No network.
-///
-/// The key told is noted for the repository's common git directory in the
-/// daemon's directory (`KEYS_FILE`), so a session's start, which reads files
-/// only and never runs git, loads the list notes were saved to
-/// (`noted_key`).
 pub fn project_key(dir: &Path, cwd: &Path) -> Option<String> {
-    let key = key_of(&super::projects::reconcile(dir, None, project::resolve(cwd)));
-    if let (Some(k), Some(common)) = (&key, project::common_dir(cwd))
-        && noted_key(dir, &common).as_ref() != Some(k)
-    {
-        let _ = note_key(dir, &common, k);
-    }
-    key
-}
-
-/// The file in the daemon's directory that notes, by a repository's common
-/// git directory, the project key `project_key` last told for it.
-pub const KEYS_FILE: &str = "memory-keys.json";
-
-/// The most repositories `KEYS_FILE` notes: past it, the first in order goes.
-const MOST_KEYS: usize = 4096;
-
-fn noted(dir: &Path) -> std::collections::BTreeMap<String, String> {
-    std::fs::read(dir.join(KEYS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-/// The project key `project_key` last told for the repository whose common
-/// git directory is `common`: files only, none when none was.
-pub fn noted_key(dir: &Path, common: &Path) -> Option<String> {
-    noted(dir).remove(&*common.to_string_lossy())
-}
-
-fn note_key(dir: &Path, common: &Path, key: &str) -> std::io::Result<()> {
-    let mut all = noted(dir);
-    let name = common.to_string_lossy().into_owned();
-    if !all.contains_key(&name) && all.len() >= MOST_KEYS
-        && let Some(first) = all.keys().next().cloned()
-    {
-        all.remove(&first);
-    }
-    all.insert(name, key.to_owned());
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{KEYS_FILE}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec(&all).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, dir.join(KEYS_FILE))
+    key_of(&super::projects::reconcile(dir, None, project::resolve(cwd)))
 }
 
 /// The everywhere list and the project `key`'s, newest first, as this

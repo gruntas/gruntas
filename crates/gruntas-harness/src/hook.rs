@@ -522,7 +522,8 @@ fn connect_or_start(env: &dyn Fn(&str) -> String, socket: &Path, until: Option<s
     let exe = crate::daemon::own_exe().map_err(|e| format!("no daemon, and gruntas cannot find its own binary to start one: {e}"))?;
     let log = gruntas_api::home::dir(env).map_err(|e| format!("no daemon, and none started: {}", e.fix()))?.join("host.log");
     let mut child = crate::daemon::spawn_detached_without(&exe, &["host", "serve"], &log, HARNESS_ENV).map_err(|e| format!("no daemon, and none started: {e}"))?;
-    let deadline = until.map_or(std::time::Instant::now() + START_WAIT, |u| u.min(std::time::Instant::now() + START_WAIT));
+    let began = std::time::Instant::now();
+    let deadline = until.map_or(began + START_WAIT, |u| u.min(began + START_WAIT));
     loop {
         match UnixStream::connect(socket) {
             Ok(s) => return Ok(s),
@@ -532,7 +533,7 @@ fn connect_or_start(env: &dyn Fn(&str) -> String, socket: &Path, until: Option<s
             return Err(format!("the daemon it started exited as it started ({status}): {} says why", log.display()));
         }
         if std::time::Instant::now() >= deadline {
-            return Err(format!("the daemon it started did not open {} within {} ms", socket.display(), START_WAIT.as_millis()));
+            return Err(format!("the daemon it started did not open {} within the {} ms waited", socket.display(), began.elapsed().as_millis()));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -824,10 +825,10 @@ fn quoted(note: &gruntas_client::memory::Note) -> String {
     format!("- {line}")
 }
 
-/// The project list `cwd` is in, as `memory::project_key` keyed it when a
-/// note was saved, from files alone, as the hook reads a repository (D13):
-/// the key noted for its common git directory (`memory::noted_key`); else
-/// the origin the daemon last saw it under (`projects::seen`); else its
+/// The project list `cwd` is in, as `memory::project_key` keys it, from
+/// files alone, as the hook reads a repository (D13): the origin the
+/// daemon's reconcile last saw this very repository under
+/// (`projects::seen`, which a re-clone at the same path is not), else its
 /// project as its config files say (`resolve_files_only`). An origin goes
 /// under the id origin of the project record this machine keeps that
 /// holds it, which a rename keeps. None outside a repository, and in a
@@ -840,9 +841,6 @@ fn memory_key(daemon_dir: &Path, cwd: &Path) -> Option<String> {
         return None;
     }
     let common = gruntas_client::project::common_dir(cwd)?;
-    if let Some(key) = crate::sync::memory::noted_key(daemon_dir, &common) {
-        return Some(key);
-    }
     let id_origin = |origin: &str| projects::standing(projects::kept(daemon_dir)).into_iter().find(|k| k.record.origins().any(|o| o == origin)).map(|k| k.id_origin);
     if let Some(origin) = projects::seen(daemon_dir, &common) {
         return Some(id_origin(&origin).unwrap_or(origin));
@@ -1136,10 +1134,14 @@ mod tests {
     }
     /// MEM04 (review M1): the key the hook loads a repository's notes by is
     /// the one they were saved under (`memory::project_key`, git's reading
-    /// and the records reconciled), where reading the config files alone
-    /// would differ: a global `insteadOf`, a remote in an `includeIf` file,
-    /// a remote line with a comment. Run in a process of its own, under a
-    /// home of its own, so the developer's git config can't change it.
+    /// reconciled with the records, which notes the origin it saw the
+    /// repository under: `projects::seen`), where reading the config files
+    /// alone would differ: a global `insteadOf`, a remote in an `includeIf`
+    /// file, a remote line with a comment. A repository cloned again at the
+    /// same path is not taken for the one before, and one whose remote moved
+    /// to another recorded project follows it once reconciled. Run in a
+    /// process of its own, under a home of its own, so the developer's git
+    /// config can't change it.
     #[test]
     fn mem04_the_hook_loads_the_list_notes_are_saved_to() {
         let root = mem_dir("keys");
@@ -1162,38 +1164,62 @@ mod tests {
     /// its own process; nothing anywhere else.
     #[test]
     fn mem04_keys_child() {
+        use crate::sync::memory::project_key;
         let Some(root) = std::env::var_os("GRUNTAS_MEM04_ROOT").map(PathBuf::from) else { return };
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let daemon = root.join("daemon");
         std::fs::create_dir_all(&daemon).unwrap();
         std::fs::write(root.join("b.inc"), "[remote \"origin\"]\n\turl = https://github.com/acme/b.git\n").unwrap();
         std::fs::write(home.join(".gitconfig"), format!("[url \"https://github.com/\"]\n\tinsteadOf = gh:\n[includeIf \"gitdir:{}/b/\"]\n\tpath = {}\n", root.display(), root.join("b.inc").display())).unwrap();
-        let repo = |name: &str| {
+        let repo = |name: &str, origin: Option<&str>| {
             let r = root.join(name);
             std::fs::create_dir_all(&r).unwrap();
             git_in(&home, &r, &["init", "-q"]);
+            if let Some(o) = origin {
+                git_in(&home, &r, &["remote", "add", "origin", o]);
+            }
             r
         };
-        let plain = repo("plain");
-        git_in(&home, &plain, &["remote", "add", "origin", "https://github.com/acme/plain.git"]);
-        let a = repo("a");
-        git_in(&home, &a, &["remote", "add", "origin", "gh:acme/a"]);
-        let b = repo("b");
-        let c = repo("c");
+        let plain = repo("plain", Some("https://github.com/acme/plain.git"));
+        let a = repo("a", Some("gh:acme/a"));
+        let b = repo("b", None);
+        let c = repo("c", None);
         let mut config = std::fs::read_to_string(c.join(".git/config")).unwrap();
         config.push_str("[remote \"origin\"]\n\turl = https://github.com/acme/c.git ; mine\n");
         std::fs::write(c.join(".git/config"), config).unwrap();
         for (r, want) in [(&plain, "github.com/acme/plain"), (&a, "github.com/acme/a"), (&b, "github.com/acme/b"), (&c, "github.com/acme/c")] {
-            let saved = crate::sync::memory::project_key(&daemon, r);
+            // Saving a note keys it (and reconciles the repository, which
+            // notes the origin it is seen under).
+            let saved = project_key(&daemon, r);
             assert_eq!(saved.as_deref(), Some(want), "{}: git's reading", r.display());
-            assert_eq!(memory_key(&daemon, r), saved, "{}: the key noted when saved", r.display());
+            assert_eq!(memory_key(&daemon, r), saved, "{}: the hook's", r.display());
         }
-        // Noted nowhere (notes saved on another machine): the origin the
-        // daemon last saw the repository under.
-        std::fs::remove_file(daemon.join(crate::sync::memory::KEYS_FILE)).unwrap();
-        for (r, want) in [(&a, "github.com/acme/a"), (&b, "github.com/acme/b"), (&c, "github.com/acme/c")] {
-            assert_eq!(memory_key(&daemon, r).as_deref(), Some(want), "{}: as the daemon saw it", r.display());
-        }
+
+        // Deleted and another repository cloned at the same path: never
+        // taken for the one before, whose notes it does not load.
+        let old = repo("reclone", Some("gh:acme/old"));
+        assert_eq!(project_key(&daemon, &old).as_deref(), Some("github.com/acme/old"));
+        assert_eq!(memory_key(&daemon, &old).as_deref(), Some("github.com/acme/old"));
+        std::fs::remove_dir_all(&old).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let new = repo("reclone", Some("https://github.com/acme/new.git"));
+        assert_eq!(memory_key(&daemon, &new).as_deref(), Some("github.com/acme/new"), "not the old repository's list");
+        assert_eq!(memory_key(&daemon, &new), project_key(&daemon, &new));
+
+        // Its remote moved to another project this machine records: the
+        // hook follows once a save (or a list change) reconciles it. Before
+        // that, it still reads the origin last seen.
+        let record = serde_json::json!({ "id": "", "name": "two", "alias": "two", "scope": { "kind": "personal" }, "repos": [{ "origins": ["github.com/acme/two"], "path": null }] });
+        let mut cache: serde_json::Value = serde_json::from_slice(&std::fs::read(daemon.join(crate::sync::projects::CACHE)).unwrap()).unwrap();
+        cache["records"] = serde_json::json!([{ "record": record, "idOrigin": "github.com/acme/two" }]);
+        std::fs::write(daemon.join(crate::sync::projects::CACHE), cache.to_string()).unwrap();
+        let moved = repo("moved", Some("https://github.com/acme/one.git"));
+        assert_eq!(project_key(&daemon, &moved).as_deref(), Some("github.com/acme/one"));
+        git_in(&home, &moved, &["remote", "set-url", "origin", "https://github.com/acme/two.git"]);
+        assert_eq!(memory_key(&daemon, &moved).as_deref(), Some("github.com/acme/one"), "not reconciled yet: the origin last seen");
+        let saved = project_key(&daemon, &moved);
+        assert_eq!(saved.as_deref(), Some("github.com/acme/two"));
+        assert_eq!(memory_key(&daemon, &moved), saved, "reconciled: the new project's");
     }
 
     /// MEM04 (review M2): a session's start waits on a daemon that never
