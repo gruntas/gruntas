@@ -2107,6 +2107,8 @@ pub const ALL_ONLY: &[&str] = &[
     #[cfg(all(feature = "harness", unix))]
     "lists",
     #[cfg(all(feature = "harness", unix))]
+    "memory",
+    #[cfg(all(feature = "harness", unix))]
     "assistant",
     #[cfg(all(feature = "harness", unix))]
     "rules",
