@@ -23,7 +23,7 @@ breaking changes may affect it without notice.
 
 ## [Unreleased]
 
-## [2026.12.42] - 2026-12-31
+## [2026.12.43] - 2026-12-31
 
 ### Added
 
