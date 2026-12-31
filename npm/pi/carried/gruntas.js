@@ -1,4 +1,4 @@
-// @gruntas/pi carried extension: sources sha256:28d616c8ca5c0b7f0e13b5f2935d94d331d2e4c8b4406be8e07b69182acbcc2f body sha256:6400eca94bb39387a3c8fd1b79b8651beb064834ea82d438d9f6f76d151d9a03. Built by `make pi-bundle`; do not edit.
+// @gruntas/pi carried extension: sources sha256:538ecce4c323cd5a19072fc8d9200e1e7cd7c25ac1d18e1af0ae9a408c499fb8 body sha256:b31a310245de32d66ba9c7037e7a24cd8a1b6bbd508079b3b1b16f68f03b8541. Built by `make pi-bundle`; do not edit.
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -26448,6 +26448,15 @@ function denyReason(out) {
     return void 0;
   }
 }
+var MEMORY_SECTION = "gruntas_memory";
+function startContext(out) {
+  try {
+    const c = JSON.parse(out ?? "")?.hookSpecificOutput?.additionalContext;
+    return typeof c === "string" && c ? c : void 0;
+  } catch {
+    return void 0;
+  }
+}
 function install(pi, host) {
   if (host.platform === "win32") return;
   const on = pi.on.bind(pi);
@@ -26463,9 +26472,10 @@ function install(pi, host) {
   on("session_before_compact", (e) => void (e?.reason === "manual" && (held = true)));
   on("session_before_tree", () => void (held = true));
   for (const end of ["session_compact_failed", "session_tree", "agent_start"]) on(end, () => void (held = false));
+  let memory = Promise.resolve(void 0);
   on("session_start", (e, ctx) => {
     const s = session(ctx);
-    fire("SessionStart", sessionStart(s, e.reason));
+    memory = host.run(argv("SessionStart"), sessionStart(s, e.reason), LIMIT_MS).then(startContext);
     void host.run(argv("inbox"), "", LIMIT_MS).then((out) => {
       const dir = out?.trim();
       if (shut || !dir?.startsWith("/")) return;
@@ -26478,6 +26488,18 @@ function install(pi, host) {
       });
       inbox.start();
     });
+  });
+  on("before_agent_start", async (e) => {
+    const text = await memory;
+    if (!text) return void 0;
+    const sections = e?.systemPromptOptions?.sections;
+    if (sections && typeof sections === "object") {
+      sections[MEMORY_SECTION] = text;
+      return void 0;
+    }
+    return typeof e?.systemPrompt === "string" ? { systemPrompt: `${e.systemPrompt}
+
+${text}` } : void 0;
   });
   on("session_shutdown", (e, ctx) => {
     shut = true;
@@ -26568,9 +26590,11 @@ async function gruntas2(pi) {
 export {
   INSTALL_HINT,
   MCP_SERVER2 as MCP_SERVER,
+  MEMORY_SECTION,
   PROVIDER_ONLY,
   claude,
   gruntas2 as default,
   install,
-  providerOnly
+  providerOnly,
+  startContext
 };

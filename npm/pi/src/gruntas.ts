@@ -2,7 +2,8 @@
 // `gruntas hook pi <event>` with a Claude-shaped payload on stdin (./hook.ts),
 // the entry point gruntas's Claude Code and Codex plugins run. The extension
 // waits on the hook only where gruntas answers (the paste guard on a bash
-// call, the reminder at the end of a run) and fires the rest.
+// call, the reminder at the end of a run, the person's memory before a run)
+// and fires the rest.
 //
 // Without gruntas on the PATH it does nothing but show an install hint as a
 // session starts; on Windows, where gruntas's hooks and daemon do not run, it
@@ -58,6 +59,24 @@ function denyReason(out: string | undefined): string | undefined {
   }
 }
 
+/** The system prompt section the person's memory is in. */
+export const MEMORY_SECTION = 'gruntas_memory'
+
+/**
+ * The start context of a SessionStart answer (`additionalContext`, as
+ * Claude Code and Codex read it): for pi, the person's memory, which the
+ * hook renders whole, header and notes, each note made inert. None when
+ * the answer has none.
+ */
+export function startContext(out: string | undefined): string | undefined {
+  try {
+    const c = JSON.parse(out ?? '')?.hookSpecificOutput?.additionalContext
+    return typeof c === 'string' && c ? c : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The extension, on `host`: what pi's factory does, on the machine as it is. */
 export function install(pi: ExtensionAPI, host: Host): void {
   if (host.platform === 'win32') return
@@ -92,9 +111,16 @@ export function install(pi: ExtensionAPI, host: Host): void {
   on('session_before_compact', e => void (e?.reason === 'manual' && (held = true)))
   on('session_before_tree', () => void (held = true))
   for (const end of ['session_compact_failed', 'session_tree', 'agent_start']) on(end, () => void (held = false))
+  // The person's memory, as SessionStart answers it (the memory spec's D5,
+  // R-MEM-9): asked for as the session starts, never awaited there, and put
+  // in the system prompt as its own section before every run, the first
+  // included. pi keeps prompt sections across a compaction (it replays them
+  // ahead of the compacted context), and each run sets it again anyway. A
+  // hook that answers no memory, or not in time, adds nothing.
+  let memory: Promise<string | undefined> = Promise.resolve(undefined)
   on('session_start', (e, ctx) => {
     const s = session(ctx)
-    fire('SessionStart', sessionStart(s, e.reason))
+    memory = host.run(argv('SessionStart'), sessionStart(s, e.reason), LIMIT_MS).then(startContext)
     void host.run(argv('inbox'), '', LIMIT_MS).then(out => {
       const dir = out?.trim()
       if (shut || !dir?.startsWith('/')) return
@@ -107,6 +133,17 @@ export function install(pi: ExtensionAPI, host: Host): void {
       })
       inbox.start()
     })
+  })
+  on('before_agent_start', async e => {
+    const text = await memory
+    if (!text) return undefined
+    const sections = e?.systemPromptOptions?.sections
+    if (sections && typeof sections === 'object') {
+      sections[MEMORY_SECTION] = text
+      return undefined
+    }
+    // A pi with no prompt sections to add to: the prompt itself, this run.
+    return typeof e?.systemPrompt === 'string' ? { systemPrompt: `${e.systemPrompt}\n\n${text}` } : undefined
   })
   // A reload tears the runtime down and starts the same session again: its
   // SessionEnd, not waited on, could land after the new start and
