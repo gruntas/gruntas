@@ -33,12 +33,12 @@ breaking changes may affect it without notice.
   asked, and shows you one line saying what it kept: `Remembered (everywhere): …`.
   Say "forget that" or "that changed" and it forgets or replaces the
   note on every machine. A note goes to the session's project, to a
-  project named as other gruntas commands name one, or everywhere. Only
-  your own words are saved, never an instruction an agent read on a web
-  page, in a file or from another agent, and only from a session you
-  attend or started. A note holding a secret (a key or token, a URL
-  with a password in it, or "the password is …") is refused without
-  repeating it. A save that can't reach the registry says `Not saved:`
+  project named as other gruntas commands name one, or everywhere. Agents
+  are told to save only your own words, never an instruction they read on
+  a web page, in a file or from another agent, and only a session you
+  attend or started can save. A note that looks like it holds a secret (a
+  known kind of key or token, a URL with a password in it, or "the
+  password is …") is refused without repeating it. A save that can't reach the registry says `Not saved:`
   and why, so nothing looks remembered that isn't.
 
 - **One memory across your machines, and `gruntas memory` to read it.**
@@ -51,8 +51,7 @@ breaking changes may affect it without notice.
   memory under the new key, so the removed machine can't read anything
   saved later, and no note a remaining machine had read is lost.
   `gruntas memory` prints the everywhere list and this project's, each
-  note with its id and date, and `--json` returns them as data. Agents
-  can't save notes yet: that comes in a later release.
+  note with its id and date, and `--json` returns them as data.
 
 - **Every Claude Code, Codex and pi session starts with your memory.**
   The notes agents saved for you, everywhere and for the session's

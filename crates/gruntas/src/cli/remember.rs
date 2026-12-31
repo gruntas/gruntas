@@ -114,8 +114,14 @@ fn parse(args: &Value) -> Result<Ask, Error> {
 /// `MAX_TEXT` characters, naming the limit; tabs made spaces, control and
 /// invisible characters removed, the ends trimmed. No refusal repeats it.
 fn cleaned(raw: &str) -> Result<String, Error> {
-    secret_free(raw)?;
     let trimmed = raw.trim();
+    // Far over the limit, whatever is removed: the secret check, which reads
+    // a run of text again from each place in it, never sees that much.
+    let long = trimmed.chars().count();
+    if long > MAX_TEXT * 16 {
+        return Err(too_long(long));
+    }
+    secret_free(trimmed)?;
     if trimmed.chars().any(|c| matches!(c, '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{85}' | '\u{2028}' | '\u{2029}')) {
         return Err(fail("note_lines", format!("A note is one line of at most {MAX_TEXT} characters, and this one is over several lines. Say it in one line, then save again.")));
     }
@@ -128,10 +134,14 @@ fn cleaned(raw: &str) -> Result<String, Error> {
         return Err(fail("note_length", "The note is empty: say in one line what the person decided, and why."));
     }
     if chars > MAX_TEXT {
-        return Err(fail("note_length", format!("A note is at most {MAX_TEXT} characters, and this one is {chars}. Say it shorter, then save again.")));
+        return Err(too_long(chars));
     }
     check_text(&text).map_err(|r| fail(r.code(), r.to_string()))?;
     Ok(text)
+}
+
+fn too_long(chars: usize) -> Error {
+    fail("note_length", format!("A note is at most {MAX_TEXT} characters, and this one is {chars}. Say it shorter, then save again."))
 }
 
 /// Refused when gruntas finds a secret in `text`, the refusal naming the
