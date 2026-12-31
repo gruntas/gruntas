@@ -1,7 +1,7 @@
 - **Agents now save what you decide to your memory.** When you correct
   an agent, settle a choice or tell it to remember something, it saves a
   one-line note with the new `gruntas_remember` tool, without being
-  asked, and shows you one line saying what it kept: `Remembered: …`.
+  asked, and shows you one line saying what it kept: `Remembered (everywhere): …`.
   Say "forget that" or "that changed" and it forgets or replaces the
   note on every machine. A note goes to the session's project, to a
   project named as other gruntas commands name one, or everywhere. Only
