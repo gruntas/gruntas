@@ -649,6 +649,10 @@ fn kt07_the_plugins_hooks_run_gruntas_hook_for_their_own_event() {
         }
     }
     let hooks: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("hooks/hooks.json")).unwrap()).unwrap();
+    // MEM03 (R-MEM-7): gruntas_remember, the plugin's MCP tool by any server
+    // name, goes through PreToolUse too, which denies a sub-agent's change.
+    let remember = hooks["hooks"]["PreToolUse"].as_array().unwrap().iter().find(|h| h["matcher"] == "mcp__.*gruntas_remember").expect("a PreToolUse hook for gruntas_remember");
+    assert!(remember["hooks"][0]["command"].as_str().unwrap().ends_with("; exec gruntas hook claude PreToolUse") && remember["hooks"][0]["timeout"] == 5, "{remember}");
     let description = hooks["description"].as_str().unwrap();
     assert!(!description.contains("answers a prompt") && description.contains("permissions setting") && description.contains("540 seconds"), "{description}");
     assert_eq!(gruntas_harness::daemon::held::HOLD.as_secs(), 540);

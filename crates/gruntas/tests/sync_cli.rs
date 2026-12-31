@@ -1959,18 +1959,18 @@ fn mem03_gruntas_remember_adds_replaces_and_forgets_by_id_in_the_list_named() {
     let (line, data) = say(serde_json::json!({"op": "add", "text": "It has to work with any model, not only Claude"}));
     let id = data["note"]["id"].as_str().unwrap().to_string();
     let date = data["note"]["date"].as_str().unwrap().to_string();
-    assert_eq!(line, format!("Remembered: {id} {date} It has to work with any model, not only Claude (project github.com/acme/app)"));
+    assert_eq!(line, format!("Remembered (project github.com/acme/app): {id} {date} It has to work with any model, not only Claude"));
     let (line, _) = say(serde_json::json!({"op": "add", "text": "An example I give is an example, never the scope", "everywhere": true}));
-    assert!(line.starts_with("Remembered: ") && line.ends_with(" An example I give is an example, never the scope (everywhere)"), "{line}");
+    assert!(line.starts_with("Remembered (everywhere): ") && line.ends_with(" An example I give is an example, never the scope"), "{line}");
     let (line, named) = say(serde_json::json!({"op": "add", "text": "Use pnpm,\u{7} never npm", "project": "https://github.com/acme/app.git"}));
-    assert!(line.ends_with(" Use pnpm, never npm (project github.com/acme/app)"), "control characters removed, the project named by its origin: {line}");
+    assert!(line.starts_with("Remembered (project github.com/acme/app): ") && line.ends_with(" Use pnpm, never npm"), "control characters removed, the project named by its origin: {line}");
     let (line, _) = say(serde_json::json!({"op": "add", "text": "Keep the CLI quiet", "project": "."}));
-    assert!(line.ends_with(" Keep the CLI quiet (project github.com/acme/app)"), "{line}");
+    assert!(line.starts_with("Remembered (project github.com/acme/app): ") && line.ends_with(" Keep the CLI quiet"), "{line}");
     let (line, _) = say(serde_json::json!({"op": "replace", "id": id, "text": "It has to work with any model and any harness"}));
-    assert_eq!(line, format!("Replaced: {id} {date} It has to work with any model and any harness (project github.com/acme/app)"));
+    assert_eq!(line, format!("Replaced (project github.com/acme/app): {id} {date} It has to work with any model and any harness"));
     let forgotten = named["note"]["id"].as_str().unwrap();
     let (line, _) = say(serde_json::json!({"op": "forget", "id": forgotten}));
-    assert!(line.starts_with(&format!("Forgot: {forgotten} ")) && line.ends_with(" Use pnpm, never npm (project github.com/acme/app)"), "{line}");
+    assert!(line.starts_with(&format!("Forgot (project github.com/acme/app): {forgotten} ")) && line.ends_with(" Use pnpm, never npm"), "{line}");
     for (op, args) in [("forget", serde_json::json!({"op": "forget", "id": forgotten})), ("replace", serde_json::json!({"op": "replace", "id": "0badc0de", "text": "x"}))] {
         let (said, err, _) = mcp.call("gruntas_remember", args);
         let id = if op == "forget" { forgotten } else { "0badc0de" };
@@ -2005,7 +2005,7 @@ fn mem03_gruntas_remember_refuses_what_it_should_and_says_why() {
     let (said, err, _) = mcp.call("gruntas_remember", serde_json::json!({"op": "add", "text": "Answer in British English"}));
     assert!(err && said.contains("no_project") && said.contains("Name the project") && said.contains("everywhere: true"), "{said}");
     let (said, err, _) = mcp.call("gruntas_remember", serde_json::json!({"op": "add", "text": "Answer in British English", "everywhere": true}));
-    assert!(!err && said.starts_with("Remembered: ") && said.lines().next().unwrap().ends_with("Answer in British English (everywhere)"), "{said}");
+    assert!(!err && said.starts_with("Remembered (everywhere): ") && said.lines().next().unwrap().ends_with(" Answer in British English"), "{said}");
     drop(mcp);
 
     let mut mcp = Mcp::start_in(&b, &attended);
@@ -2050,6 +2050,45 @@ fn mem03_gruntas_remember_refuses_what_it_should_and_says_why() {
     let mut mcp = Mcp::start_in(&b, &[("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1"), ("GRUNTAS_API_URL", "http://127.0.0.1:9/v1")]);
     let (said, err, data) = mcp.call("gruntas_remember", serde_json::json!({"op": "add", "text": "Use tabs", "everywhere": true}));
     assert!(!err && data["saved"] == false && said.starts_with("Not saved: ") && said.lines().nth(1) == Some("Show the person the line above, word for word."), "{said}");
+    drop(mcp);
+
+    // R-MEM-19: a machine whose keys can't be had can't sync either.
+    let bare = b.home.join("no-keys");
+    std::fs::create_dir_all(bare.join(".gruntas")).unwrap();
+    let mut mcp = Mcp::start_in(&b, &[("GRUNTAS_TEST_UNATTENDED_DEVICE_APPROVAL", "1"), ("HOME", bare.to_str().unwrap())]);
+    let (said, err, data) = mcp.call("gruntas_remember", serde_json::json!({"op": "add", "text": "Use tabs", "everywhere": true}));
+    assert!(!err && data["saved"] == false && said.starts_with("Not saved: this machine could not sync your memory: ") && said.lines().nth(1) == Some("Show the person the line above, word for word."), "{said}");
+}
+
+/// MEM03 (R-MEM-7): a session registered under another registered
+/// session's harness (a `claude -p` an attended agent started from its
+/// shell, which may read as attended) is refused and still reads; the
+/// same session with no agent's session above it saves.
+#[test]
+fn mem03_gruntas_remember_refuses_a_session_another_agents_session_started() {
+    let w = World::new("remember-nested");
+    let b = w.machine("b");
+    let env: std::collections::HashMap<String, String> = b.env.iter().cloned().collect();
+    let dir = gruntas_harness::daemon::dir(&|k: &str| env.get(k).cloned().unwrap_or_default()).unwrap();
+    // The MCP server's ancestors: this test process, and the one that
+    // started it, each taken as a harness that registered a session.
+    let me = std::process::id();
+    let above: u32 = std::fs::read_to_string("/proc/self/stat").unwrap().rsplit_once(')').unwrap().1.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let register = |sessions: &[(&str, u32)]| {
+        let s: serde_json::Map<String, serde_json::Value> = sessions.iter().map(|(id, pid)| (id.to_string(), serde_json::json!({"sessionId": id, "harness": "claude", "harnessPid": pid}))).collect();
+        std::fs::write(dir.join(gruntas_harness::daemon::registry::FILE), serde_json::json!({ "sessions": s }).to_string()).unwrap();
+    };
+    register(&[("child", me), ("parent", above)]);
+    let mut mcp = Mcp::start(&b);
+    let (said, err, _) = mcp.call("gruntas_remember", serde_json::json!({"op": "add", "text": "Use tabs", "everywhere": true}));
+    assert!(err && said.contains("gruntas failed: not_permitted") && said.contains("started by another agent's session"), "{said}");
+    let (said, err, _) = mcp.call("gruntas_remember", serde_json::json!({"op": "list", "everywhere": true}));
+    assert!(!err && said.contains("No notes"), "{said}");
+    drop(mcp);
+    register(&[("child", me)]);
+    let mut mcp = Mcp::start(&b);
+    let (said, err, _) = mcp.call("gruntas_remember", serde_json::json!({"op": "add", "text": "Use tabs", "everywhere": true}));
+    assert!(!err && said.starts_with("Remembered (everywhere): "), "{said}");
 }
 
 /// B's repository made a clone of github.com/acme/app, as a project's is.

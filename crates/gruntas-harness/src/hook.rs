@@ -629,6 +629,9 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
         Ok(v) => v,
         Err(e) => return (None, Some(format!("{event}: the payload is not JSON: {e}"))),
     };
+    if let Some(deny) = subagent_remembering(event, &payload) {
+        return (Some(deny), None);
+    }
     let ev = match normalise(h, event, &payload) {
         Ok(Some(ev)) => ev,
         Ok(None) => return (None, None),
@@ -741,6 +744,31 @@ pub fn guarded(h: PluginHarness, event: &HookEvent) -> Option<String> {
         return why.map(|why| crate::paste_guard::deny(&why).to_string());
     }
     crate::paste_guard::bash_answer(command, Path::new(cwd), None, false, h == PluginHarness::Claude).map(|v| v.to_string())
+}
+
+/// Why a sub-agent may not change the person's memory.
+pub const SUBAGENT_REMEMBER: &str = "A sub-agent does not change the person's memory: only the session the person talks to adds, replaces or forgets a note. Report the decision to whoever started you, in the person's words, and they save it. Reading still works: op list.";
+
+/// A `PreToolUse` of gruntas_remember that would change the memory (any op
+/// but `list`), made by a sub-agent: the deny, with why (the memory spec,
+/// R-MEM-7). Claude Code's sub-agents run in their parent's process and
+/// call the parent's MCP server, so the server can't tell them apart; the
+/// hook's payload can: `agent_id` is "present only when the hook fires
+/// from within a subagent", and absent for the main thread, even in an
+/// `--agent` session (whose `agent_type` is set, so that is not read).
+pub fn subagent_remembering(event: &str, payload: &Value) -> Option<String> {
+    if event != "PreToolUse" {
+        return None;
+    }
+    let tool = payload.get("tool_name").and_then(Value::as_str)?;
+    if tool != "gruntas_remember" && !tool.ends_with("__gruntas_remember") {
+        return None;
+    }
+    payload.get("agent_id").and_then(Value::as_str).filter(|a| !a.trim().is_empty())?;
+    if payload.pointer("/tool_input/op").and_then(Value::as_str).is_some_and(|op| op.trim() == "list") {
+        return None;
+    }
+    Some(crate::paste_guard::deny(SUBAGENT_REMEMBER).to_string())
 }
 
 /// The events that place Claude Code's worktrees: run to the end, not
@@ -943,6 +971,41 @@ mod tests {
         let (out, why) = run(&["claude".into(), "SessionStart".into()], &b"not json"[..], &|_| String::new(), "t");
         assert_eq!(out, None);
         assert!(why.unwrap().contains("not JSON"));
+    }
+
+    /// MEM03 (the memory spec, R-MEM-7): a sub-agent's gruntas_remember
+    /// that would change the memory is denied by the PreToolUse hook, saying
+    /// to report the decision to whoever started it; the main thread's, and
+    /// a sub-agent's op list, go on.
+    #[test]
+    fn mem03_a_subagents_gruntas_remember_is_denied_and_the_main_threads_is_not() {
+        let payload = |agent: Option<&str>, op: &str| {
+            let mut p = serde_json::json!({ "session_id": "s", "cwd": "/", "hook_event_name": "PreToolUse", "tool_name": "mcp__plugin_gruntas_gruntas__gruntas_remember", "tool_use_id": "t", "tool_input": { "op": op, "text": "Use pnpm" } });
+            if let Some(a) = agent {
+                p["agent_id"] = serde_json::json!(a);
+                p["agent_type"] = serde_json::json!("general-purpose");
+            }
+            p
+        };
+        let hook = |p: &Value| run(&["claude".into(), "PreToolUse".into()], p.to_string().as_bytes(), &|_| String::new(), "t");
+        for op in ["add", "replace", "forget"] {
+            let (out, _) = hook(&payload(Some("a1b2c3"), op));
+            let out: Value = serde_json::from_str(&out.unwrap_or_default()).unwrap_or_default();
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{op}: {out}");
+            assert!(out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().contains("Report the decision to whoever started you"), "{out}");
+        }
+        assert_eq!(subagent_remembering("PreToolUse", &payload(Some("a1b2c3"), "list")), None);
+        assert_eq!(subagent_remembering("PreToolUse", &payload(None, "add")), None);
+        // An `--agent` main thread names its agent_type, and no agent_id.
+        let mut main = payload(None, "add");
+        main["agent_type"] = serde_json::json!("reviewer");
+        assert_eq!(subagent_remembering("PreToolUse", &main), None);
+        let (out, _) = hook(&payload(None, "add"));
+        assert!(out.as_ref().is_none_or(|o| !o.contains("deny")), "{out:?}");
+        let mut other = payload(Some("a1b2c3"), "add");
+        other["tool_name"] = serde_json::json!("mcp__plugin_gruntas_gruntas__gruntas_rename");
+        assert_eq!(subagent_remembering("PreToolUse", &other), None);
+        assert!(subagent_remembering("PreToolUse", &serde_json::json!({ "tool_name": "gruntas_remember", "agent_id": "x", "tool_input": { "op": "add" } })).is_some());
     }
 
     #[test]
