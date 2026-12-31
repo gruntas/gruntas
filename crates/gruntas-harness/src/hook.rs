@@ -541,22 +541,47 @@ fn connect_or_start(env: &dyn Fn(&str) -> String, socket: &Path, until: Option<s
 
 /// The hello and `activity` on `stream`, and the daemon's answer.
 fn talk(stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity) -> Result<Answer, String> {
-    talk_coded(stream, cwd, version, activity).map_err(|(code, why)| match code {
+    talk_until(stream, cwd, version, activity, None)
+}
+
+fn talk_until(stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity, until: Option<std::time::Instant>) -> Result<Answer, String> {
+    talk_coded(stream, cwd, version, activity, until).map_err(|(code, why)| match code {
         Some(code) => format!("the daemon refused it: {why} ({code})"),
         None => why,
     })
 }
 
-/// `talk`, waiting on the daemon, to write or to read, at most `wait`:
-/// what a session's start tells it, inside `GIVE_UP`. None left is an
-/// error at once.
+/// `talk`, waiting on the daemon at most `wait` for the whole exchange,
+/// however it dribbles its answer out: what a session's start tells it,
+/// inside `GIVE_UP`. None left is an error at once.
 fn talk_within(stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity, wait: Duration) -> Result<Answer, String> {
     if wait.is_zero() {
         return Err("no time was left to tell the daemon".into());
     }
-    let _ = stream.set_read_timeout(Some(wait));
     let _ = stream.set_write_timeout(Some(wait));
-    talk(stream, cwd, version, activity)
+    talk_until(stream, cwd, version, activity, Some(std::time::Instant::now() + wait))
+}
+
+/// The daemon's side of a stream. A read timeout holds for one read, so
+/// with `until` each read waits only for what is left until then.
+struct Heard {
+    stream: std::os::unix::net::UnixStream,
+    until: Option<std::time::Instant>,
+}
+
+impl Read for Heard {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            // macOS refuses it once the daemon has closed its end; what it
+            // sent before is still there to read, without a wait.
+            let _ = self.stream.set_read_timeout(Some(left));
+        }
+        self.stream.read(buf)
+    }
 }
 
 /// `send`, a refusal keeping its code apart from its words, so a caller
@@ -565,10 +590,10 @@ pub fn ask(socket: &Path, cwd: &str, version: &str, activity: Activity) -> Resul
     let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| (None, format!("no daemon on {}: {e}", socket.display())))?;
     let _ = stream.set_read_timeout(Some(SEND_MOST));
     let _ = stream.set_write_timeout(Some(SEND_MOST));
-    talk_coded(stream, cwd, version, activity)
+    talk_coded(stream, cwd, version, activity, None)
 }
 
-fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity) -> Result<Answer, (Option<String>, String)> {
+fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &str, activity: Activity, until: Option<std::time::Instant>) -> Result<Answer, (Option<String>, String)> {
     let hello = ClientFrame::Hello { protocol_version: PROTOCOL_VERSION, cwd: cwd.to_string(), gruntas_version: version.to_string(), answers_approvals: false, token: None, background: true };
     let mut out = serde_json::to_vec(&hello).expect("a frame serializes");
     out.push(b'\n');
@@ -576,7 +601,7 @@ fn talk_coded(mut stream: std::os::unix::net::UnixStream, cwd: &str, version: &s
     out.push(b'\n');
     stream.write_all(&out).map_err(|e| (None, format!("the daemon did not take the frame: {e}")))?;
     let _ = stream.shutdown(std::net::Shutdown::Write);
-    for line in BufReader::new(stream).lines() {
+    for line in BufReader::new(Heard { stream, until }).lines() {
         let line = line.map_err(|e| (None, format!("the daemon's answer could not be read: {e}")))?;
         match serde_json::from_str::<ServerFrame>(&line) {
             Ok(ServerFrame::Activity { id: 1, error: None, task, report_due, list, answered, renewed, hold }) => return Ok(Answer { task: task.map(|t| *t), report_due, list: list.map(|l| *l), answered, renewed, hold }),
@@ -1240,6 +1265,17 @@ mod tests {
         let at = std::time::Instant::now();
         assert!(talk_within(ours, "/", "t", register(), Duration::ZERO).is_err());
         assert!(at.elapsed() < Duration::from_millis(50));
+        // One that keeps saying something, and never the answer, gets no more.
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let dribbling = std::thread::spawn(move || {
+            while theirs.write_all(b"{}\n").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let at = std::time::Instant::now();
+        assert!(talk_within(ours, "/", "t", register(), Duration::from_millis(200)).is_err());
+        assert!(at.elapsed() >= Duration::from_millis(150) && at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
+        dribbling.join().unwrap();
         let now = std::time::Instant::now();
         assert!(start_deadline(now) <= now + GIVE_UP - Duration::from_millis(100), "room left to print");
     }

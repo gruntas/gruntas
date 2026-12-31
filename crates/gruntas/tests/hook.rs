@@ -687,6 +687,20 @@ fn mem04_every_harness_starts_with_the_memory_from_this_machines_copy() {
             assert!(context.ends_with("Everywhere (newest first):\n- aaaa0001 2026-12-20 Never push to main; open a pull request."), "{harness} {source}: {context}");
         }
     }
+    // A daemon that greets the hook late and then goes quiet costs it
+    // nothing but what the daemon would have said.
+    let slow = Scratch::new("mem04-slow");
+    gruntas_harness::sync::memory::keep(&slow.0.join("home/.gruntas"), "u1", &held).unwrap();
+    let l = std::os::unix::net::UnixListener::bind(slow.socket()).unwrap();
+    let greeted = std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::io::Write::write_all(&mut c, b"{}\n");
+        c
+    });
+    let (out, took) = slow.hook("claude", "SessionStart", &fixture("claude", "SessionStart"));
+    assert!(out.status.success() && took < LIMIT && String::from_utf8_lossy(&out.stdout).contains("Never push to main"), "{out:?} in {took:?}");
+    drop(greeted);
     for damage in [Some(&b"{\"person\": \"u1\", \"memory\": {"[..]), None] {
         match damage {
             Some(bytes) => std::fs::write(home.join(gruntas_harness::sync::memory::FILE), bytes).unwrap(),
