@@ -2,7 +2,8 @@
   its project's notes in a fresh clone whose remote only git can work out
   (an `insteadOf` shorthand, an `includeIf` file), where they used to load
   only after the first save there. A repository whose remote you removed no
-  longer loads the old project's notes.
+  longer loads the old project's notes. Both need the gruntas server
+  running as the session starts.
 - **Codex's sub-agents can't change your memory.** They are refused, as
   Claude Code's are; the agent you talk to saves. Codex may ask you to
   review the plugin's hooks again after the upgrade.

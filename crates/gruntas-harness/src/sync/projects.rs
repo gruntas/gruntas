@@ -114,11 +114,15 @@ pub enum KnownKey {
 /// git (a session's start hook, D13): none, or its local one, where git last
 /// read it so, whatever origin it was seen under before; else the origin it
 /// was last seen under, until a rename is reconciled; else the one git last
-/// read (`note_read`). A reading from before its config changed is not used.
+/// read (`note_read`). A reading from before its config changed is not used:
+/// one that set `seen` aside then leaves it to the repository's files.
 pub fn known_key(dir: &Path, common: &Path) -> KnownKey {
     let (mut c, id) = (load(dir), identity(common));
-    let read = c.read.remove(&id).filter(|r| r.config == config_stamp(common)).map(|r| r.key);
-    match (read, c.seen.remove(&id)) {
+    let (now, read) = (config_stamp(common), c.read.remove(&id));
+    if read.as_ref().is_some_and(|r| r.config != now && r.key.as_deref().is_none_or(project::is_local)) {
+        return KnownKey::Unknown;
+    }
+    match (read.filter(|r| r.config == now).map(|r| r.key), c.seen.remove(&id)) {
         (Some(None), _) => KnownKey::NoProject,
         (Some(Some(k)), seen) if project::is_local(&k) || seen.is_none() => KnownKey::Key(k),
         (_, Some(seen)) => KnownKey::Key(seen),

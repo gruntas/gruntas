@@ -1286,6 +1286,14 @@ mod tests {
         crate::sync::projects::note_read(daemon, &Default::default(), moved);
         assert_eq!(memory_key(daemon, moved).as_deref(), Some("github.com/acme/two"), "added back");
 
+        // Its config changed since git read it with no remote: its files say,
+        // never the origin it was seen under once.
+        git_in(home, moved, &["remote", "remove", "origin"]);
+        crate::sync::projects::note_read(daemon, &Default::default(), moved);
+        git_in(home, moved, &["config", "user.name", "someone"]);
+        assert_eq!(memory_key(daemon, moved), local, "still its local list");
+        git_in(home, moved, &["remote", "add", "origin", "https://github.com/acme/two.git"]);
+
         // Two others and none chosen: a save has no project to go to, and no
         // notes but the everywhere ones load.
         git_in(home, moved, &["remote", "rename", "origin", "one"]);

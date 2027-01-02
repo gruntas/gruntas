@@ -122,12 +122,15 @@ fn slashed_password(rest: &str) -> bool {
         before = b;
     }
     let Some((user, password)) = before.split_once(':') else { return false };
-    let Some((lead, _)) = password.split_once(path) else { return false };
+    let Some(at) = password.find(path) else { return false };
+    let (lead, tail) = password.split_at(at);
     let digits = !lead.is_empty() && lead.bytes().all(|b| b.is_ascii_digit());
+    // `npm://host:4873/@acme/ui`
+    let scoped = digits && tail == "/";
     let web = ["http", "https", "ws", "wss"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
     // `kafka://a:9092,b:9092/topic@v1`, and an IPv6 host's own colons.
     let hosts = lead.split_once(',').is_some_and(|(port, _)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
-    !(user.contains(path) || user.starts_with('[') || hosts || (web && digits) || (!lead.is_empty() && placeholder(lead)))
+    !(user.contains(path) || user.starts_with('[') || hosts || scoped || (web && digits) || (!lead.is_empty() && placeholder(lead)))
 }
 
 /// What ends a URL's authority in a transcript, where text runs on after it;
@@ -283,8 +286,12 @@ fn said_values(rest: &str) -> Vec<&str> {
             word = next;
         }
         if set(word) && words.next_if(|w| plain(w) == "to").is_some() {
-            said.extend(words.find(|w| !matches!(plain(w).as_str(), "" | "be" | "[")));
-            return said;
+            said.extend(words.clone().find(|w| !matches!(plain(w).as_str(), "" | "be" | "[")));
+            if is {
+                return said;
+            }
+            // `password set to staging: hunter2`: the value may come later.
+            continue;
         }
         if is {
             said.push(word);
@@ -470,6 +477,9 @@ mod tests {
             ("the password has been set to hunter2", "password"),
             ("password set to be hunter2", "password"),
             ("the password is $1234ABCD", "password"),
+            ("password set to staging: hunter2", "password"),
+            ("the password changed to the new value: hunter2", "password"),
+            ("token updated to the new one = 9f86d081884c7d65", "password"),
             // A URL that is the secret, or holds it.
             ("Use the alerts webhook token https://hooks.example.com/services/T024BE7LD/B0123/XyZ9abcdEFGH5678", "password"),
             ("deploy secret https://api.example.com/hook?key=9f86d081884c7d65", "password"),
@@ -499,6 +509,7 @@ mod tests {
             "Fetch https://example.com:8080/@scope/pkg and https://example.com/a:b@2x.png",
             "Files are at http://localhost:$PORT/@fs/src, http://localhost:{port}/@vite/client and https://[::1]:3000/@fs",
             "Read kafka://a:9092,b:9092/topic@v1 and docker://ghcr.io:443/app@sha256:abc",
+            "Install from npm://registry.local:4873/@acme/ui",
             "The API key was updated 2026-12-20 by Ann",
             "The token was reset 2026-12-20",
             "The password is set to rotate every 90 days",
