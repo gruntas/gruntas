@@ -1342,6 +1342,8 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                     drop(s);
                     return list_activity(state, id, cmd_id, activity);
                 }
+                // Answered once git has said what its repository is.
+                true if matches!(&activity, Activity::Register(_)) => return session_start(state, s, id, cmd_id, &activity),
                 // A report is the session's own: one that is not registered
                 // (or whose harness is gone) has no status to keep.
                 true if matches!(&activity, Activity::Report { session_id, .. } if s.registry.get(session_id).is_none()) => {
@@ -1370,10 +1372,6 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         task = s.registry.task(session_id).cloned().map(Box::new);
                     }
                     hold = s.held(&activity);
-                    // Answered once git has said what its repository is.
-                    if let Activity::Register(r) = activity {
-                        return registered(state, s, id, cmd_id, r);
-                    }
                     None
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
@@ -1606,8 +1604,10 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
 /// which runs no git, loads the notes of the right project. Read off the
 /// daemon's thread, and waited on for `MOST` only: a slow disk costs the
 /// session nothing but that. Not for a teammate's task's repository.
-fn registered(state: &Shared, s: std::cell::RefMut<'_, State>, id: u64, cmd_id: u64, r: crate::protocol::Registration) {
+fn session_start(state: &Shared, mut s: std::cell::RefMut<'_, State>, id: u64, cmd_id: u64, activity: &Activity) {
     const MOST: Duration = Duration::from_millis(500);
+    s.activity(activity, false);
+    let Activity::Register(r) = activity.clone() else { return };
     let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
     let Some((pending, settled)) = s.clients.get(&id).map(|c| (c.pending.clone(), c.settled.clone())) else { return };
     drop(s);
