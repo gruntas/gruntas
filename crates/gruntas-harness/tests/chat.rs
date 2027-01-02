@@ -2056,6 +2056,15 @@ fn tc08_deny_on_a_permission_prompt_denies_it_in_one_tap() {
 // sentence, outcomes and the pin, on any machine (R-DIR-14, R-DIR-16), over
 // a fake Bot API (the registry's chat, as a machine sees it).
 
+/// Noon today, UTC: the same in a process's every call, and never expired.
+fn noon() -> jiff::Timestamp {
+    static NOON: std::sync::LazyLock<jiff::Timestamp> = std::sync::LazyLock::new(|| {
+        let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+        today.at(12, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp()
+    });
+    *NOON
+}
+
 #[cfg(unix)]
 mod u06 {
     use gruntas_client::chat::{AssistantFlag, Button, ChatInput, ChatItem, ChatSend, ChatUpdate};
@@ -2072,10 +2081,10 @@ mod u06 {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    const NOW: &str = "2026-12-19T12:00:00Z";
-
+    /// Today, at noon: what a pass keeps (`chat_route`, 14 days) is read
+    /// again by the clock, so a day written here would expire.
     fn now() -> Timestamp {
-        NOW.parse().unwrap()
+        super::noon()
     }
 
     /// The fake Bot API: what the person did, and everything sent.
@@ -2130,7 +2139,7 @@ mod u06 {
     impl Bot {
         fn hold(&self, n: u8, input: ChatInput) -> String {
             let id = format!("00000000-0000-4000-8000-0000000006{n:02x}");
-            self.held.lock().unwrap().push(ChatUpdate { id: id.clone(), at: NOW.into(), input });
+            self.held.lock().unwrap().push(ChatUpdate { id: id.clone(), at: now().to_string(), input });
             id
         }
         fn text(&self, n: u8, message: i64, text: &str) -> String {
@@ -2806,7 +2815,7 @@ mod u06 {
         // A session's own question, as the ring says it (the chat-first spec):
         // at most 3 lines; an Allow only with Face ID.
         let decision = |reversible: bool, permission: Option<serde_json::Value>| -> gruntas_client::lists::Decision {
-            serde_json::from_value(serde_json::json!({"id": SESSION, "key": "k", "project": "github.com/acme/app", "list": "l", "question": "Ship it?\nReally?", "context": "We are close. More words.\nAnd more.", "options": [{"id": "a", "label": "Yes"}, {"id": "b", "label": "No"}], "reversible": reversible, "openedBy": "x", "openedAt": NOW, "state": "open", "permission": permission})).unwrap()
+            serde_json::from_value(serde_json::json!({"id": SESSION, "key": "k", "project": "github.com/acme/app", "list": "l", "question": "Ship it?\nReally?", "context": "We are close. More words.\nAnd more.", "options": [{"id": "a", "label": "Yes"}, {"id": "b", "label": "No"}], "reversible": reversible, "openedBy": "x", "openedAt": now().to_string(), "state": "open", "permission": permission})).unwrap()
         };
         for reversible in [true, false] {
             let card = gruntas_harness::sync::chat::decision(&decision(reversible, None));
@@ -3320,7 +3329,7 @@ mod oc03 {
     const AT_ONCE: Duration = Duration::from_secs(5);
 
     fn now() -> Timestamp {
-        "2026-12-27T12:00:00Z".parse().unwrap()
+        super::noon()
     }
 
     #[derive(Default)]

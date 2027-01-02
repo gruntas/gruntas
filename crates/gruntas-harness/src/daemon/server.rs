@@ -1623,8 +1623,8 @@ fn session_start(state: &Shared, id: u64, cmd_id: u64, r: crate::protocol::Regis
     let state = state.clone();
     tokio::task::spawn_local(async move {
         let read = tokio::task::spawn_blocking(move || {
-            if r.cwd.as_deref().is_some_and(|c| !crate::worktree::in_apart(Path::new(c))) {
-                crate::sync::projects::note_read(&dir, &super::registry::project_of(&r));
+            if let Some(cwd) = r.cwd.as_deref().map(Path::new).filter(|c| !crate::worktree::in_apart(c)) {
+                crate::sync::projects::note_read(&dir, &gruntas_client::project::Resolver::default(), cwd);
             }
         });
         let _ = tokio::time::timeout(MOST, read).await;

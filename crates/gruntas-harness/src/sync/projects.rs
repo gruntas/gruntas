@@ -57,10 +57,10 @@ struct Cache {
     /// was last seen under on this machine (D8).
     #[serde(default)]
     seen: std::collections::BTreeMap<String, String>,
-    /// The key (`Resolution::key`) git's reading gives a repository now,
-    /// by the same name, while `seen` does not say it (`note_read`).
+    /// What git's reading says a repository is now, by the same name, while
+    /// `seen` does not say it (`note_read`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    read: std::collections::BTreeMap<String, String>,
+    read: std::collections::BTreeMap<String, Read>,
 }
 
 /// The most repositories whose origin is remembered: past it the entry
@@ -85,43 +85,84 @@ pub fn seen(dir: &Path, common: &Path) -> Option<String> {
     load(dir).seen.get(&identity(common)).cloned()
 }
 
-/// Which project the repository at `common` is of, for a reader that runs no
-/// git (a session's start hook, D13): `local:<id>` once git read it with no
-/// remote, whatever origin it was seen under before; else the origin it was
-/// last seen under, until a rename is reconciled; else the one git last
-/// read (`note_read`). None for a repository not met yet.
-pub fn known_key(dir: &Path, common: &Path) -> Option<String> {
-    let (c, id) = (load(dir), identity(common));
-    let read = c.read.get(&id);
-    read.filter(|k| project::is_local(k)).or_else(|| c.seen.get(&id)).or(read).cloned()
+/// What `note_read` noted: the key git's reading gives a repository, none
+/// where it can't be told (several remotes, none chosen), and how the
+/// repository's config stood then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Read {
+    key: Option<String>,
+    config: (u128, u64),
 }
 
-/// Notes what git's reading of a repository says it is now (`known_key`),
-/// without reconciling it: no record is changed, and `seen` stays, so a
-/// rename is still told from it. Written only when it says something new.
-pub fn note_read(dir: &Path, resolution: &Resolution) {
-    let (common, key) = match resolution {
-        Resolution::Project(p) => (&p.common_dir, p.origin.clone()),
-        Resolution::Local(l) if !l.id.is_empty() => (&l.common_dir, format!("{}{}", project::LOCAL_PREFIX, l.id)),
-        _ => return,
-    };
-    if common.as_os_str().is_empty() {
-        return;
+/// How the config of the repository at `common` stands: its modification
+/// time and size.
+fn config_stamp(common: &Path) -> (u128, u64) {
+    std::fs::metadata(common.join("config")).map_or((0, 0), |m| (m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos()), m.len()))
+}
+
+/// What this machine knows of the project of a repository (`known_key`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KnownKey {
+    /// Not met yet, or changed since: its own files say.
+    Unknown,
+    /// None can be told.
+    NoProject,
+    Key(String),
+}
+
+/// Which project the repository at `common` is of, for a reader that runs no
+/// git (a session's start hook, D13): none, or its local one, where git last
+/// read it so, whatever origin it was seen under before; else the origin it
+/// was last seen under, until a rename is reconciled; else the one git last
+/// read (`note_read`). A reading from before its config changed is not used.
+pub fn known_key(dir: &Path, common: &Path) -> KnownKey {
+    let (mut c, id) = (load(dir), identity(common));
+    let read = c.read.remove(&id).filter(|r| r.config == config_stamp(common)).map(|r| r.key);
+    match (read, c.seen.remove(&id)) {
+        (Some(None), _) => KnownKey::NoProject,
+        (Some(Some(k)), seen) if project::is_local(&k) || seen.is_none() => KnownKey::Key(k),
+        (_, Some(seen)) => KnownKey::Key(seen),
+        (Some(Some(k)), None) => KnownKey::Key(k),
+        (None, None) => KnownKey::Unknown,
     }
-    let (c, id) = (load(dir), identity(common));
-    let (seen, read) = (c.seen.get(&id), c.read.get(&id));
-    // Nothing noted and nothing to correct: a repository seen under this
-    // origin, or a local one never read otherwise, whose files say it.
-    if read == Some(&key) || (read.is_none() && if project::is_local(&key) { seen.is_none() } else { seen == Some(&key) }) {
+}
+
+/// Notes which project git says the repository around `cwd` is
+/// (`known_key`), without reconciling it: no record is changed, and `seen`
+/// stays, so a rename is still told from it. Nothing is noted when git does
+/// not answer, and written only when it says something new.
+pub fn note_read(dir: &Path, resolver: &Resolver, cwd: &Path) {
+    let Some(common) = project::common_dir(cwd) else { return };
+    // Stamped first: a config changed meanwhile is not this reading's.
+    let config = config_stamp(&common);
+    let Some(resolution) = resolver.resolve_by_git(cwd) else { return };
+    let key = match &resolution {
+        Resolution::Project(p) => Some(p.origin.clone()),
+        Resolution::Local(l) if !l.id.is_empty() => Some(format!("{}{}", project::LOCAL_PREFIX, l.id)),
+        _ => None,
+    };
+    let (c, id) = (load(dir), identity(&common));
+    let now = Read { key, config };
+    let noted = c.read.get(&id);
+    // Nothing noted and nothing to correct: seen under this very origin, or
+    // never seen and no origin of its own.
+    let said = match &now.key {
+        Some(k) if !project::is_local(k) => c.seen.get(&id) == Some(k),
+        _ => !c.seen.contains_key(&id),
+    };
+    if noted == Some(&now) || (noted.is_none() && said) {
         return;
     }
     let path = format!("{}\0", common.to_string_lossy());
     let _ = locked(dir, |c| {
         c.read.retain(|k, _| !k.starts_with(&path));
+        if said {
+            return;
+        }
         if c.read.len() >= MOST_SEEN {
             c.read.pop_first();
         }
-        c.read.insert(id, key);
+        c.read.insert(id, now);
     });
 }
 
@@ -481,7 +522,6 @@ pub fn map_spellings(dir: &Path, shared: Option<&Shared>, resolver: &Resolver, k
 /// it took. Not for a teammate's task's repository, whose files are not
 /// the person's word.
 pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) -> Resolution {
-    note_read(dir, &resolution);
     let mut p = match resolution {
         Resolution::Project(p) => p,
         Resolution::Local(mut l) => {

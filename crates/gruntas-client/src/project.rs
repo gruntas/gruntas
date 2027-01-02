@@ -432,14 +432,26 @@ impl Resolver {
     /// The answer for the repository whose common directory is `common`,
     /// git run at `top`.
     fn resolve_repo(&self, top: &Path, common: PathBuf) -> (Resolution, Vec<PathBuf>) {
+        match (!self.files_only).then(|| self.git_config(top, &common)).flatten() {
+            Some((config, files)) => self.resolve_config(common, &config, files),
+            None => self.resolve_config(common.clone(), &files_config(&common), Vec::new()),
+        }
+    }
+
+    /// `resolve`, only as git reads the repository: none when git did not
+    /// answer (missing, failed or too slow), where `resolve` answers from
+    /// the config file alone, which may say no remote where git says one.
+    pub fn resolve_by_git(&self, dir: &Path) -> Option<Resolution> {
+        let Located::Repo(common, top) = locate(dir) else { return None };
+        let (config, files) = self.git_config(&top, &common)?;
+        Some(self.resolve_config(common, &config, files).0)
+    }
+
+    /// The answer for the repository at `common`, whose config is `config`,
+    /// read from `files` too.
+    fn resolve_config(&self, common: PathBuf, config: &Config, files: Vec<PathBuf>) -> (Resolution, Vec<PathBuf>) {
         let mut read = vec![common.join("config")];
-        let config = match (!self.files_only).then(|| self.git_config(top, &common)).flatten() {
-            Some((c, files)) => {
-                read.extend(files);
-                c
-            }
-            None => files_config(&common),
-        };
+        read.extend(files);
         let own = common.join(OWN_DIR);
         let named = |name: &str| config.remotes.iter().find(|(n, _)| n == name);
         let remembered = read_own(&own.join(REMOTE_FILE));

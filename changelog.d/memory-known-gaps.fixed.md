@@ -6,10 +6,10 @@
 - **Codex's sub-agents can't change your memory.** They are refused, as
   Claude Code's are; the agent you talk to saves. Codex may ask you to
   review the plugin's hooks again after the upgrade.
-- **A secret in a note never reaches your phone.** With the `permissions`
-  setting on, an agent's prompt to save a note that holds a secret is no
-  longer held for your phone; the session asks you itself, and the save is
-  refused.
+- **A note refused for a secret is no longer sent to your phone first.**
+  With the `permissions` setting on, an agent's prompt to save a note in
+  which gruntas finds a secret is not held for your phone; the session asks
+  you itself, and the save is refused.
 - **Memory refuses more notes with a password in them.** For example "the
   password is set to …", "the password for http://… is …", a password in
   square brackets, and a URL's password with a `/` in it.

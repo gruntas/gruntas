@@ -874,8 +874,10 @@ fn memory_key(daemon_dir: &Path, cwd: &Path) -> Option<String> {
     }
     let common = gruntas_client::project::common_dir(cwd)?;
     let id_origin = |origin: &str| projects::standing(projects::kept(daemon_dir)).into_iter().find(|k| k.record.origins().any(|o| o == origin)).map(|k| k.id_origin);
-    if let Some(key) = projects::known_key(daemon_dir, &common) {
-        return Some(id_origin(&key).unwrap_or(key));
+    match projects::known_key(daemon_dir, &common) {
+        projects::KnownKey::Key(key) => return Some(id_origin(&key).unwrap_or(key)),
+        projects::KnownKey::NoProject => return None,
+        projects::KnownKey::Unknown => {}
     }
     let mut r = gruntas_client::project::resolve_files_only(cwd);
     if let Resolution::Project(p) = &mut r
@@ -1263,30 +1265,64 @@ mod tests {
         let saved = project_key(&daemon, &moved);
         assert_eq!(saved.as_deref(), Some("github.com/acme/two"));
         assert_eq!(memory_key(&daemon, &moved), saved, "reconciled: the new project's");
+        mem06_what_git_last_read_keys_the_notes(&daemon, &home, &moved, &b);
+        mem06_fresh_clones(&daemon, &home, &repo);
+    }
 
+    /// `mem04_keys_child`'s repositories `moved` (on `acme/two`, seen there)
+    /// and `b` (its remote in an `includeIf` file), as git reads them next.
+    fn mem06_what_git_last_read_keys_the_notes(daemon: &Path, home: &Path, moved: &Path, b: &Path) {
+        use crate::sync::memory::project_key;
         // MEM06: its remote removed, its notes are its local list's, where a
         // save goes; the origin it had is still remembered, so one added
         // back is no new project.
-        git_in(&home, &moved, &["remote", "remove", "origin"]);
-        crate::sync::projects::note_read(&daemon, &gruntas_client::project::resolve(&moved));
-        let local = memory_key(&daemon, &moved);
+        git_in(home, moved, &["remote", "remove", "origin"]);
+        crate::sync::projects::note_read(daemon, &Default::default(), moved);
+        let local = memory_key(daemon, moved);
         assert!(local.as_deref().is_some_and(gruntas_client::project::is_local), "{local:?}");
-        assert_eq!(local, project_key(&daemon, &moved), "saved to the same list");
-        assert_eq!(crate::sync::projects::seen(&daemon, &gruntas_client::project::common_dir(&moved).unwrap()).as_deref(), Some("github.com/acme/two"));
-        git_in(&home, &moved, &["remote", "add", "origin", "https://github.com/acme/two.git"]);
-        crate::sync::projects::note_read(&daemon, &gruntas_client::project::resolve(&moved));
-        assert_eq!(memory_key(&daemon, &moved).as_deref(), Some("github.com/acme/two"), "added back");
+        assert_eq!(local, project_key(daemon, moved), "saved to the same list");
+        assert_eq!(crate::sync::projects::seen(daemon, &gruntas_client::project::common_dir(moved).unwrap()).as_deref(), Some("github.com/acme/two"));
+        git_in(home, moved, &["remote", "add", "origin", "https://github.com/acme/two.git"]);
+        crate::sync::projects::note_read(daemon, &Default::default(), moved);
+        assert_eq!(memory_key(daemon, moved).as_deref(), Some("github.com/acme/two"), "added back");
 
+        // Two others and none chosen: a save has no project to go to, and no
+        // notes but the everywhere ones load.
+        git_in(home, moved, &["remote", "rename", "origin", "one"]);
+        git_in(home, moved, &["remote", "add", "two", "https://github.com/acme/other.git"]);
+        let _ = std::fs::remove_dir_all(moved.join(".git/gruntas"));
+        assert_eq!(project_key(daemon, moved), None);
+        crate::sync::projects::note_read(daemon, &Default::default(), moved);
+        assert_eq!(memory_key(daemon, moved), None, "several remotes");
+
+        // Git that does not answer (here, a config it can't parse) notes
+        // nothing: what was known stands, never "no remote".
+        assert_eq!(project_key(daemon, b).as_deref(), Some("github.com/acme/b"));
+        let config = std::fs::read(b.join(".git/config")).unwrap();
+        std::fs::write(b.join(".git/config"), "[broken\n").unwrap();
+        crate::sync::projects::note_read(daemon, &Default::default(), b);
+        assert_eq!(memory_key(daemon, b).as_deref(), Some("github.com/acme/b"), "git failed");
+        std::fs::write(b.join(".git/config"), config).unwrap();
+        assert_eq!(memory_key(daemon, b).as_deref(), Some("github.com/acme/b"), "and answers again");
+    }
+
+    /// `mem04_keys_child`'s clones nothing was saved in yet.
+    fn mem06_fresh_clones(daemon: &Path, home: &Path, repo: &dyn Fn(&str, Option<&str>) -> PathBuf) {
+        use crate::sync::memory::project_key;
         // MEM06: a fresh clone whose remote only git can read loads its
         // project's notes once the daemon has read it, nothing saved yet,
         // and nothing recorded as seen.
         for (name, origin, want) in [("fresh-a", Some("gh:acme/a"), "github.com/acme/a"), ("b/fresh", None, "github.com/acme/b")] {
             let r = repo(name, origin);
-            assert_ne!(memory_key(&daemon, &r).as_deref(), Some(want), "{name}: its files alone don't say");
-            crate::sync::projects::note_read(&daemon, &gruntas_client::project::resolve(&r));
-            assert_eq!(memory_key(&daemon, &r).as_deref(), Some(want), "{name}");
-            assert_eq!(crate::sync::projects::seen(&daemon, &gruntas_client::project::common_dir(&r).unwrap()), None, "{name}");
-            assert_eq!(project_key(&daemon, &r).as_deref(), Some(want), "{name}: saved to the same list");
+            assert_ne!(memory_key(daemon, &r).as_deref(), Some(want), "{name}: its files alone don't say");
+            crate::sync::projects::note_read(daemon, &Default::default(), &r);
+            assert_eq!(memory_key(daemon, &r).as_deref(), Some(want), "{name}");
+            assert_eq!(crate::sync::projects::seen(daemon, &gruntas_client::project::common_dir(&r).unwrap()), None, "{name}");
+            // A reading from before its config changed is not used.
+            git_in(home, &r, &["remote", "add", "other", "https://github.com/acme/other.git"]);
+            assert_ne!(memory_key(daemon, &r).as_deref(), Some(want), "{name}: read before the change");
+            git_in(home, &r, &["remote", "remove", "other"]);
+            assert_eq!(project_key(daemon, &r).as_deref(), Some(want), "{name}: saved to the same list");
         }
     }
 
@@ -1604,6 +1640,11 @@ mod tests {
         let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
         // SAFETY: getpid takes nothing and cannot fail.
         let me = u32::try_from(unsafe { libc::getpid() }).unwrap();
+        // A child carries this process's name until it has become `sleep`.
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while process(child.id()).is_some_and(|(_, name)| name != "sleep") && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(process(child.id()), Some((me, "sleep".to_string())));
         child.kill().unwrap();
         child.wait().unwrap();

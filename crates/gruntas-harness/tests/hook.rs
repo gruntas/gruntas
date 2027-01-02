@@ -509,6 +509,8 @@ mod held {
             serde_json::json!({ "op": "replace", "id": "aaaa0001", "text": "Deploy with AKIAIOSFODNN7EXAMPLE" }),
             serde_json::json!({ "op": "add", "text": "Use pnpm", "project": "https://bob:hunter2@github.com/acme/app" }),
             serde_json::json!({ "op": "add", "text": "a ".repeat(4_000) }),
+            serde_json::json!({ "op": "add", "text": "x", "more": vec!["a://".repeat(1_000); 3_000] }),
+            serde_json::json!({ "op": "add", "text": "x", "eyJ".repeat(300_000): 1 }),
         ] {
             assert_eq!(w.hold(remember, &input), None, "{input}");
         }
