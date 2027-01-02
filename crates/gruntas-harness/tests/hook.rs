@@ -496,6 +496,28 @@ mod held {
         }
     }
 
+    /// MEM06: a gruntas_remember whose note holds a secret is never held:
+    /// the decision would keep it, and sync it, before the tool's own check
+    /// refuses it. One with none is held as any tool is, and so is another
+    /// tool with the same text.
+    #[test]
+    fn mem06_a_note_with_a_secret_is_not_held_for_the_phone() {
+        let w = world("remember", "allow");
+        let remember = "mcp__plugin_gruntas_gruntas__gruntas_remember";
+        for input in [
+            serde_json::json!({ "op": "add", "text": "the staging password is hunter2" }),
+            serde_json::json!({ "op": "replace", "id": "aaaa0001", "text": "Deploy with AKIAIOSFODNN7EXAMPLE" }),
+            serde_json::json!({ "op": "add", "text": "Use pnpm", "project": "https://bob:hunter2@github.com/acme/app" }),
+            serde_json::json!({ "op": "add", "text": "a ".repeat(4_000) }),
+        ] {
+            assert_eq!(w.hold(remember, &input), None, "{input}");
+        }
+        let kept: String = std::fs::read_dir(&w.dir).unwrap().filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok()).collect();
+        assert!(!kept.contains("hunter2") && !kept.contains("AKIA"), "nothing of it is kept");
+        assert!(w.hold(remember, &serde_json::json!({ "op": "add", "text": "Use pnpm, not npm" })).is_some());
+        assert!(w.hold("Bash", &serde_json::json!({ "command": "echo the password is hunter2" })).is_some());
+    }
+
     /// D12: with `permissions` off (the default) the daemon holds nothing
     /// and the hook returns at once, as before.
     #[test]

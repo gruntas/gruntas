@@ -49,9 +49,16 @@ pub const POLL: Duration = Duration::from_millis(250);
 /// decision's id; none when it is off or the tool is never held. `attendance`
 /// is the session's registration's, `project` its resolved project
 /// (`registry::project_of`): `not a repo` outside git.
+///
+/// A gruntas_remember whose note would be refused for a secret is not held:
+/// the decision keeps the whole input and syncs, and the tool's own check
+/// runs only after it. The session's dialog asks instead.
 #[allow(clippy::too_many_arguments)]
 pub fn open(dir: &Path, sessions: &Path, session: &str, tool: &str, input: &Value, attendance: Option<Attendance>, project: Option<&str>, now: jiff::Timestamp) -> Result<Option<String>, String> {
     if crate::sync::remote::permission_prompts(sessions) == "off" {
+        return Ok(None);
+    }
+    if crate::hook::remembers(tool) && crate::redact::unfit_note(input) {
         return Ok(None);
     }
     let Some(prompt) = Prompt::new(session, tool, input, attendance != Some(Attendance::Unattended)) else { return Ok(None) };

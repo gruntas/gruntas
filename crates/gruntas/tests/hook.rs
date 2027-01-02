@@ -651,11 +651,59 @@ fn kt07_the_plugins_hooks_run_gruntas_hook_for_their_own_event() {
     let hooks: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("hooks/hooks.json")).unwrap()).unwrap();
     // MEM03 (R-MEM-7): gruntas_remember, the plugin's MCP tool by any server
     // name, goes through PreToolUse too, which denies a sub-agent's change.
-    let remember = hooks["hooks"]["PreToolUse"].as_array().unwrap().iter().find(|h| h["matcher"] == "mcp__.*gruntas_remember").expect("a PreToolUse hook for gruntas_remember");
-    assert!(remember["hooks"][0]["command"].as_str().unwrap().ends_with("; exec gruntas hook claude PreToolUse") && remember["hooks"][0]["timeout"] == 5, "{remember}");
+    // Codex's too (MEM06): its payload names a sub-agent the same way.
+    let codex: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("hooks/codex.json")).unwrap()).unwrap();
+    for (harness, hooks) in [("claude", &hooks), ("codex", &codex)] {
+        let remember = hooks["hooks"]["PreToolUse"].as_array().unwrap().iter().find(|h| h["matcher"] == "mcp__.*gruntas_remember").expect("a PreToolUse hook for gruntas_remember");
+        assert!(remember["hooks"][0]["command"].as_str().unwrap().ends_with(&format!("; exec gruntas hook {harness} PreToolUse")) && remember["hooks"][0]["timeout"] == 5, "{remember}");
+    }
     let description = hooks["description"].as_str().unwrap();
     assert!(!description.contains("answers a prompt") && description.contains("permissions setting") && description.contains("540 seconds"), "{description}");
     assert_eq!(gruntas_harness::daemon::held::HOLD.as_secs(), 540);
+}
+
+/// MEM06: the first session in a fresh clone whose remote only git can read
+/// (a global `insteadOf`) starts with its project's notes, nothing saved
+/// there yet; and once its remote is removed, without them: the daemon says
+/// what git reads, and the hook still runs none.
+#[test]
+fn mem06_the_first_session_in_a_clone_only_git_can_read_has_its_projects_notes() {
+    use gruntas_client::memory::{Held, Memory, Note};
+    let s = Scratch::new("mem06");
+    let home = s.0.join("home");
+    std::fs::write(home.join(".gitconfig"), "[url \"https://github.com/\"]\n\tinsteadOf = gh:\n").unwrap();
+    let repo = s.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&repo).env("HOME", &home).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "gh:acme/app"]);
+    let note = Note { id: "bbbb0001".into(), text: "Use pnpm, not npm.".into(), saved: "2026-12-20T10:00:00Z".into() };
+    let m = Memory { projects: [("github.com/acme/app".to_string(), vec![note])].into(), ..Memory::default() };
+    let held = Held { memory: m, revision: 1, pin: gruntas_client::store::Pin { version: 1, hash: [7; 32] }, signer: gruntas_client::e2e::DeviceId([1; 16]), generation: 1 };
+    gruntas_harness::sync::memory::keep(&home.join(".gruntas"), "u1", &held).unwrap();
+    let started = |harness: &str| {
+        let mut payload: serde_json::Value = serde_json::from_slice(&fixture(harness, "SessionStart")).unwrap();
+        payload["cwd"] = repo.display().to_string().into();
+        let (out, took) = s.hook(harness, "SessionStart", payload.to_string().as_bytes());
+        assert!(out.status.success() && took < LIMIT, "{harness}: {out:?} in {took:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // Another session's start starts the daemon, which may outlast that hook.
+    s.hook("claude", "SessionStart", &fixture("claude", "SessionStart"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(s.socket()).is_err() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for harness in ["claude", "codex", "pi"] {
+        assert!(started(harness).contains("Use pnpm, not npm."), "{harness}");
+    }
+    git(&["remote", "remove", "origin"]);
+    for harness in ["claude", "codex", "pi"] {
+        assert!(!started(harness).contains("Use pnpm"), "{harness}");
+    }
 }
 
 /// MEM04: every session of Claude Code, Codex and pi starts with the

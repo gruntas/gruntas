@@ -733,8 +733,9 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
     // daemon only until `start_deadline`, so a slow, starting or stalled one
     // never costs it the notes: past it the daemon is let go of, and only
     // what it would have said (the other machines) is missing.
+    let notes = |session: &Session| gruntas_api::home::resolve(env).ok().and_then(|home| memory_context(&home, socket.parent()?, session.cwd.as_deref().map(Path::new)));
     let start = match &ev {
-        HookEvent::SessionStart { session, .. } => Some((unresolved_warning(h, session.cwd.as_deref()), gruntas_api::home::resolve(env).ok().and_then(|home| memory_context(&home, socket.parent()?, session.cwd.as_deref().map(Path::new))))),
+        HookEvent::SessionStart { session, .. } => Some((unresolved_warning(h, session.cwd.as_deref()), notes(session))),
         _ => None,
     };
     let deadline = start.is_some().then(|| start_deadline(started));
@@ -754,6 +755,10 @@ pub fn run_holding(args: &[String], stdin: impl Read, env: &dyn Fn(&str) -> Stri
     // Codex of the other machines too (FL07), from its view of them.
     if let (HookEvent::SessionStart { session, .. }, Some((warning, memory))) = (&ev, start) {
         let fleet = answered.as_ref().ok().filter(|_| h != PluginHarness::Pi).and_then(|_| crate::sync::fleet_view::context(socket.parent()?, session.cwd.as_deref(), jiff::Timestamp::now().as_millisecond()));
+        // Answered, the daemon has noted what git says this repository is
+        // (`projects::note_read`), which its config files alone may not: the
+        // notes are read again by it, files only as before.
+        let memory = if answered.is_ok() { notes(session) } else { memory };
         return (start_output(warning, start_context(fleet, memory)), answered.err().map(|e| format!("{event}: {e}")));
     }
     if let Ok(Answer { hold: Some(id), .. }) = &answered {
@@ -853,10 +858,10 @@ fn quoted(note: &gruntas_client::memory::Note) -> String {
 }
 
 /// The project list `cwd` is in, as `memory::project_key` keys it, from
-/// files alone, as the hook reads a repository (D13): the origin the
-/// daemon's reconcile last saw this very repository under
-/// (`projects::seen`, which a re-clone at the same path is not), else its
-/// project as its config files say (`resolve_files_only`). An origin goes
+/// files alone, as the hook reads a repository (D13): what the daemon knows
+/// this very repository as (`projects::known_key`, which a re-clone at the
+/// same path is not), else its project as its config files say
+/// (`resolve_files_only`). An origin goes
 /// under the id origin of the project record this machine keeps that
 /// holds it, which a rename keeps. None outside a repository, and in a
 /// teammate's task's worktree, whose project is theirs (as
@@ -869,8 +874,8 @@ fn memory_key(daemon_dir: &Path, cwd: &Path) -> Option<String> {
     }
     let common = gruntas_client::project::common_dir(cwd)?;
     let id_origin = |origin: &str| projects::standing(projects::kept(daemon_dir)).into_iter().find(|k| k.record.origins().any(|o| o == origin)).map(|k| k.id_origin);
-    if let Some(origin) = projects::seen(daemon_dir, &common) {
-        return Some(id_origin(&origin).unwrap_or(origin));
+    if let Some(key) = projects::known_key(daemon_dir, &common) {
+        return Some(id_origin(&key).unwrap_or(key));
     }
     let mut r = gruntas_client::project::resolve_files_only(cwd);
     if let Resolution::Project(p) = &mut r
@@ -919,6 +924,11 @@ pub fn guarded(h: PluginHarness, event: &HookEvent) -> Option<String> {
 /// Why a sub-agent may not change the person's memory.
 pub const SUBAGENT_REMEMBER: &str = "A sub-agent does not change the person's memory: only the session the person talks to adds, replaces or forgets a note. Report the decision to whoever started you, in the person's words, and they save it. Reading still works: op list.";
 
+/// Whether `tool` is gruntas_remember, by any MCP server's name.
+pub fn remembers(tool: &str) -> bool {
+    tool == "gruntas_remember" || tool.ends_with("__gruntas_remember")
+}
+
 /// A `PreToolUse` of gruntas_remember that would change the memory (any op
 /// but `list`), made by a sub-agent: the deny, with why (the memory spec,
 /// R-MEM-7). Claude Code's sub-agents run in their parent's process and
@@ -926,12 +936,15 @@ pub const SUBAGENT_REMEMBER: &str = "A sub-agent does not change the person's me
 /// hook's payload can: `agent_id` is "present only when the hook fires
 /// from within a subagent", and absent for the main thread, even in an
 /// `--agent` session (whose `agent_type` is set, so that is not read).
+/// Codex's sub-agents are threads of one process too, and its payload names
+/// them the same way. pi has none in its process: one started as a `pi` of
+/// its own is refused by the tool (`remember::may_save`).
 pub fn subagent_remembering(event: &str, payload: &Value) -> Option<String> {
     if event != "PreToolUse" {
         return None;
     }
     let tool = payload.get("tool_name").and_then(Value::as_str)?;
-    if tool != "gruntas_remember" && !tool.ends_with("__gruntas_remember") {
+    if !remembers(tool) {
         return None;
     }
     payload.get("agent_id").and_then(Value::as_str).filter(|a| !a.trim().is_empty())?;
@@ -1250,6 +1263,31 @@ mod tests {
         let saved = project_key(&daemon, &moved);
         assert_eq!(saved.as_deref(), Some("github.com/acme/two"));
         assert_eq!(memory_key(&daemon, &moved), saved, "reconciled: the new project's");
+
+        // MEM06: its remote removed, its notes are its local list's, where a
+        // save goes; the origin it had is still remembered, so one added
+        // back is no new project.
+        git_in(&home, &moved, &["remote", "remove", "origin"]);
+        crate::sync::projects::note_read(&daemon, &gruntas_client::project::resolve(&moved));
+        let local = memory_key(&daemon, &moved);
+        assert!(local.as_deref().is_some_and(gruntas_client::project::is_local), "{local:?}");
+        assert_eq!(local, project_key(&daemon, &moved), "saved to the same list");
+        assert_eq!(crate::sync::projects::seen(&daemon, &gruntas_client::project::common_dir(&moved).unwrap()).as_deref(), Some("github.com/acme/two"));
+        git_in(&home, &moved, &["remote", "add", "origin", "https://github.com/acme/two.git"]);
+        crate::sync::projects::note_read(&daemon, &gruntas_client::project::resolve(&moved));
+        assert_eq!(memory_key(&daemon, &moved).as_deref(), Some("github.com/acme/two"), "added back");
+
+        // MEM06: a fresh clone whose remote only git can read loads its
+        // project's notes once the daemon has read it, nothing saved yet,
+        // and nothing recorded as seen.
+        for (name, origin, want) in [("fresh-a", Some("gh:acme/a"), "github.com/acme/a"), ("b/fresh", None, "github.com/acme/b")] {
+            let r = repo(name, origin);
+            assert_ne!(memory_key(&daemon, &r).as_deref(), Some(want), "{name}: its files alone don't say");
+            crate::sync::projects::note_read(&daemon, &gruntas_client::project::resolve(&r));
+            assert_eq!(memory_key(&daemon, &r).as_deref(), Some(want), "{name}");
+            assert_eq!(crate::sync::projects::seen(&daemon, &gruntas_client::project::common_dir(&r).unwrap()), None, "{name}");
+            assert_eq!(project_key(&daemon, &r).as_deref(), Some(want), "{name}: saved to the same list");
+        }
     }
 
     /// MEM04 (review M2): a session's start waits on a daemon that never
@@ -1472,11 +1510,13 @@ mod tests {
             }
             p
         };
-        let hook = |p: &Value| run(&["claude".into(), "PreToolUse".into()], p.to_string().as_bytes(), &|_| String::new(), "t");
-        for op in ["add", "replace", "forget"] {
-            let (out, _) = hook(&payload(Some("a1b2c3"), op));
+        let hook_of = |h: &str, p: &Value| run(&[h.into(), "PreToolUse".into()], p.to_string().as_bytes(), &|_| String::new(), "t");
+        let hook = |p: &Value| hook_of("claude", p);
+        // Codex names its sub-agents' calls the same way (MEM06).
+        for (h, op) in ["claude", "codex"].into_iter().flat_map(|h| ["add", "replace", "forget"].map(|op| (h, op))) {
+            let (out, _) = hook_of(h, &payload(Some("a1b2c3"), op));
             let out: Value = serde_json::from_str(&out.unwrap_or_default()).unwrap_or_default();
-            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{op}: {out}");
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny", "{h} {op}: {out}");
             assert!(out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or_default().contains("Report the decision to whoever started you"), "{out}");
         }
         assert_eq!(subagent_remembering("PreToolUse", &payload(Some("a1b2c3"), "list")), None);

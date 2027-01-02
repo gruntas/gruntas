@@ -1370,6 +1370,10 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                         task = s.registry.task(session_id).cloned().map(Box::new);
                     }
                     hold = s.held(&activity);
+                    // Answered once git has said what its repository is.
+                    if let Activity::Register(r) = activity {
+                        return registered(state, s, id, cmd_id, r);
+                    }
                     None
                 }
                 false => Some(error_info(&EngineError::new("local_only", "a session's activity is taken on the daemon's unix socket only"))),
@@ -1595,6 +1599,36 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
     if s.clients.contains_key(&client) {
         s.send(client, "", control(&lists_frame(cmd_id, answer)));
     }
+}
+
+/// A session's start, taken, answered on client `id` once what git says its
+/// repository is has been noted (`projects::note_read`), so its start hook,
+/// which runs no git, loads the notes of the right project. Read off the
+/// daemon's thread, and waited on for `MOST` only: a slow disk costs the
+/// session nothing but that. Not for a teammate's task's repository.
+fn registered(state: &Shared, s: std::cell::RefMut<'_, State>, id: u64, cmd_id: u64, r: crate::protocol::Registration) {
+    const MOST: Duration = Duration::from_millis(500);
+    let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let Some((pending, settled)) = s.clients.get(&id).map(|c| (c.pending.clone(), c.settled.clone())) else { return };
+    drop(s);
+    pending.set(pending.get() + 1);
+    let state = state.clone();
+    tokio::task::spawn_local(async move {
+        let read = tokio::task::spawn_blocking(move || {
+            if r.cwd.as_deref().is_some_and(|c| !crate::worktree::in_apart(Path::new(c))) {
+                crate::sync::projects::note_read(&dir, &super::registry::project_of(&r));
+            }
+        });
+        let _ = tokio::time::timeout(MOST, read).await;
+        let mut s = state.borrow_mut();
+        if s.clients.contains_key(&id) {
+            s.send(id, "", control(&ServerFrame::Activity { id: cmd_id, error: None, task: None, report_due: false, list: None, answered: Vec::new(), renewed: false, hold: None }));
+        }
+        drop(s);
+        // Whether or not the client is still here, so its connection is let go.
+        pending.set(pending.get().saturating_sub(1));
+        settled.notify_one();
+    });
 }
 
 /// A list's change (lists-and-decisions D2, D3; central state D4) from

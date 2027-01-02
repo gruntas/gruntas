@@ -76,7 +76,7 @@ fn secret_at(text: &str, at: usize) -> Option<(&'static str, usize)> {
         ("npm token", token("npm_", 36, alnum)),
         ("gitlab token", ["glpat-", "glptt-"].iter().find_map(|p| token(p, 20, word))),
         ("hugging face token", token("hf_", 30, alnum)),
-        ("password in a url", url_password(rest, ends_url)),
+        ("password in a url", url_password(rest, false)),
     ];
     found.into_iter().find_map(|(kind, n)| n.map(|n| (kind, at + n)))
 }
@@ -85,17 +85,25 @@ fn secret_at(text: &str, at: usize) -> Option<(&'static str, usize)> {
 /// its password in it. A placeholder (`$PASS`, `<password>`, `%s`) is not
 /// one, nor is an image's tag before its digest (`alpine:3.19@sha256:…`).
 ///
-/// `ends` says which characters end the URL's authority.
-fn url_password(rest: &str, ends: fn(char) -> bool) -> Option<usize> {
+/// In a transcript the URL's authority ends where a URL's does. In a `note`
+/// a password may hold what should have been escaped (`/`, `?`, `#`), so
+/// only white space or a quote ends it: a port and a path
+/// (`localhost:3000/@fs`) are still no password.
+fn url_password(rest: &str, note: bool) -> Option<usize> {
     const LONGEST_SCHEME: usize = 24;
     if !rest.as_bytes().first()?.is_ascii_alphabetic() {
         return None;
     }
     let scheme = rest.bytes().take(LONGEST_SCHEME).take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')).count();
     let after = rest[scheme..].strip_prefix("://")?;
-    let authority = after.split(ends).next()?;
+    let authority = after.split(if note { ends_note_url } else { ends_url }).next()?;
     let at = authority.rfind('@')?;
-    let (_, password) = authority[..at].split_once(':')?;
+    let (user, password) = authority[..at].split_once(':')?;
+    let path = |c: char| matches!(c, '/' | '?' | '#');
+    let port = password.split_once(path).is_some_and(|(p, _)| p.bytes().all(|b| b.is_ascii_digit()));
+    if user.contains(path) || port {
+        return None;
+    }
     let digest = ["sha256:", "sha512:"].iter().any(|d| authority[at + 1..].starts_with(d));
     (!password.is_empty() && !digest && !placeholder(password)).then_some(scheme + 3 + at + 1)
 }
@@ -103,23 +111,29 @@ fn url_password(rest: &str, ends: fn(char) -> bool) -> Option<usize> {
 /// What ends a URL's authority in a transcript, where text runs on after it;
 /// a backslash starts a JSON escape.
 fn ends_url(c: char) -> bool {
-    ends_note_url(c) || matches!(c, '\\' | ',' | ')' | '<' | '>')
+    ends_note_url(c) || matches!(c, '/' | '?' | '#' | '\\' | ',' | ')' | '<' | '>')
 }
 
 /// What ends one in a note, whose password may hold any of the others.
 fn ends_note_url(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '`')
+    c.is_whitespace() || matches!(c, '"' | '\'' | '`')
 }
 
 /// Whether `value` stands for a secret instead of being one: `$NAME`,
-/// `$name`, `${NAME}`, `$(cmd)`, `{name}`, `[name]`, `<name>`, `%s` or a row of `*`.
+/// `$name`, `$1`, `${NAME}`, `$(cmd)`, `{name}`, `{0}`, `[name]`, `<name>`,
+/// `%s` or a row of `*`. A bracket that never closes, or closes around what
+/// reads as a value (`[hunter2]`), and `$` before a long number are not.
 fn placeholder(value: &str) -> bool {
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     let name = |v: &str| {
         let shout = v.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-        !v.is_empty() && (shout || v.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        !v.is_empty() && !digits(v) && (shout || v.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
     };
-    value.strip_prefix('$').is_some_and(|v| v.starts_with(['{', '(']) || name(v))
-        || value.starts_with(['{', '[', '<'])
+    let within = |open: char, close: char| value.strip_prefix(open).and_then(|v| v.strip_suffix(close)).map(|v| v.trim_start_matches(open).trim_end_matches(close));
+    let bracketed = [('{', '}'), ('[', ']'), ('<', '>')].into_iter().filter_map(|(open, close)| within(open, close)).any(|v| name(v) || !v.contains(odd));
+    value.strip_prefix('$').is_some_and(|v| v.starts_with(['{', '(']) || name(v) || (digits(v) && v.len() <= 2))
+        || bracketed
+        || within('{', '}').is_some_and(digits)
         || matches!(value, "%s" | "%v" | "%d")
         || (!value.is_empty() && value.bytes().all(|b| b == b'*'))
 }
@@ -138,7 +152,7 @@ pub fn note_secrets(text: &str) -> Vec<&'static str> {
             if !c.is_ascii() {
                 continue;
             }
-            let url = || url_password(&text[at..], ends_note_url).map(|_| "password in a url");
+            let url = || url_password(&text[at..], true).map(|_| "password in a url");
             let Some(kind) = secret_at(text, at).map(|(kind, _)| kind).or_else(url) else { continue };
             // `sk-` ends plain words (`task-`, `disk-`), and a URL's tail is
             // a URL again: those two need a boundary before them, which
@@ -155,6 +169,18 @@ pub fn note_secrets(text: &str) -> Vec<&'static str> {
     kinds.sort_unstable();
     kinds.dedup();
     kinds
+}
+
+/// Whether a gruntas_remember's `input` holds a secret (`note_secrets`) in
+/// any of its strings, or one too long to look through: over 16 notes, which
+/// the tool refuses unread too.
+pub fn unfit_note(input: &serde_json::Value) -> bool {
+    match input {
+        serde_json::Value::String(s) => s.chars().count() > gruntas_client::memory::MAX_TEXT * 16 || !note_secrets(s).is_empty(),
+        serde_json::Value::Array(a) => a.iter().any(unfit_note),
+        serde_json::Value::Object(o) => o.iter().any(|(k, v)| !note_secrets(k).is_empty() || unfit_note(v)),
+        _ => false,
+    }
 }
 
 /// A character that shows nothing: a control that is not white space, or one
@@ -198,14 +224,19 @@ fn said_value(rest: &str) -> Option<&str> {
     let mut words = rest.split_whitespace();
     for _ in 0..=WORDS_BETWEEN {
         let word = words.next()?;
-        if let Some(at) = word.find([':', '=']) {
+        // A URL's own `:` and `=` name no value: `the password for
+        // http://host:8080 is …`. One ending in `:` does.
+        let url = word.find("://").filter(|u| !word[..*u].contains(['=', ':']));
+        if url.is_some() && word.ends_with(':') {
+            return words.next();
+        }
+        if let Some(at) = word.find([':', '=']).filter(|_| url.is_none()) {
             let value = &word[at + 1..];
             return if bare(value).is_empty() { words.next() } else { Some(value) };
         }
         if matches!(bare(word).to_ascii_lowercase().as_str(), "is" | "was") {
-            let next = words.next()?;
-            let filler = matches!(bare(next).to_ascii_lowercase().as_str(), "" | "now" | "still");
-            return if filler { words.next() } else { Some(next) };
+            // `is set to`, `was changed to`, `is now`.
+            return words.find(|w| !matches!(bare(w).to_ascii_lowercase().as_str(), "" | "now" | "still" | "currently" | "set" | "changed" | "reset" | "updated" | "to"));
         }
         if word.ends_with(['.', ';', '!', '?']) {
             return None;
@@ -221,8 +252,12 @@ fn bare(word: &str) -> &str {
 
 fn is_secret_value(value: &str, shortest: usize) -> bool {
     let value = bare(value);
-    let odd = |c: char| c.is_ascii_digit() || matches!(c, '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*');
     !placeholder(value) && !value.to_ascii_lowercase().starts_with("1password") && value.chars().count() >= shortest && value.contains(odd)
+}
+
+/// A character that tells a password from a word: a digit or a symbol.
+fn odd(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*')
 }
 
 /// A PEM private-key block: through its END line, or to the end of the text
@@ -364,6 +399,22 @@ mod tests {
             ("the password for staging: hunter2", "password"),
             ("password is $ecret99", "password"),
             ("é password — naïve: hunter2", "password"),
+            // MEM06: a URL's password with what should have been escaped.
+            ("connect to postgres://app:pa/ss1@db", "password in a url"),
+            ("connect to postgres://app:pa?ss#1@db/app", "password in a url"),
+            ("connect to postgres://app:pa\\ss1@db", "password in a url"),
+            ("connect to postgres://app:<b1@db", "password in a url"),
+            ("connect to postgres://app:$12345@db", "password in a url"),
+            // And one said in more words, or in brackets.
+            ("the password is set to hunter2", "password"),
+            ("the password was changed to hunter2", "password"),
+            ("the password is now set to: hunter2", "password"),
+            ("the password for http://db.internal is hunter2", "password"),
+            ("the password for http://db.internal:8080/a?b=c is hunter2", "password"),
+            ("the password for http://db.internal: hunter2", "password"),
+            ("the password is [hunter2]", "password"),
+            ("the password is <hunter2>", "password"),
+            ("the password is $12345678", "password"),
         ] {
             assert_eq!(note_secrets(text), [kind], "{text}");
         }
@@ -380,6 +431,15 @@ mod tests {
             "Run the task-list and disk-usage-report-for-the-whole-machine tools",
             "Use Postgres 18, not MySQL, because of uuidv7()",
             "été — naïve 日本語",
+            "The dev server's files are under http://localhost:3000/@fs/src",
+            "Fetch https://example.com:8080/@scope/pkg and https://example.com/a:b@2x.png",
+            "Password resets go through http://localhost:3000 in tests",
+            "The password is set to rotate every 90 days",
+            "The token is set to expire after 30 minutes",
+            "the password is [redacted]",
+            "the password is <your-password>",
+            "the password is {{DB_PASSWORD2}}",
+            "connect to postgres://{0}:{1}@{2}/app or postgres://app:$1@db",
         ] {
             assert!(note_secrets(text).is_empty(), "{text}: {:?}", note_secrets(text));
         }

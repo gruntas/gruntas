@@ -57,6 +57,10 @@ struct Cache {
     /// was last seen under on this machine (D8).
     #[serde(default)]
     seen: std::collections::BTreeMap<String, String>,
+    /// The key (`Resolution::key`) git's reading gives a repository now,
+    /// by the same name, while `seen` does not say it (`note_read`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    read: std::collections::BTreeMap<String, String>,
 }
 
 /// The most repositories whose origin is remembered: past it the entry
@@ -81,6 +85,46 @@ pub fn seen(dir: &Path, common: &Path) -> Option<String> {
     load(dir).seen.get(&identity(common)).cloned()
 }
 
+/// Which project the repository at `common` is of, for a reader that runs no
+/// git (a session's start hook, D13): `local:<id>` once git read it with no
+/// remote, whatever origin it was seen under before; else the origin it was
+/// last seen under, until a rename is reconciled; else the one git last
+/// read (`note_read`). None for a repository not met yet.
+pub fn known_key(dir: &Path, common: &Path) -> Option<String> {
+    let (c, id) = (load(dir), identity(common));
+    let read = c.read.get(&id);
+    read.filter(|k| project::is_local(k)).or_else(|| c.seen.get(&id)).or(read).cloned()
+}
+
+/// Notes what git's reading of a repository says it is now (`known_key`),
+/// without reconciling it: no record is changed, and `seen` stays, so a
+/// rename is still told from it. Written only when it says something new.
+pub fn note_read(dir: &Path, resolution: &Resolution) {
+    let (common, key) = match resolution {
+        Resolution::Project(p) => (&p.common_dir, p.origin.clone()),
+        Resolution::Local(l) if !l.id.is_empty() => (&l.common_dir, format!("{}{}", project::LOCAL_PREFIX, l.id)),
+        _ => return,
+    };
+    if common.as_os_str().is_empty() {
+        return;
+    }
+    let (c, id) = (load(dir), identity(common));
+    let (seen, read) = (c.seen.get(&id), c.read.get(&id));
+    // Nothing noted and nothing to correct: a repository seen under this
+    // origin, or a local one never read otherwise, whose files say it.
+    if read == Some(&key) || (read.is_none() && if project::is_local(&key) { seen.is_none() } else { seen == Some(&key) }) {
+        return;
+    }
+    let path = format!("{}\0", common.to_string_lossy());
+    let _ = locked(dir, |c| {
+        c.read.retain(|k, _| !k.starts_with(&path));
+        if c.read.len() >= MOST_SEEN {
+            c.read.pop_first();
+        }
+        c.read.insert(id, key);
+    });
+}
+
 /// Remembers `origin` as the one the repository at `common` is seen under
 /// now: `gruntas project remote` (a choice, not a rename) and `reconcile`.
 pub fn remember(dir: &Path, common: &Path, origin: &str) {
@@ -89,6 +133,7 @@ pub fn remember(dir: &Path, common: &Path, origin: &str) {
     let _ = locked(dir, |c| {
         // Another repository once at this path is forgotten.
         c.seen.retain(|k, _| !k.starts_with(&path));
+        c.read.retain(|k, _| !k.starts_with(&path));
         if c.seen.len() >= MOST_SEEN {
             let first = c.seen.keys().next().cloned();
             if let Some(k) = first {
@@ -436,6 +481,7 @@ pub fn map_spellings(dir: &Path, shared: Option<&Shared>, resolver: &Resolver, k
 /// it took. Not for a teammate's task's repository, whose files are not
 /// the person's word.
 pub fn reconcile(dir: &Path, shared: Option<&Shared>, resolution: Resolution) -> Resolution {
+    note_read(dir, &resolution);
     let mut p = match resolution {
         Resolution::Project(p) => p,
         Resolution::Local(mut l) => {
