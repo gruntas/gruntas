@@ -1338,12 +1338,11 @@ pub(super) fn dispatch(state: &Shared, id: u64, frame: ClientFrame) {
                 // A list's change (lists-and-decisions D2, D3; central
                 // state D4): this daemon judges who may make it, and makes
                 // it off its thread, through the store when there is one.
-                true if matches!(&activity, Activity::List { .. } | Activity::ListTask { .. }) => {
+                // A session's start is answered off it too.
+                true if matches!(&activity, Activity::List { .. } | Activity::ListTask { .. } | Activity::Register(_)) => {
                     drop(s);
-                    return list_activity(state, id, cmd_id, activity);
+                    return off_thread(state, id, cmd_id, activity);
                 }
-                // Answered once git has said what its repository is.
-                true if matches!(&activity, Activity::Register(_)) => return session_start(state, s, id, cmd_id, &activity),
                 // A report is the session's own: one that is not registered
                 // (or whose harness is gone) has no status to keep.
                 true if matches!(&activity, Activity::Report { session_id, .. } if s.registry.get(session_id).is_none()) => {
@@ -1599,15 +1598,24 @@ async fn lists_call(state: Shared, client: u64, cmd_id: u64, call: gruntas_clien
     }
 }
 
+/// An activity answered off the daemon's thread: a session's start
+/// (`session_start`), or a list's change (`list_activity`).
+fn off_thread(state: &Shared, id: u64, cmd_id: u64, activity: Activity) {
+    match activity {
+        Activity::Register(r) => session_start(state, id, cmd_id, r),
+        list => list_activity(state, id, cmd_id, list),
+    }
+}
+
 /// A session's start, taken, answered on client `id` once what git says its
 /// repository is has been noted (`projects::note_read`), so its start hook,
 /// which runs no git, loads the notes of the right project. Read off the
 /// daemon's thread, and waited on for `MOST` only: a slow disk costs the
 /// session nothing but that. Not for a teammate's task's repository.
-fn session_start(state: &Shared, mut s: std::cell::RefMut<'_, State>, id: u64, cmd_id: u64, activity: &Activity) {
+fn session_start(state: &Shared, id: u64, cmd_id: u64, r: crate::protocol::Registration) {
     const MOST: Duration = Duration::from_millis(500);
-    s.activity(activity, false);
-    let Activity::Register(r) = activity.clone() else { return };
+    let mut s = state.borrow_mut();
+    s.activity(&Activity::Register(r.clone()), false);
     let dir = s.opts.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
     let Some((pending, settled)) = s.clients.get(&id).map(|c| (c.pending.clone(), c.settled.clone())) else { return };
     drop(s);
